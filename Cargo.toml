@@ -1,5 +1,5 @@
 [workspace]
-members = ["plugin-api"]
+members = ["plugin-api", "plugins/asurascans"]
 resolver = "3"
 
 [workspace.package]

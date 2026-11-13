@@ -1,0 +1,18 @@
+[package]
+name = "taishan-source-asurascans"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Asura Scans source plugin for Taishan"
+
+[[bin]]
+name = "taishan-source-asurascans"
+path = "src/main.rs"
+
+[dependencies]
+scraper = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+taishan-plugin-api = { path = "../../plugin-api" }
+ureq = "2.12"
+urlencoding = "2"

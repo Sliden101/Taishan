@@ -88,6 +88,9 @@ to the plugin's stdin and reads one JSON response from stdout. The SDK and wire 
 
 - **Try the demo:** open **Discover sources** and press **Install demo source**. Read a chapter,
   then return to **Library → From your sources**.
+- **Asura Scans:** build `cargo build -p taishan-source-asurascans`, copy the binary into
+  `plugin-repo/`, add the repository URL, and install **Asura Scans**. It reads live chapters from
+  `asurascans.com`.
 - **Add a repository:** serve a manifest with [`plugin-repo/`](plugin-repo/) and paste its
   `plugins.min.json` URL into **Discover sources → Repositories**.
 - **Write a plugin:** depend on `taishan-plugin-api`, implement `Source`, and call
@@ -170,6 +173,7 @@ using a memory-hard KDF. The verifier is password-equivalent on the wire, so TLS
 - `src/store.rs` — local profile, source references, atomic JSON writes
 - `src/bin/taishan-source-demo.rs` — demo native source and plugin test fixture
 - `plugin-api/` — JSON protocol and SDK for plugin authors
+- `plugins/asurascans/` — native Asura Scans source plugin
 - `plugin-repo/` — local manifest and serving instructions
 - `worker/` — Cloudflare Workers + D1 sync server
 - `src/tests.rs`, `tests/plugins.rs` — headless UI, sync, and plugin tests
