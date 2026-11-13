@@ -1,0 +1,218 @@
+use crate::prelude::*;
+use crate::ui::*;
+
+pub(crate) fn source_reader(s: &State, p: Paint) -> El {
+    let Some(reader) = s.source.reader.as_ref() else {
+        return empty_source(p, "Open a chapter from a source first.");
+    };
+    let scale = s.profile.font_scale;
+    let count = s
+        .source
+        .novel
+        .as_ref()
+        .map_or(1, |n| n.chapters.len().max(1));
+    let key = format!("source-reader-scroll-{}", reader.chapter_index);
+    let wheel_key = key.clone();
+    let track_key = key.clone();
+    let motion = s.scroll.clone();
+    let frac = s.scroll_frac.clone();
+    let restore = s.restore.clone();
+    let want = s.want_y.clone();
+    let live = s.progress.clone();
+    let live_bar = s.progress.clone();
+    let base = reader.chapter_index as f32 / count as f32;
+    let span = 1.0 / count as f32;
+    let mut paragraphs = col().w_full().gap(20.0 * scale);
+    for (i, para) in reader.paragraphs.iter().enumerate() {
+        paragraphs = paragraphs.child(
+            text(para.clone())
+                .font(if i == 0 {
+                    TextStyle::new(19.0 * scale, 450.0).lh(31.0 * scale)
+                } else {
+                    body_font(scale)
+                })
+                .color(if i == 0 {
+                    p.t.text
+                } else if p.dark {
+                    oklch(0.88, 0.004, 72.0)
+                } else {
+                    oklch(0.30, 0.007, 70.0)
+                })
+                .w_full()
+                .wrap()
+                .selectable(true),
+        );
+    }
+    let content = col()
+        .w(700.0)
+        .max_w(700.0)
+        .gap(0.0)
+        .child(
+            text(reader.novel_title.to_uppercase())
+                .font(TextStyle::new(10.5, 700.0).tracking(1.1))
+                .color(p.accent),
+        )
+        .child(el().h(10.0))
+        .child(
+            text(reader.chapter_title.clone())
+                .font(title_font(30.0 * scale))
+                .color(p.t.text)
+                .wrap()
+                .w_full(),
+        )
+        .child(el().h(12.0))
+        .child(
+            text(format!("Chapter {} of {}", reader.chapter_index + 1, count))
+                .font(TextStyle::new(11.5, 450.0))
+                .color(p.t.text_secondary),
+        )
+        .child(el().h(22.0))
+        .child(el().h(1.0).w_full().fill(p.line))
+        .child(el().h(28.0))
+        .child(paragraphs)
+        .child(el().h(40.0));
+    let scroll = col()
+        .key(key)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .on_wheel(move |s: &mut State, ev: WheelEvent, tx: &mut Tx| {
+            s.kinetic_wheel(&wheel_key, ev, tx)
+        })
+        .on_scroll_offset(move |at: ScrollPos| {
+            motion.borrow_mut().track(&track_key, at);
+            let max = at.max[1].max(1.0);
+            let next = (at.offset[1] / max).clamp(0.0, 1.0);
+            frac.set(next);
+            live.set((base + next * span).clamp(0.0, 1.0));
+            if at.max[1] > 1.0 {
+                if let Some(target) = restore.take() {
+                    want.set(Some(target * at.max[1]));
+                }
+            }
+        })
+        .child(
+            col()
+                .w_full()
+                .items_center()
+                .py(46.0 * scale)
+                .px(28.0)
+                .child(content),
+        );
+    let top = row()
+        .w_full()
+        .h(56.0)
+        .px(20.0)
+        .gap(12.0)
+        .center_y()
+        .justify_between()
+        .fill(p.paper)
+        .child(back_button(
+            "Story",
+            "source-reader-back",
+            p,
+            |s: &mut State| {
+                s.save_reading_place();
+                s.screen = Screen::SourceNovel;
+                s.request_sync();
+            },
+        ))
+        .child(
+            col()
+                .gap(1.0)
+                .items_center()
+                .child(
+                    text(reader.novel_title.clone())
+                        .font(TextStyle::new(12.5, 600.0))
+                        .color(p.t.text)
+                        .truncate(),
+                )
+                .child(
+                    text(reader.chapter_title.clone())
+                        .font(TextStyle::new(10.5, 400.0))
+                        .color(p.t.text_secondary)
+                        .truncate(),
+                ),
+        )
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(reader_icon_button(
+                    "A−",
+                    "source-font-down",
+                    p,
+                    |s: &mut State| s.font_step(-0.05),
+                ))
+                .child(reader_icon_button(
+                    "A+",
+                    "source-font-up",
+                    p,
+                    |s: &mut State| s.font_step(0.05),
+                ))
+                .child(reader_icon_button(
+                    if p.dark { "☾" } else { "☀" },
+                    "source-theme",
+                    p,
+                    |s: &mut State| {
+                        s.profile.dark = !s.profile.dark;
+                        s.persist();
+                    },
+                )),
+        );
+    let bottom = row()
+        .w_full()
+        .h(46.0)
+        .px(20.0)
+        .gap(16.0)
+        .center_y()
+        .fill(p.paper)
+        .child(
+            el().key("source-progress-track")
+                .grow(1.0)
+                .h(3.0)
+                .radius(1.5)
+                .fill(p.t.control_off)
+                .child(
+                    el().w_full()
+                        .h(3.0)
+                        .radius(1.5)
+                        .fill(p.accent)
+                        .origin(0.0, 0.5)
+                        .live_scale(&live_bar),
+                ),
+        )
+        .child(
+            text(if s.source.loading {
+                "Loading…".into()
+            } else {
+                format!("Chapter {} of {}", reader.chapter_index + 1, count)
+            })
+            .font(TextStyle::new(10.5, 450.0))
+            .color(p.t.text_secondary),
+        )
+        .child(quiet_button(
+            "←",
+            "source-prev-chapter",
+            p,
+            |s: &mut State| s.source_step_chapter(-1),
+        ))
+        .child(quiet_button(
+            "→",
+            "source-next-chapter",
+            p,
+            |s: &mut State| s.source_step_chapter(1),
+        ));
+    col()
+        .w_full()
+        .h_full()
+        .fill(p.paper)
+        .child(top)
+        .child(el().h(1.0).w_full().fill(p.line))
+        .child(scroll)
+        .child(el().h(1.0).w_full().fill(p.line))
+        .child(bottom)
+}

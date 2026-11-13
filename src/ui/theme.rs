@@ -1,0 +1,56 @@
+use rune::tok;
+use rune::{Color, TextStyle, oklch, oklcha};
+
+pub(crate) const ACCENT_HUE: f32 = 48.0;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Paint {
+    pub(crate) t: tok::Theme,
+    pub(crate) dark: bool,
+    pub(crate) accent: Color,
+    pub(crate) accent_text: Color,
+    pub(crate) paper: Color,
+    pub(crate) line: Color,
+    pub(crate) cover_ink: Color,
+}
+
+pub(crate) fn paint(dark: bool) -> Paint {
+    let t = tok::theme(dark);
+    let accent = if dark {
+        oklch(0.78, 0.125, ACCENT_HUE)
+    } else {
+        oklch(0.61, 0.145, ACCENT_HUE - 4.0)
+    };
+    let accent_text = if dark {
+        oklch(0.20, 0.035, ACCENT_HUE)
+    } else {
+        oklch(0.99, 0.008, 82.0)
+    };
+    let paper = if dark {
+        oklch(0.205, 0.006, 72.0)
+    } else {
+        oklch(0.976, 0.011, 86.0)
+    };
+    let line = if dark {
+        oklcha(1.0, 0.0, 0.0, 0.075)
+    } else {
+        oklcha(0.0, 0.0, 0.0, 0.08)
+    };
+    Paint {
+        t,
+        dark,
+        accent,
+        accent_text,
+        paper,
+        line,
+        cover_ink: oklch(0.985, 0.008, 80.0),
+    }
+}
+
+pub(crate) fn body_font(scale: f32) -> TextStyle {
+    TextStyle::new(17.0 * scale, 400.0).lh(29.0 * scale)
+}
+
+pub(crate) fn title_font(size: f32) -> TextStyle {
+    TextStyle::new(size, 650.0)
+}

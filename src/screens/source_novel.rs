@@ -1,0 +1,173 @@
+use crate::prelude::*;
+use crate::ui::*;
+
+pub(crate) fn source_novel(s: &State, p: Paint) -> El {
+    let Some(novel) = s.source.novel.as_ref() else {
+        return empty_source(p, "Open a story from a source first.");
+    };
+    let mut content = col().w_full().gap(18.0);
+    if let Some(error) = &s.source.error {
+        content = content.child(error_banner(error, p));
+    }
+    let mut meta = row().gap(8.0).flex_wrap();
+    if let Some(genres) = &novel.meta.genres {
+        meta = meta.child(pill(genres, p));
+    }
+    if let Some(status) = &novel.meta.status {
+        meta = meta.child(pill(status, p));
+    }
+    meta = meta.child(pill(&format!("{} chapters", novel.chapters.len()), p));
+    if novel.total_pages > 1 {
+        meta = meta.child(pill(&format!("{} pages", novel.total_pages), p));
+    }
+    content = content.child(
+        row()
+            .w_full()
+            .padding(20.0)
+            .gap(20.0)
+            .radius(16.0)
+            .fill(p.t.card)
+            .border(1.0, p.t.card_border)
+            .child(source_cover(&novel.meta.name, p, 96.0, 132.0))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(7.0)
+                    .justify_center()
+                    .child(
+                        text(novel.meta.name.clone())
+                            .font(title_font(25.0))
+                            .color(p.t.text)
+                            .wrap()
+                            .w_full(),
+                    )
+                    .child(
+                        text(
+                            novel
+                                .meta
+                                .author
+                                .clone()
+                                .unwrap_or_else(|| "Unknown author".into()),
+                        )
+                        .font(TextStyle::new(12.5, 450.0))
+                        .color(p.t.text_secondary),
+                    )
+                    .child(meta)
+                    .child(
+                        text(novel.meta.summary.clone().unwrap_or_default())
+                            .font(TextStyle::new(13.0, 400.0).lh(19.0))
+                            .color(p.t.text)
+                            .wrap()
+                            .w_full(),
+                    )
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(primary_button_sized(
+                                if s.profile.progress.contains_key(&novel.key) {
+                                    "Continue reading"
+                                } else {
+                                    "Start reading"
+                                },
+                                "source-start",
+                                p,
+                                150.0,
+                                {
+                                    let start =
+                                        s.profile.progress.get(&novel.key).map_or(0, |p| p.chapter);
+                                    move |s: &mut State| s.open_source_chapter(start)
+                                },
+                            ))
+                            .child(if s.source.loading {
+                                text("Loading…")
+                                    .font(TextStyle::new(11.0, 500.0))
+                                    .color(p.accent)
+                            } else {
+                                text("").font(TextStyle::new(11.0, 400.0))
+                            }),
+                    ),
+            ),
+    );
+    if novel.total_pages > 1 {
+        content = content.child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(quiet_button(
+                    "← Previous page",
+                    "novel-prev-page",
+                    p,
+                    |s: &mut State| s.source_prev_page(),
+                ))
+                .child(
+                    text(format!(
+                        "Chapter page {} of {}",
+                        s.source.page, novel.total_pages
+                    ))
+                    .font(TextStyle::new(11.0, 500.0))
+                    .color(p.t.text_secondary),
+                )
+                .child(quiet_button(
+                    "Next page →",
+                    "novel-next-page",
+                    p,
+                    |s: &mut State| s.source_next_page(),
+                )),
+        );
+    }
+    let mut chapters = col().w_full().gap(3.0);
+    for (i, chapter) in novel.chapters.iter().enumerate() {
+        let reading = s
+            .profile
+            .progress
+            .get(&novel.key)
+            .is_some_and(|p| p.chapter == i);
+        chapters = chapters.child(
+            row()
+                .key(format!("source-chapter-{i}"))
+                .role("button")
+                .label(chapter.name.clone())
+                .w_full()
+                .min_h(44.0)
+                .padding(10.0)
+                .gap(12.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if reading {
+                    p.t.control_track
+                } else {
+                    p.t.card.alpha(0.0)
+                })
+                .hover(p.t.hover)
+                .press(p.t.press)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .on_press(move |s: &mut State| s.open_source_chapter(i))
+                .child(
+                    text(format!("{}", i + 1))
+                        .font(TextStyle::new(11.0, 600.0))
+                        .color(p.t.text_secondary)
+                        .w(24.0),
+                )
+                .child(
+                    text(chapter.name.clone())
+                        .font(TextStyle::new(12.5, 500.0))
+                        .color(p.t.text)
+                        .truncate()
+                        .grow(1.0),
+                )
+                .child(if reading {
+                    text("Reading now")
+                        .font(TextStyle::new(10.0, 600.0))
+                        .color(p.accent)
+                } else {
+                    text("").font(TextStyle::new(10.0, 400.0))
+                }),
+        );
+    }
+    content = content.child(chapters);
+    scroll_page("source-novel-scroll", content, &s.scroll)
+}

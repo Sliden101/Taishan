@@ -146,7 +146,9 @@ using a memory-hard KDF. The verifier is password-equivalent on the wire, so TLS
 
 ## Project layout
 
-- `src/lib.rs` — state, screens, sync merge, source UI, and views
+- `src/lib.rs` — app state, lifecycle, sync merge, and scene setup
+- `src/screens/` — one module per screen, from auth and library to each source view
+- `src/ui/` — reusable components: buttons, cards, covers, form labels, feedback, and scrolling
 - `src/net.rs` — sync protocol and HTTP client
 - `src/plugins.rs` — plugin host: manifest fetch, install, process calls
 - `src/server.rs` — `taishan-sync`: accounts, storage, conflict resolution

@@ -1,0 +1,172 @@
+use crate::prelude::*;
+use crate::ui::*;
+
+pub(crate) fn account(s: &State, p: Paint) -> El {
+    let signed_in = s.profile.signed_in();
+    let user = s
+        .profile
+        .username
+        .clone()
+        .unwrap_or_else(|| "Reader".into());
+    let initial = user.chars().next().unwrap_or('R').to_ascii_uppercase();
+    let account_card = col()
+        .key("account-panel")
+        .w_full()
+        .padding(22.0)
+        .gap(14.0)
+        .radius(radius::LG)
+        .fill(p.t.card)
+        .border(1.0, p.t.card_border)
+        .child(
+            row().gap(14.0).center_y()
+                .child(el().size(48.0, 48.0).radius(24.0).fill(p.accent).center()
+                    .child(text(initial.to_string()).font(TextStyle::new(19.0, 700.0)).color(p.accent_text)))
+                .child(
+                    col().gap(2.0).grow(1.0)
+                        .child(text(if signed_in { format!("@{user}") } else { "Reading offline".into() }).font(TextStyle::new(18.0, 650.0)).color(p.t.text))
+                        .child(text(if signed_in { format!("{} · {}", s.profile.device_name, s.profile.server) } else { "Sign in to sync your shelf and place".into() }).font(TextStyle::new(11.5, 400.0)).color(p.t.text_secondary).truncate()),
+                )
+                .child(el().size(8.0, 8.0).radius(4.0).fill(status_color(s, p))),
+        )
+        .child(el().h(1.0).w_full().fill(p.line))
+        .child(
+            row().w_full().justify_between().center_y()
+                .child(
+                    col().gap(2.0)
+                        .child(text("Last sync").font(TextStyle::new(10.5, 600.0)).color(p.t.text_secondary))
+                        .child(text(match s.profile.last_sync_at { Some(at) => ago(at), None => "Never".into() }).font(TextStyle::new(12.0, 450.0)).color(p.t.text)),
+                )
+                .child(
+                    col().gap(2.0).items_end()
+                        .child(text("From").font(TextStyle::new(10.5, 600.0)).color(p.t.text_secondary))
+                        .child(text(s.profile.last_sync_device.clone().unwrap_or_else(|| "—".into())).font(TextStyle::new(12.0, 450.0)).color(p.t.text)),
+                )
+                .child(
+                    col().gap(2.0).items_end()
+                        .child(text("Status").font(TextStyle::new(10.5, 600.0)).color(p.t.text_secondary))
+                        .child(text(s.sync_label()).font(TextStyle::new(12.0, 450.0)).color(status_color(s, p))),
+                ),
+        )
+        .child(el().h(1.0).w_full().fill(p.line))
+        .child(
+            col().gap(4.0)
+                .child(text("Sync server").font(TextStyle::new(10.5, 600.0)).color(p.t.text_secondary))
+                .child(text(s.profile.server.clone()).font(TextStyle::new(12.0, 450.0).mono()).color(p.t.text).truncate()),
+        )
+        .child(
+            row().gap(8.0)
+                .child(primary_button_sized(if matches!(s.sync_state, SyncState::Syncing | SyncState::SigningIn) { "Syncing…" } else { "Sync now" }, "account-sync", p, 120.0, |s: &mut State| s.request_sync()))
+                .child(if signed_in {
+                    quiet_button("Sign out", "account-signout", p, |s: &mut State| s.sign_out())
+                } else {
+                    quiet_button("Sign in", "account-signin", p, |s: &mut State| s.screen = Screen::Auth)
+                }),
+        )
+        .child(text("Progress is merged last-write-wins per story, so two devices can read the same serial without losing a chapter.").font(TextStyle::new(10.5, 400.0)).color(p.t.text_secondary).wrap().w_full());
+
+    let prefs = col()
+        .w_full()
+        .padding(22.0)
+        .gap(14.0)
+        .radius(radius::LG)
+        .fill(p.t.card)
+        .border(1.0, p.t.card_border)
+        .child(
+            text("Reading preferences")
+                .font(TextStyle::new(15.0, 650.0))
+                .color(p.t.text),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text("Appearance")
+                                .font(TextStyle::new(12.5, 500.0))
+                                .color(p.t.text),
+                        )
+                        .child(
+                            text(if p.dark {
+                                "Dark reader"
+                            } else {
+                                "Paper reader"
+                            })
+                            .font(TextStyle::new(10.5, 400.0))
+                            .color(p.t.text_secondary),
+                        ),
+                )
+                .child(switch(
+                    "prefs-theme",
+                    "Dark reader",
+                    s.profile.dark,
+                    p,
+                    |s: &mut State| {
+                        s.profile.dark = !s.profile.dark;
+                        s.persist();
+                    },
+                )),
+        )
+        .child(el().h(1.0).w_full().fill(p.line))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text("Text size")
+                                .font(TextStyle::new(12.5, 500.0))
+                                .color(p.t.text),
+                        )
+                        .child(
+                            text(format!("{:.0}%", s.profile.font_scale * 100.0))
+                                .font(TextStyle::new(10.5, 400.0))
+                                .color(p.t.text_secondary),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(reader_icon_button(
+                            "A−",
+                            "prefs-font-down",
+                            p,
+                            |s: &mut State| s.font_step(-0.05),
+                        ))
+                        .child(reader_icon_button(
+                            "A+",
+                            "prefs-font-up",
+                            p,
+                            |s: &mut State| s.font_step(0.05),
+                        )),
+                ),
+        );
+
+    let content = col()
+        .w_full()
+        .max_w(720.0)
+        .gap(20.0)
+        .child(account_card)
+        .child(prefs);
+    let motion = s.scroll.clone();
+    kinetic_wheel(
+        col()
+            .key("account-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            }),
+        "account-scroll",
+    )
+    .on_scroll_offset(move |at| motion.borrow_mut().track("account-scroll", at))
+    .child(col().w_full().items_center().padding(28.0).child(content))
+}
