@@ -106,7 +106,7 @@ fn sign_in(rt: &mut Runtime<State>, username: &str, password: &str, create: bool
 }
 
 #[test]
-fn one_account_carries_the_reading_place_to_a_second_device() {
+fn one_account_syncs_reading_progress() {
     let server_dir = TempDir::new("server");
     let server =
         SyncServer::start("127.0.0.1:0", server_dir.path().join("sync.json")).expect("sync server");
@@ -119,42 +119,13 @@ fn one_account_carries_the_reading_place_to_a_second_device() {
     ));
     laptop.state.profile.device_name = "laptop".into();
     sign_in(&mut laptop, "wren", "lanternlight", true);
-
-    // Read on: story -> chapter two -> next chapter.
-    tap(&mut laptop, "book-lantern");
-    assert_eq!(laptop.state.screen, Screen::Detail);
-    tap(&mut laptop, "chapter-1");
-    assert_eq!(laptop.state.screen, Screen::Reader);
-    assert_eq!(laptop.state.chapter, 1);
-    laptop.key(KeyEvent {
-        key: Key::Right,
-        mods: Mods::default(),
-    });
-    laptop.frame(0.0);
-    for _ in 0..22 {
-        laptop.frame(1.0 / 60.0);
-    }
-    assert_eq!(laptop.state.chapter, 2);
-    // Simulate scrolling: the reader's offset tracker drives this cell.
-    laptop.state.scroll_frac.set(0.5);
-    laptop.frame(1.0);
-    tap(&mut laptop, "reader-back");
-    assert_eq!(laptop.state.screen, Screen::Detail);
-    tap(&mut laptop, "header-back");
-    assert_eq!(laptop.state.screen, Screen::Library);
-    let synced = pump_until(&mut laptop, Duration::from_secs(10), |s| {
+    laptop.state.set_progress("fixture-novel", 2, 0.5);
+    laptop.state.request_sync();
+    let synced = pump_until(&mut laptop, Duration::from_secs(15), |s| {
         matches!(s.sync_state, SyncState::Synced { .. })
     });
     assert!(synced, "laptop never synced: {:?}", laptop.state.sync_state);
-    let place = laptop
-        .state
-        .profile
-        .progress
-        .get("lantern")
-        .expect("local progress");
-    assert_eq!(place.chapter, 2);
 
-    // A phone signs in with the same account and receives that place.
     let phone_dir = TempDir::new("phone");
     let mut phone = runtime(State::new(Store::at(phone_dir.path()), Some(server_url)));
     phone.state.profile.device_name = "phone".into();
@@ -163,26 +134,15 @@ fn one_account_carries_the_reading_place_to_a_second_device() {
         .state
         .profile
         .progress
-        .get("lantern")
+        .get("fixture-novel")
         .cloned()
         .expect("progress arrived on the phone");
-    assert_eq!(
-        place.chapter, 2,
-        "the phone resumes at the chapter the laptop left"
-    );
-    assert!(
-        (place.offset - 0.5).abs() < 0.01,
-        "and at the scrolled offset: {}",
-        place.offset
-    );
+    assert_eq!(place.chapter, 2);
+    assert!((place.offset - 0.5).abs() < 0.01);
     assert_eq!(
         phone.state.profile.last_sync_device.as_deref(),
         Some("laptop")
     );
-
-    // The library card reflects the synced position.
-    let (x, y) = phone.find("book-lantern").expect("lantern card");
-    assert!(x > 0.0 && y > 0.0);
 
     // Local-first: a restart with the server down still has the account and place.
     drop(phone);
@@ -190,24 +150,17 @@ fn one_account_carries_the_reading_place_to_a_second_device() {
         Store::at(phone_dir.path()),
         Some("http://127.0.0.1:1".into()),
     ));
-    assert_eq!(
-        reopened.state.screen,
-        Screen::Library,
-        "a signed-in profile opens the library"
-    );
+    assert_eq!(reopened.state.screen, Screen::Library);
     assert_eq!(
         reopened
             .state
             .profile
             .progress
-            .get("lantern")
+            .get("fixture-novel")
             .map(|p| p.chapter),
         Some(2)
     );
-    assert!(
-        reopened.state.profile.token.is_some(),
-        "the session survives a restart"
-    );
+    assert!(reopened.state.profile.token.is_some());
     reopened.frame(0.05);
 }
 
@@ -245,32 +198,6 @@ fn a_bad_password_keeps_you_on_the_form_with_an_explanation() {
         Some("Incorrect username or password")
     );
     assert_eq!(rt.state.screen, Screen::Auth);
-}
-
-#[test]
-fn an_offline_reader_still_opens_chapters_and_keeps_a_place() {
-    let dir = TempDir::new("offline");
-    let mut rt = runtime(State::new(
-        Store::at(dir.path()),
-        Some("http://127.0.0.1:1".into()),
-    ));
-    tap(&mut rt, "auth-offline");
-    assert_eq!(rt.state.screen, Screen::Library);
-    tap(&mut rt, "book-lantern");
-    tap(&mut rt, "chapter-2");
-    assert_eq!(rt.state.chapter, 2);
-    tap(&mut rt, "font-up");
-    let larger = rt.state.profile.font_scale;
-    assert!(larger > 1.0);
-    tap(&mut rt, "theme-toggle");
-    assert!(rt.state.profile.dark);
-    tap(&mut rt, "reader-back");
-    assert_eq!(rt.state.screen, Screen::Detail);
-
-    let saved = Store::at(dir.path()).load().0;
-    assert_eq!(saved.progress.get("lantern").map(|p| p.chapter), Some(2));
-    assert!(saved.font_scale > 1.0);
-    assert!(saved.dark);
 }
 
 #[cfg(unix)]

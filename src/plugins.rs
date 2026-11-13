@@ -185,26 +185,6 @@ impl PluginHost {
         Ok(InstalledPlugin::from_meta(meta, path))
     }
 
-    /// Installs the demo source that ships beside the Taishan executable.
-    pub fn install_demo(&self) -> Result<InstalledPlugin, String> {
-        let source = demo_binary_path().ok_or(
-            "The demo source binary is not next to Taishan. Build it with `cargo build -p taishan`.",
-        )?;
-        let bytes =
-            fs::read(&source).map_err(|e| format!("Could not read {}: {e}", source.display()))?;
-        let meta = PluginMeta {
-            id: "demo".into(),
-            name: "Taishan Demo Source".into(),
-            site: "https://example.invalid".into(),
-            lang: "English".into(),
-            version: "1.0.0".into(),
-            abi: ABI_VERSION,
-            binary: None,
-            binaries: BTreeMap::new(),
-        };
-        self.install_bytes(&meta, &bytes)
-    }
-
     pub fn remove(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
         let dir = self.dir.join(id);
@@ -287,14 +267,6 @@ impl PluginHost {
         }
         Ok(response.data)
     }
-}
-
-pub fn demo_binary_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let name = format!("taishan-source-demo{}", std::env::consts::EXE_SUFFIX);
-    let path = dir.join(name);
-    path.is_file().then_some(path)
 }
 
 fn validate_id(id: &str) -> Result<(), String> {

@@ -26,10 +26,6 @@ path = "src/main.rs"
 name = "taishan-sync"
 path = "src/bin/taishan-sync.rs"
 
-[[bin]]
-name = "taishan-source-demo"
-path = "src/bin/taishan-source-demo.rs"
-
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b" }
 taishan-plugin-api = { path = "plugin-api" }

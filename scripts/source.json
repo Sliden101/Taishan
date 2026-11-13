@@ -1,6 +1,0 @@
-{"events": [
-  {"t": 0.40, "type": "tap", "key": "source-browse-demo", "hold": 0.03},
-  {"t": 1.20, "type": "tap", "key": "source-item-0", "hold": 0.03},
-  {"t": 2.00, "type": "tap", "key": "source-chapter-0", "hold": 0.03},
-  {"t": 2.80, "type": "mark", "name": "end"}
-]}

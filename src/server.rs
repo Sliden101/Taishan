@@ -65,7 +65,11 @@ impl SyncServer {
             .local_addr()
             .map_err(|e| format!("Could not read the bound address: {e}"))?;
         let path: PathBuf = data_path.into();
-        let db = Arc::new(Mutex::new(load_db(&path)?));
+        let mut loaded = load_db(&path)?;
+        if strip_seeded_progress(&mut loaded) {
+            save_db(&path, &loaded)?;
+        }
+        let db = Arc::new(Mutex::new(loaded));
         let shutdown = Arc::new(AtomicBool::new(false));
         listener
             .set_nonblocking(true)
@@ -131,6 +135,20 @@ fn load_db(path: &PathBuf) -> Result<Db, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Db::default()),
         Err(e) => Err(format!("Could not read {}: {e}", path.display())),
     }
+}
+
+fn strip_seeded_progress(db: &mut Db) -> bool {
+    let mut changed = false;
+    for user in db.users.values_mut() {
+        for id in ["lantern", "signal", "tea"] {
+            changed |= user.progress.remove(id).is_some();
+        }
+        let before = user.progress.len();
+        user.progress
+            .retain(|id, _| !id.starts_with("demo@") && !id.starts_with("demo-"));
+        changed |= before != user.progress.len();
+    }
+    changed
 }
 
 fn save_db(path: &PathBuf, db: &Db) -> Result<(), String> {
@@ -517,7 +535,7 @@ mod tests {
                 "correct horse",
                 "laptop",
                 vec![ProgressRow {
-                    novel_id: "lantern".into(),
+                    novel_id: "fixture-a".into(),
                     chapter: 2,
                     offset: 0.4,
                     updated_at: 1000,
@@ -533,7 +551,7 @@ mod tests {
             .sync(
                 "laptop",
                 vec![ProgressRow {
-                    novel_id: "lantern".into(),
+                    novel_id: "fixture-a".into(),
                     chapter: 3,
                     offset: 0.1,
                     updated_at: 3000,
@@ -553,14 +571,14 @@ mod tests {
                 "phone",
                 vec![
                     ProgressRow {
-                        novel_id: "lantern".into(),
+                        novel_id: "fixture-a".into(),
                         chapter: 1,
                         offset: 0.0,
                         updated_at: 500,
                         device: String::new(),
                     },
                     ProgressRow {
-                        novel_id: "signal".into(),
+                        novel_id: "fixture-b".into(),
                         chapter: 1,
                         offset: 0.25,
                         updated_at: 4000,
@@ -572,8 +590,8 @@ mod tests {
         let lantern = phone_reply
             .progress
             .iter()
-            .find(|r| r.novel_id == "lantern")
-            .expect("lantern");
+            .find(|r| r.novel_id == "fixture-a")
+            .expect("fixture-a");
         assert_eq!(
             lantern.chapter, 3,
             "the older position never overwrites the newer one"
@@ -582,8 +600,8 @@ mod tests {
         let signal = phone_reply
             .progress
             .iter()
-            .find(|r| r.novel_id == "signal")
-            .expect("signal");
+            .find(|r| r.novel_id == "fixture-b")
+            .expect("fixture-b");
         assert_eq!(signal.device, "phone");
 
         assert_eq!(

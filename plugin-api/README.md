@@ -69,7 +69,7 @@ Request:
 
 ```json
 {"action":"popular","page":1,"latest":false}
-{"action":"search","query":"lantern","page":1}
+{"action":"search","query":"cultivation","page":1}
 {"action":"novel","path":"/book/123"}
 {"action":"page","path":"/book/123","page_id":"2"}
 {"action":"chapter","path":"/book/123/chapter/4"}

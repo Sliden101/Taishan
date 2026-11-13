@@ -70,7 +70,7 @@ describe("taishan-sync worker", () => {
         device: "phone",
         progress: [
           {
-            novel_id: "lantern",
+            novel_id: "fixture-a",
             chapter: 3,
             offset: 0.25,
             updated_at: 3_000,
@@ -87,7 +87,7 @@ describe("taishan-sync worker", () => {
     expect(reply.username).toBe("bob");
     expect(reply.progress).toEqual([
       {
-        novel_id: "lantern",
+        novel_id: "fixture-a",
         chapter: 3,
         offset: 0.25,
         updated_at: 3_000,
@@ -124,7 +124,7 @@ describe("taishan-sync worker", () => {
         device: "laptop",
         progress: [
           {
-            novel_id: "lantern",
+            novel_id: "fixture-a",
             chapter: 3,
             offset: 0.1,
             updated_at: 3_000,
@@ -140,13 +140,13 @@ describe("taishan-sync worker", () => {
       device: "phone",
       progress: [
         {
-          novel_id: "lantern",
+          novel_id: "fixture-a",
           chapter: 1,
           offset: 0,
           updated_at: 500,
         },
         {
-          novel_id: "signal",
+          novel_id: "fixture-b",
           chapter: 1,
           offset: 0.25,
           updated_at: 4_000,
@@ -157,10 +157,10 @@ describe("taishan-sync worker", () => {
     const reply = (await login.json()) as {
       progress: Array<Record<string, unknown>>;
     };
-    const lantern = reply.progress.find((row) => row.novel_id === "lantern");
-    const signal = reply.progress.find((row) => row.novel_id === "signal");
-    expect(lantern).toMatchObject({ chapter: 3, device: "laptop" });
-    expect(signal).toMatchObject({ chapter: 1, device: "phone" });
+    const fixtureA = reply.progress.find((row) => row.novel_id === "fixture-a");
+    const fixtureB = reply.progress.find((row) => row.novel_id === "fixture-b");
+    expect(fixtureA).toMatchObject({ chapter: 3, device: "laptop" });
+    expect(fixtureB).toMatchObject({ chapter: 1, device: "phone" });
   });
 
   it("clamps offsets and drops invalid rows", async () => {
@@ -171,7 +171,7 @@ describe("taishan-sync worker", () => {
         device: "laptop",
         progress: [
           {
-            novel_id: "lantern",
+            novel_id: "fixture-a",
             chapter: 0,
             offset: 2,
             updated_at: 5_000,
@@ -191,6 +191,6 @@ describe("taishan-sync worker", () => {
       progress: Array<Record<string, unknown>>;
     };
     expect(reply.progress).toHaveLength(1);
-    expect(reply.progress[0]).toMatchObject({ novel_id: "lantern", offset: 1 });
+    expect(reply.progress[0]).toMatchObject({ novel_id: "fixture-a", offset: 1 });
   });
 });

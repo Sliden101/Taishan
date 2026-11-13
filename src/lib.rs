@@ -70,7 +70,6 @@ enum Pending {
 enum PluginPending {
     Manifest,
     Install,
-    Demo,
     Popular,
     Search,
     Novel,
@@ -164,6 +163,10 @@ impl State {
     pub fn new(store: Store, server: Option<String>) -> State {
         let (mut profile, warning) = store.load();
         profile.ensure_identity();
+        let stripped = profile.remove_seeded_data();
+        if stripped {
+            let _ = store.save(&profile);
+        }
         if let Some(server) = server {
             profile.server = server;
         }
@@ -179,6 +182,9 @@ impl State {
             Screen::Auth
         };
         let plugin_host = PluginHost::new(store_plugins_dir(&store));
+        if stripped {
+            let _ = plugin_host.remove("demo");
+        }
         State {
             screen,
             selected: 0,
@@ -352,22 +358,6 @@ impl State {
         });
     }
 
-    fn request_demo(&mut self) {
-        let dir = self.plugin_host.dir().to_path_buf();
-        self.plugin_pending = Some(PluginPending::Demo);
-        self.notice = Some("Installing the demo source…".into());
-        self.plugin_job.request(dir, |dir| {
-            let host = PluginHost::new(dir);
-            PluginEvent {
-                tag: PluginPending::Demo,
-                result: host.install_demo().and_then(|plugin| {
-                    serde_json::to_value(plugin)
-                        .map_err(|e| format!("Could not encode source: {e}"))
-                }),
-            }
-        });
-    }
-
     fn request_popular(&mut self) {
         let Some(plugin) = self.source.plugin.as_ref() else {
             return;
@@ -507,7 +497,7 @@ impl State {
                 }
                 true
             }
-            PluginPending::Install | PluginPending::Demo => {
+            PluginPending::Install => {
                 match event.result.and_then(|value| {
                     serde_json::from_value::<InstalledPlugin>(value)
                         .map_err(|e| format!("Invalid installed source: {e}"))
@@ -1976,12 +1966,45 @@ fn primary_button(
 
 fn library(s: &State, p: Paint) -> El {
     let mut content = col().w_full().gap(26.0);
-    if let Some((index, progress)) = continue_entry(s) {
-        content = content.child(continue_card(s, p, index, &progress));
+    if !NOVELS.is_empty() {
+        if let Some((index, progress)) = continue_entry(s) {
+            content = content.child(continue_card(s, p, index, &progress));
+        }
+        content = content.child(shelf(s, p));
     }
-    content = content.child(shelf(s, p));
     if !s.profile.source_refs.is_empty() {
         content = content.child(source_shelf(s, p));
+    } else if NOVELS.is_empty() {
+        content = content.child(
+            col()
+                .w_full()
+                .padding(28.0)
+                .gap(10.0)
+                .radius(radius::LG)
+                .fill(p.t.card)
+                .border(1.0, p.t.card_border)
+                .child(
+                    text("Your shelf is empty")
+                        .font(TextStyle::new(18.0, 650.0))
+                        .color(p.t.text),
+                )
+                .child(
+                    text("Add a source, browse its catalogue, and the first story you open will appear here.")
+                        .font(TextStyle::new(13.0, 400.0))
+                        .color(p.t.text_secondary)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(
+                    primary_button_sized(
+                        "Find sources",
+                        "library-discover",
+                        p,
+                        130.0,
+                        |s: &mut State| s.screen = Screen::Discover,
+                    ),
+                ),
+        );
     }
     content = content.child(
         row()
@@ -2096,7 +2119,7 @@ fn discover(s: &State, p: Paint) -> El {
     let mut repositories = col().w_full().gap(6.0);
     if s.profile.repositories.is_empty() {
         repositories = repositories.child(
-            text("No repositories yet. Add one, or install the demo source below.")
+            text("No repositories yet. Add one below.")
                 .font(TextStyle::new(12.0, 400.0))
                 .color(p.t.text_secondary),
         );
@@ -2174,24 +2197,15 @@ fn discover(s: &State, p: Paint) -> El {
                 |s: &mut State| s.request_manifest(),
             )),
     );
-    repositories = repositories.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(quiet_button(
-                "Install demo source",
-                "demo-source",
-                p,
-                |s: &mut State| s.request_demo(),
-            ))
-            .child(if s.plugin_catalog.is_empty() {
-                text("").font(TextStyle::new(11.0, 400.0))
-            } else {
-                text(format!("{} available", s.plugin_catalog.len()))
-                    .font(TextStyle::new(11.0, 400.0))
-                    .color(p.t.text_secondary)
-            }),
-    );
+    repositories = repositories.child(row().w_full().gap(8.0).child(
+        if s.plugin_catalog.is_empty() {
+            text("").font(TextStyle::new(11.0, 400.0))
+        } else {
+            text(format!("{} available", s.plugin_catalog.len()))
+                .font(TextStyle::new(11.0, 400.0))
+                .color(p.t.text_secondary)
+        },
+    ));
     content = content.child(card_section(p, "Repositories", repositories));
 
     let mut installed = col().w_full().gap(4.0);
@@ -4088,28 +4102,6 @@ fn signed_in(s: &mut State) {
 
 fn scene_library(s: &mut State) {
     signed_in(s);
-    s.set_progress("lantern", 1, 0.46);
-    s.set_progress("signal", 2, 0.18);
-    s.set_progress("tea", 0, 0.72);
-    s.selected = 0;
-    s.chapter = 1;
-    s.progress.set(0.36);
-}
-
-fn scene_detail(s: &mut State) {
-    scene_library(s);
-    s.screen = Screen::Detail;
-    s.selected = 0;
-}
-
-fn scene_reader(s: &mut State) {
-    scene_library(s);
-    s.screen = Screen::Reader;
-    s.selected = 0;
-    s.chapter = 1;
-    s.scroll_frac.set(0.28);
-    s.restore.set(Some(0.28));
-    s.progress.set(0.36);
 }
 
 fn scene_account(s: &mut State) {
@@ -4117,172 +4109,9 @@ fn scene_account(s: &mut State) {
     s.screen = Screen::Account;
 }
 
-fn ensure_demo(s: &mut State) -> Option<InstalledPlugin> {
-    if let Some(plugin) = s.profile.plugins.iter().find(|p| p.id == "demo") {
-        return Some(plugin.clone());
-    }
-    match s.plugin_host.install_demo() {
-        Ok(plugin) => {
-            s.profile.plugins.push(plugin.clone());
-            Some(plugin)
-        }
-        Err(e) => {
-            s.notice = Some(e);
-            None
-        }
-    }
-}
-
-fn demo_browse(s: &mut State) -> bool {
-    let Some(plugin) = ensure_demo(s) else {
-        return false;
-    };
-    let request = PluginRequest::Popular {
-        page: 1,
-        latest: false,
-    };
-    match s.plugin_host.call(&plugin.id, &request) {
-        Ok(value) => match serde_json::from_value::<Vec<NovelItem>>(value) {
-            Ok(novels) => {
-                s.source.plugin = Some(plugin);
-                s.source.browse = novels;
-                s.source.page = 1;
-                s.screen = Screen::SourceBrowse;
-                true
-            }
-            Err(e) => {
-                s.notice = Some(e.to_string());
-                false
-            }
-        },
-        Err(e) => {
-            s.notice = Some(e);
-            false
-        }
-    }
-}
-
-fn demo_novel(s: &mut State) -> bool {
-    if !demo_browse(s) {
-        return false;
-    }
-    let Some(plugin) = s.source.plugin.as_ref() else {
-        return false;
-    };
-    let request = PluginRequest::Novel {
-        path: "/lantern".into(),
-    };
-    match s.plugin_host.call(&plugin.id, &request) {
-        Ok(value) => match serde_json::from_value::<SourceNovel>(value) {
-            Ok(meta) => {
-                let key = source_key(&plugin.id, &meta.path);
-                let chapters = meta.chapters.clone();
-                s.source.novel = Some(SourceNovelView {
-                    total_pages: meta.total_pages.max(1),
-                    meta,
-                    chapters,
-                    page: 1,
-                    key,
-                });
-                s.remember_source_ref();
-                s.screen = Screen::SourceNovel;
-                true
-            }
-            Err(e) => {
-                s.notice = Some(e.to_string());
-                false
-            }
-        },
-        Err(e) => {
-            s.notice = Some(e);
-            false
-        }
-    }
-}
-
-fn demo_reader(s: &mut State) -> bool {
-    if !demo_novel(s) {
-        return false;
-    }
-    let Some(plugin) = s.source.plugin.as_ref() else {
-        return false;
-    };
-    let Some(novel) = s.source.novel.as_ref() else {
-        return false;
-    };
-    let index = 1.min(novel.chapters.len().saturating_sub(1));
-    let Some(chapter) = novel.chapters.get(index) else {
-        return false;
-    };
-    let request = PluginRequest::Chapter {
-        path: chapter.path.clone(),
-    };
-    match s.plugin_host.call(&plugin.id, &request) {
-        Ok(value) => match serde_json::from_value::<String>(value) {
-            Ok(text) => {
-                let paragraphs = text
-                    .split("\n\n")
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>();
-                let reader = SourceReaderView {
-                    key: novel.key.clone(),
-                    novel_title: novel.meta.name.clone(),
-                    chapter_index: index,
-                    chapter_title: chapter.name.clone(),
-                    paragraphs,
-                };
-                let key = reader.key.clone();
-                s.source.reader = Some(reader);
-                s.progress
-                    .set(index as f32 / novel.chapters.len().max(1) as f32);
-                s.screen = Screen::SourceReader;
-                s.set_progress(&key, index, 0.0);
-                true
-            }
-            Err(e) => {
-                s.notice = Some(e.to_string());
-                false
-            }
-        },
-        Err(e) => {
-            s.notice = Some(e);
-            false
-        }
-    }
-}
-
 fn scene_discover(s: &mut State) {
     signed_in(s);
-    ensure_demo(s);
     s.screen = Screen::Discover;
-}
-
-fn scene_source(s: &mut State) {
-    signed_in(s);
-    demo_browse(s);
-}
-
-fn scene_source_novel(s: &mut State) {
-    signed_in(s);
-    demo_novel(s);
-}
-
-fn scene_source_reader(s: &mut State) {
-    signed_in(s);
-    demo_reader(s);
-}
-
-fn scene_source_library(s: &mut State) {
-    signed_in(s);
-    if demo_novel(s) {
-        if let Some(novel) = s.source.novel.as_ref() {
-            let key = novel.key.clone();
-            s.set_progress(&key, 1, 0.4);
-        }
-        s.screen = Screen::Library;
-    }
 }
 
 fn scene_offline(s: &mut State) {
@@ -4293,14 +4122,8 @@ fn scene_offline(s: &mut State) {
 pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
     &[
         ("library", scene_library),
-        ("detail", scene_detail),
-        ("reader", scene_reader),
         ("account", scene_account),
         ("discover", scene_discover),
-        ("source", scene_source),
-        ("source-novel", scene_source_novel),
-        ("source-reader", scene_source_reader),
-        ("source-library", scene_source_library),
         ("offline", scene_offline),
     ]
 }

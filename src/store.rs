@@ -127,6 +127,37 @@ impl Profile {
     pub fn signed_in(&self) -> bool {
         self.username.is_some() && self.token.is_some()
     }
+
+    /// Drops the old bundled catalogue, demo source and screenshot-session data. Returns whether
+    /// anything changed so the caller can persist immediately.
+    pub fn remove_seeded_data(&mut self) -> bool {
+        let mut changed = false;
+        for id in ["lantern", "signal", "tea"] {
+            changed |= self.progress.remove(id).is_some();
+        }
+        let progress = self.progress.len();
+        self.progress
+            .retain(|id, _| !id.starts_with("demo@") && !id.starts_with("demo-"));
+        changed |= progress != self.progress.len();
+
+        let refs = self.source_refs.len();
+        self.source_refs
+            .retain(|_, value| value.plugin_id != "demo" && !value.key.starts_with("demo@"));
+        changed |= refs != self.source_refs.len();
+
+        let plugins = self.plugins.len();
+        self.plugins.retain(|plugin| plugin.id != "demo");
+        changed |= plugins != self.plugins.len();
+
+        if self.token.as_deref() == Some("demo-token") {
+            self.username = None;
+            self.token = None;
+            self.last_sync_at = None;
+            self.last_sync_device = None;
+            changed = true;
+        }
+        changed
+    }
 }
 
 pub struct Store {

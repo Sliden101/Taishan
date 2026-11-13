@@ -1,10 +1,7 @@
 # Taishan
 
 A self-hosted web-serial reader with accounts, cross-device progress, and native Rust source
-plugins. Built with [Rune](https://github.com/anomalyco/rune). Four serials are bundled, so the
-reader works offline out of the box.
-
-![Taishan library](proof/library.png)
+plugins. Built with [Rune](https://github.com/anomalyco/rune).
 
 > **Early software.** Rune is pre-release. Run the sync server over TLS before exposing it beyond a
 > trusted network.
@@ -18,12 +15,8 @@ reader works offline out of the box.
 - **Self-hosted.** The app talks only to the sync server and source repositories you choose.
 - **Native source plugins.** Each source is a Rust executable speaking one JSON request over
   stdin/stdout. Add a repository, install a source, browse or search it, and read its chapters
-  with the same progress sync as the bundled serials.
+  with the same progress sync as any other source.
 - **No JavaScript runtime and no WebView.**
-
-| Reader | Source discovery |
-| --- | --- |
-| ![Reader](proof/reader.png) | ![Discover sources](proof/discover.png) |
 
 ## Requirements
 
@@ -69,8 +62,8 @@ nix-shell shell.nix --run 'cargo run -p taishan --bin taishan-sync'
 nix-shell shell.nix --run 'cargo run -p taishan'
 ```
 
-Create an account in the app (8+ character password) to sync progress. The bundled serials are
-readable without an account.
+Reading is local-first and works without an account. Create one (8+ character password) only when
+you want to sync progress between devices.
 
 To simulate a second device, use a separate data directory:
 
@@ -86,8 +79,6 @@ Taishan's plugin ABI is a process boundary, not a shared library: Taishan writes
 to the plugin's stdin and reads one JSON response from stdout. The SDK and wire format are in
 [`plugin-api/README.md`](plugin-api/README.md).
 
-- **Try the demo:** open **Discover sources** and press **Install demo source**. Read a chapter,
-  then return to **Library → From your sources**.
 - **Asura Scans:** build `cargo build -p taishan-source-asurascans`, copy the binary into
   `plugin-repo/`, add the repository URL, and install **Asura Scans**. It reads live chapters from
   `asurascans.com`.
@@ -125,19 +116,12 @@ Every screen is a named scene. The binary can render the same tree without a dis
 ```sh
 cargo run -p taishan -- --list-scenes
 cargo run -p taishan -- --scene library --snap /tmp/library.png --size 1180x780 --scale 2
-cargo run -p taishan -- --scene source-reader --snap /tmp/source-reader.png
+cargo run -p taishan -- --scene discover --snap /tmp/discover.png
 cargo run -p taishan -- --tree /tmp/library.json --scene library
 ```
 
-Drive it with a script:
-
-```sh
-cargo run -p taishan -- --script scripts/read.json \
-  --snap /tmp/after.png --at mark:end --size 1180x780 --scale 2
-```
-
-Tests cover the local reader, account sign-up, two-device sync, native plugin protocol, repository
-install, and source-reading UI:
+Tests cover account sign-up, two-device progress sync, native plugin protocol, repository install,
+and the source-reading UI:
 
 ```sh
 cargo test
@@ -148,9 +132,6 @@ On NixOS:
 ```sh
 nix-shell shell.nix --run 'cargo test'
 ```
-
-The checked-in proof ran the real binaries: one device signed up and advanced a chapter, then a
-fresh data directory signed in and rendered `proof/e2e-b.png` at the same place.
 
 ## Sync design
 
@@ -165,13 +146,11 @@ using a memory-hard KDF. The verifier is password-equivalent on the wire, so TLS
 
 ## Project layout
 
-- `src/catalog.rs` — bundled serials and chapters
 - `src/lib.rs` — state, screens, sync merge, source UI, and views
 - `src/net.rs` — sync protocol and HTTP client
 - `src/plugins.rs` — plugin host: manifest fetch, install, process calls
 - `src/server.rs` — `taishan-sync`: accounts, storage, conflict resolution
 - `src/store.rs` — local profile, source references, atomic JSON writes
-- `src/bin/taishan-source-demo.rs` — demo native source and plugin test fixture
 - `plugin-api/` — JSON protocol and SDK for plugin authors
 - `plugins/asurascans/` — native Asura Scans source plugin
 - `plugin-repo/` — local manifest and serving instructions
