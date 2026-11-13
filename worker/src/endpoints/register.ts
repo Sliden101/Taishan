@@ -1,12 +1,12 @@
 import { contentJson, OpenAPIRoute } from "chanfana";
 import { authSchema, errorSchema, replySchema } from "../schemas";
 import {
-  hashPassword,
+  hashVerifier,
   hashToken,
+  KDF_ID,
   normalizeUsername,
-  PASSWORD_ITERATIONS,
-  passwordChars,
   randomHex,
+  validHex,
   validUsername,
 } from "../auth";
 import { mergeRows, rowsFor } from "../db";
@@ -36,12 +36,10 @@ export class Register extends OpenAPIRoute {
     if (!validUsername(username)) {
       return fail(c, 400, "Username must be 3–32 letters, digits, _ or -");
     }
-    if (passwordChars(body.password) < 8) {
-      return fail(c, 400, "Password must be at least 8 characters");
+    if (!body.salt || !validHex(body.salt, 16) || !validHex(body.verifier, 32)) {
+      return fail(c, 400, "Invalid password proof");
     }
 
-    const salt = randomHex(16);
-    const hash = await hashPassword(body.password, salt);
     const token = randomHex(32);
     const tokenHash = await hashToken(token);
     const now = Date.now();
@@ -50,9 +48,15 @@ export class Register extends OpenAPIRoute {
       await c.env.DB.batch([
         c.env.DB.prepare(
           `INSERT INTO users
-             (username, password_salt, password_hash, password_iterations, created_at)
+             (username, salt, kdf, verifier_hash, created_at)
            VALUES (?, ?, ?, ?, ?)`,
-        ).bind(username, salt, hash, PASSWORD_ITERATIONS, now),
+        ).bind(
+          username,
+          body.salt,
+          KDF_ID,
+          await hashVerifier(body.verifier),
+          now,
+        ),
         c.env.DB.prepare(
           `INSERT INTO sessions (token_hash, username, created_at)
            VALUES (?, ?, ?)`,

@@ -1,11 +1,13 @@
 import { contentJson, OpenAPIRoute } from "chanfana";
 import { authSchema, errorSchema, replySchema } from "../schemas";
 import {
-  hashPassword,
+  hashVerifier,
   hashToken,
+  KDF_ID,
   normalizeUsername,
   randomHex,
   timingSafeEqualHex,
+  validHex,
 } from "../auth";
 import { mergeRows, rowsFor } from "../db";
 import { fail } from "../responses";
@@ -13,9 +15,8 @@ import type { AppContext } from "../types";
 
 interface UserRow {
   username: string;
-  password_salt: string;
-  password_hash: string;
-  password_iterations: number;
+  kdf: string;
+  verifier_hash: string;
 }
 
 export class Login extends OpenAPIRoute {
@@ -37,32 +38,33 @@ export class Login extends OpenAPIRoute {
     const body = data.body;
     const username = normalizeUsername(body.username);
     const user = await c.env.DB.prepare(
-      `SELECT username, password_salt, password_hash, password_iterations
+      `SELECT username, kdf, verifier_hash
        FROM users WHERE username = ?`,
     )
       .bind(username)
       .first<UserRow>();
 
-    if (!user) return fail(c, 401, "Incorrect username or password");
-
-    const candidate = await hashPassword(
-      body.password,
-      user.password_salt,
-      user.password_iterations,
-    );
-    if (!timingSafeEqualHex(candidate, user.password_hash)) {
+    if (
+      !user ||
+      user.kdf !== KDF_ID ||
+      !validHex(body.verifier, 32) ||
+      !timingSafeEqualHex(
+        await hashVerifier(body.verifier),
+        user.verifier_hash,
+      )
+    ) {
       return fail(c, 401, "Incorrect username or password");
     }
 
     const token = randomHex(32);
     const tokenHash = await hashToken(token);
     const now = Date.now();
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO sessions (token_hash, username, created_at)
-         VALUES (?, ?, ?)`,
-      ).bind(tokenHash, username, now),
-    ]);
+    await c.env.DB.prepare(
+      `INSERT INTO sessions (token_hash, username, created_at)
+       VALUES (?, ?, ?)`,
+    )
+      .bind(tokenHash, username, now)
+      .run();
     await mergeRows(c.env.DB, username, body.device ?? "", body.progress ?? []);
 
     return c.json({

@@ -10,7 +10,8 @@ export const progressRowSchema = z.object({
 
 export const authSchema = z.object({
   username: z.string(),
-  password: z.string(),
+  verifier: z.string(),
+  salt: z.string().nullable().optional(),
   device: z.string().optional(),
   progress: z.array(progressRowSchema).max(1_000).optional(),
 });
@@ -18,6 +19,13 @@ export const authSchema = z.object({
 export const syncSchema = z.object({
   device: z.string().optional(),
   progress: z.array(progressRowSchema).max(1_000).optional(),
+});
+
+export const saltSchema = z.object({ username: z.string() });
+
+export const saltReplySchema = z.object({
+  salt: z.string(),
+  kdf: z.string(),
 });
 
 export const replySchema = z.object({

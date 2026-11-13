@@ -4,6 +4,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { Health } from "./endpoints/health";
 import { Login } from "./endpoints/login";
 import { Register } from "./endpoints/register";
+import { Salt } from "./endpoints/salt";
 import { Sync } from "./endpoints/sync";
 import type { Bindings } from "./types";
 
@@ -41,6 +42,7 @@ const openapi = fromHono(app, {
 });
 
 openapi.get("/api/health", Health);
+openapi.post("/api/salt", Salt);
 openapi.post("/api/register", Register);
 openapi.post("/api/login", Login);
 openapi.post("/api/sync", Sync);

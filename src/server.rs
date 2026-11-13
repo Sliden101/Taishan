@@ -1,9 +1,8 @@
 //! `taishan-sync`: the small self-hosted server behind Taishan's cross-device progress. Accounts,
 //! bearer sessions and last-write-wins progress rows, stored in one JSON file.
 //!
-//! It is intentionally a demo server: plain HTTP, no TLS (put it behind a reverse proxy), and a
-//! salted, stretched BLAKE3 password hash rather than a memory-hard KDF. It is small enough to
-//! read in one sitting, which is the point.
+//! It is intentionally small: plain HTTP (put it behind a reverse proxy), accounts verified by a
+//! client-derived Argon2id verifier, and bearer tokens stored only as SHA-256 hashes.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,19 +15,30 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::net::{AuthRequest, ProgressRow, SyncReply, SyncRequest};
+use crate::net::{AuthRequest, KDF_ID, ProgressRow, SyncReply, SyncRequest};
 use crate::store::{hex, now_ms, random_hex};
 
 const MAX_BODY: usize = 512 * 1024;
-const HASH_ROUNDS: u32 = 4_000;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct User {
     salt: String,
-    hash: String,
+    #[serde(default = "default_kdf")]
+    kdf: String,
+    verifier_hash: String,
     #[serde(default)]
     progress: BTreeMap<String, ProgressRow>,
+}
+
+fn default_kdf() -> String {
+    KDF_ID.to_string()
+}
+
+#[derive(Deserialize)]
+struct SaltRequest {
+    username: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -139,15 +149,12 @@ fn save_db(path: &PathBuf, db: &Db) -> Result<(), String> {
     Ok(())
 }
 
-fn password_hash(password: &str, salt: &str) -> String {
-    let mut state = blake3::derive_key(
-        "dev.taishan.reader sync password v1",
-        format!("{salt}:{password}").as_bytes(),
-    );
-    for _ in 0..HASH_ROUNDS {
-        state = *blake3::keyed_hash(&state, b"taishan-sync").as_bytes();
-    }
-    hex(&state)
+fn verifier_hash(verifier: &str) -> String {
+    hex(&Sha256::digest(verifier.as_bytes()))
+}
+
+fn valid_hex(value: &str, bytes: usize) -> bool {
+    value.len() == bytes * 2 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -163,9 +170,9 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 fn token_hash(token: &str) -> String {
-    blake3::hash(format!("taishan-sync-token:{token}").as_bytes())
-        .to_hex()
-        .to_string()
+    hex(&Sha256::digest(
+        format!("taishan-sync-token:{token}").as_bytes(),
+    ))
 }
 
 struct Request {
@@ -348,6 +355,27 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
     };
 
     match req.path.as_str() {
+        "/api/salt" => {
+            let salt: SaltRequest = match serde_json::from_slice(&body) {
+                Ok(s) => s,
+                Err(e) => return error(&mut stream, 400, format!("Invalid request: {e}")),
+            };
+            let username = salt.username.trim().to_ascii_lowercase();
+            let guard = match db.lock() {
+                Ok(g) => g,
+                Err(_) => return error(&mut stream, 500, "Sync storage is unavailable"),
+            };
+            let (value, kdf) = guard
+                .users
+                .get(&username)
+                .map(|u| (u.salt.clone(), u.kdf.clone()))
+                .unwrap_or_else(|| (random_hex(16), KDF_ID.to_string()));
+            json_response(
+                &mut stream,
+                200,
+                &serde_json::json!({ "salt": value, "kdf": kdf }),
+            );
+        }
         "/api/register" => {
             let auth: AuthRequest = match serde_json::from_slice(&body) {
                 Ok(a) => a,
@@ -365,8 +393,11 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
                     "Username must be 3–32 letters, digits, _ or -",
                 );
             }
-            if auth.password.chars().count() < 8 {
-                return error(&mut stream, 400, "Password must be at least 8 characters");
+            let Some(salt) = auth.salt.as_deref() else {
+                return error(&mut stream, 400, "Missing password salt");
+            };
+            if !valid_hex(salt, 16) || !valid_hex(&auth.verifier, 32) {
+                return error(&mut stream, 400, "Invalid password proof");
             }
             let mut guard = match db.lock() {
                 Ok(g) => g,
@@ -375,11 +406,10 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
             if guard.users.contains_key(&username) {
                 return error(&mut stream, 409, "That username is taken");
             }
-            let salt = random_hex(16);
-            let hash = password_hash(&auth.password, &salt);
             let mut user = User {
-                salt,
-                hash,
+                salt: salt.to_string(),
+                kdf: KDF_ID.to_string(),
+                verifier_hash: verifier_hash(&auth.verifier),
                 progress: BTreeMap::new(),
             };
             merge(&mut user, auth.progress, &auth.device);
@@ -408,8 +438,11 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
             let Some(existing) = guard.users.get(&username).cloned() else {
                 return error(&mut stream, 401, "Incorrect username or password");
             };
-            let candidate = password_hash(&auth.password, &existing.salt);
-            if !same(&candidate, &existing.hash) {
+            if existing.kdf != KDF_ID || !valid_hex(&auth.verifier, 32) {
+                return error(&mut stream, 401, "Incorrect username or password");
+            }
+            let candidate = verifier_hash(&auth.verifier);
+            if !same(&candidate, &existing.verifier_hash) {
                 return error(&mut stream, 401, "Incorrect username or password");
             }
             let token = random_hex(32);

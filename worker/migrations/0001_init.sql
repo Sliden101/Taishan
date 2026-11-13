@@ -2,9 +2,9 @@ PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS users (
   username TEXT PRIMARY KEY,
-  password_salt TEXT NOT NULL,
-  password_hash TEXT NOT NULL,
-  password_iterations INTEGER NOT NULL,
+  salt TEXT NOT NULL,
+  kdf TEXT NOT NULL,
+  verifier_hash TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
 

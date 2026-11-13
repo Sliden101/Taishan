@@ -14,10 +14,15 @@ async function post(path: string, body: unknown, token?: string) {
   });
 }
 
-async function register(username: string, password = "correct horse") {
+const SALT = "b".repeat(32);
+const VERIFIER = "a".repeat(64);
+const OTHER_VERIFIER = "c".repeat(64);
+
+async function register(username: string) {
   const response = await post("/api/register", {
     username,
-    password,
+    salt: SALT,
+    verifier: VERIFIER,
     device: "laptop",
     progress: [],
   });
@@ -39,9 +44,24 @@ describe("taishan-sync worker", () => {
     });
   });
 
+  it("returns a stable salt for an account", async () => {
+    const unknown = await post("/api/salt", { username: "nobody" });
+    expect(unknown.status).toBe(200);
+    const unknownSalt = (await unknown.json()) as { salt: string; kdf: string };
+    expect(unknownSalt.salt).toMatch(/^[0-9a-f]{32}$/);
+    expect(unknownSalt.kdf).toBe("argon2id-v1");
+
+    await register("alice");
+    const known = await post("/api/salt", { username: "alice" });
+    await expect(known.json()).resolves.toEqual({
+      salt: SALT,
+      kdf: "argon2id-v1",
+    });
+  });
+
   it("registers, syncs, and restores a session", async () => {
-    const account = await register("alice");
-    expect(account.username).toBe("alice");
+    const account = await register("bob");
+    expect(account.username).toBe("bob");
     expect(account.token).toHaveLength(64);
 
     const synced = await post(
@@ -64,7 +84,7 @@ describe("taishan-sync worker", () => {
       username: string;
       progress: Array<Record<string, unknown>>;
     };
-    expect(reply.username).toBe("alice");
+    expect(reply.username).toBe("bob");
     expect(reply.progress).toEqual([
       {
         novel_id: "lantern",
@@ -77,18 +97,19 @@ describe("taishan-sync worker", () => {
   });
 
   it("rejects duplicate usernames and bad passwords", async () => {
-    await register("bob");
+    await register("erin");
     const duplicate = await post("/api/register", {
-      username: "bob",
-      password: "correct horse",
+      username: "erin",
+      salt: SALT,
+      verifier: VERIFIER,
       device: "laptop",
       progress: [],
     });
     expect(duplicate.status).toBe(409);
 
     const bad = await post("/api/login", {
-      username: "bob",
-      password: "wrong password",
+      username: "erin",
+      verifier: OTHER_VERIFIER,
       device: "laptop",
       progress: [],
     });
@@ -96,7 +117,7 @@ describe("taishan-sync worker", () => {
   });
 
   it("merges last-write-wins on login", async () => {
-    const account = await register("carol");
+    const account = await register("frank");
     await post(
       "/api/sync",
       {
@@ -114,8 +135,8 @@ describe("taishan-sync worker", () => {
     );
 
     const login = await post("/api/login", {
-      username: "carol",
-      password: "correct horse",
+      username: "frank",
+      verifier: VERIFIER,
       device: "phone",
       progress: [
         {
@@ -143,7 +164,7 @@ describe("taishan-sync worker", () => {
   });
 
   it("clamps offsets and drops invalid rows", async () => {
-    const account = await register("dave");
+    const account = await register("grace");
     const response = await post(
       "/api/sync",
       {

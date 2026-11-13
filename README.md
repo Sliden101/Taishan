@@ -6,8 +6,8 @@ reader works offline out of the box.
 
 ![Taishan library](proof/library.png)
 
-> **Early software.** Rune is pre-release, and `taishan-sync` uses demo-grade password hashing.
-> Put the sync server behind TLS before exposing it beyond a trusted network.
+> **Early software.** Rune is pre-release. Run the sync server over TLS before exposing it beyond a
+> trusted network.
 
 ## Features
 
@@ -151,14 +151,14 @@ fresh data directory signed in and rendered `proof/e2e-b.png` at the same place.
 
 ## Sync design
 
-`POST /api/register` and `POST /api/login` accept a username, password, device name, and local
-progress rows. They return a bearer token and the merged rows. `POST /api/sync` merges more rows
-and returns the account's full set. The newest `updated_at` wins per story.
+The client fetches a per-account salt from `POST /api/salt`, derives an Argon2id verifier
+(64 MiB, 3 passes) locally, and sends only that verifier to `POST /api/register` or
+`POST /api/login`. Servers store a SHA-256 hash of the verifier, never the password or verifier.
+Bearer tokens are random 256-bit values and are also stored only as SHA-256 hashes.
 
-The Rust server stores passwords with a salted 4,000-round BLAKE3 chain and token hashes with
-BLAKE3. The Cloudflare Worker uses PBKDF2-HMAC-SHA256 (50,000 iterations) and SHA-256 token hashes
-to fit the free-plan CPU budget. Both are demo-grade; use a memory-hard KDF for a public
-deployment.
+Deriving on the client keeps the Cloudflare Worker inside the free-plan CPU budget while still
+using a memory-hard KDF. The verifier is password-equivalent on the wire, so TLS is required.
+`POST /api/sync` merges progress rows; the newest `updated_at` wins per story.
 
 ## Project layout
 

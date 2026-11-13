@@ -5,9 +5,15 @@
 use std::io::Read;
 use std::time::Duration;
 
+use argon2::{Algorithm, Argon2, Params, Version};
 use serde::{Deserialize, Serialize};
 
+use crate::store::{hex, unhex};
+
 pub const DEFAULT_SYNC_URL: &str = "http://127.0.0.1:8787";
+pub const KDF_ID: &str = "argon2id-v1";
+const KDF_MEMORY_KIB: u32 = 64 * 1024;
+const KDF_ITERATIONS: u32 = 3;
 
 /// The reading position one device has for one novel. `updated_at` is Unix milliseconds; the
 /// newest update wins when two devices disagree.
@@ -25,10 +31,23 @@ pub struct ProgressRow {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthRequest {
     pub username: String,
-    pub password: String,
+    pub verifier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salt: Option<String>,
     pub device: String,
     #[serde(default)]
     pub progress: Vec<ProgressRow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SaltRequest {
+    username: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct SaltReply {
+    salt: String,
+    kdf: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,7 +95,16 @@ impl Api {
         device: &str,
         progress: Vec<ProgressRow>,
     ) -> Result<SyncReply, String> {
-        self.auth("/api/register", username, password, device, progress)
+        let salt = self.salt(username)?;
+        let verifier = derive_verifier(password, &salt.salt)?;
+        self.auth(
+            "/api/register",
+            username,
+            &verifier,
+            Some(&salt.salt),
+            device,
+            progress,
+        )
     }
 
     pub fn login(
@@ -86,20 +114,38 @@ impl Api {
         device: &str,
         progress: Vec<ProgressRow>,
     ) -> Result<SyncReply, String> {
-        self.auth("/api/login", username, password, device, progress)
+        let salt = self.salt(username)?;
+        let verifier = derive_verifier(password, &salt.salt)?;
+        self.auth("/api/login", username, &verifier, None, device, progress)
+    }
+
+    fn salt(&self, username: &str) -> Result<SaltReply, String> {
+        let reply: SaltReply = self.post(
+            "/api/salt",
+            &SaltRequest {
+                username: username.trim().to_string(),
+            },
+            None,
+        )?;
+        if reply.kdf != KDF_ID {
+            return Err("This account uses an unsupported password format".into());
+        }
+        Ok(reply)
     }
 
     fn auth(
         &self,
         path: &str,
         username: &str,
-        password: &str,
+        verifier: &str,
+        salt: Option<&str>,
         device: &str,
         progress: Vec<ProgressRow>,
     ) -> Result<SyncReply, String> {
         let body = AuthRequest {
             username: username.trim().to_string(),
-            password: password.to_string(),
+            verifier: verifier.to_string(),
+            salt: salt.map(str::to_string),
             device: device.to_string(),
             progress,
         };
@@ -133,6 +179,21 @@ impl Api {
         serde_json::from_slice(&bytes)
             .map_err(|e| format!("The sync server sent an unreadable answer: {e}"))
     }
+}
+
+fn derive_verifier(password: &str, salt_hex: &str) -> Result<String, String> {
+    let salt = unhex(salt_hex).ok_or("The sync server sent an invalid salt")?;
+    if salt.len() != 16 {
+        return Err("The sync server sent an invalid salt".into());
+    }
+    let params = Params::new(KDF_MEMORY_KIB, KDF_ITERATIONS, 1, Some(32))
+        .map_err(|e| format!("Invalid Argon2 parameters: {e}"))?;
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut verifier = [0u8; 32];
+    argon
+        .hash_password_into(password.as_bytes(), &salt, &mut verifier)
+        .map_err(|e| format!("Could not derive the account key: {e}"))?;
+    Ok(hex(&verifier))
 }
 
 pub fn normalize_base(base: &str) -> String {

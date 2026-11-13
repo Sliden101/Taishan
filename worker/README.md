@@ -2,16 +2,17 @@
 
 A protocol-compatible implementation of `taishan-sync` for a free Cloudflare Workers + D1
 deployment. The Rust client can point at either the local server or this Worker; both speak the
-same `/api/register`, `/api/login`, and `/api/sync` JSON protocol.
+same `/api/salt`, `/api/register`, `/api/login`, and `/api/sync` JSON protocol.
 
 ## Free-plan fit
 
 - **Workers Free:** 100,000 requests/day and 10 ms CPU per request.
 - **D1 Free:** 5 GB storage and daily read/write allowances.
-- Passwords use PBKDF2-HMAC-SHA256 at 50,000 iterations. Cloudflare caps PBKDF2 at 100,000; 50,000
-  leaves room inside the 10 ms CPU budget. The iteration count is stored per user, so it can be
-  raised later.
+- Password hardening is client-side: Taishan fetches a per-account salt and derives an Argon2id
+  verifier (64 MiB, 3 passes) on the device. The Worker only hashes that verifier with SHA-256, so
+  it does no memory-hard KDF and fits the free CPU budget.
 - Bearer tokens are random 256-bit values. Only their SHA-256 hashes are stored.
+- The verifier is password-equivalent on the wire. Always use HTTPS in production.
 
 ## Local development
 

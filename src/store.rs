@@ -228,6 +228,17 @@ pub fn random_hex(bytes: usize) -> String {
     seed[..bytes * 2].to_string()
 }
 
+pub fn unhex(value: &str) -> Option<Vec<u8>> {
+    if value.len() % 2 != 0 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(value.len() / 2);
+    for i in (0..value.len()).step_by(2) {
+        out.push(u8::from_str_radix(&value[i..i + 2], 16).ok()?);
+    }
+    Some(out)
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
