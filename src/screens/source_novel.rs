@@ -9,6 +9,15 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
     if let Some(error) = &s.source.error {
         content = content.child(error_banner(error, p));
     }
+    if let Some(notice) = &s.notice {
+        content = content.child(notice_banner(notice, p));
+    }
+    let key = novel.key.clone();
+    let in_library = s
+        .profile
+        .source_refs
+        .get(&key)
+        .is_some_and(|r| r.in_library);
     let mut meta = row().gap(8.0).flex_wrap();
     if let Some(genres) = &novel.meta.genres {
         meta = meta.child(pill(genres, p));
@@ -19,6 +28,9 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
     meta = meta.child(pill(&format!("{} chapters", novel.chapters.len()), p));
     if novel.total_pages > 1 {
         meta = meta.child(pill(&format!("{} pages", novel.total_pages), p));
+    }
+    if in_library {
+        meta = meta.child(pill("In library", p));
     }
     let summary = novel.meta.summary.clone().unwrap_or_default();
     let author = novel
@@ -74,13 +86,47 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                         .wrap()
                         .w_full(),
                 )
-                .child(primary_button(
-                    start_label,
-                    "source-start",
-                    p,
-                    true,
-                    move |s: &mut State| s.open_source_chapter(start_chapter),
-                ))
+                .child(if in_library {
+                    col()
+                        .w_full()
+                        .gap(8.0)
+                        .child(primary_button(
+                            start_label,
+                            "source-start",
+                            p,
+                            true,
+                            move |s: &mut State| s.open_source_chapter(start_chapter),
+                        ))
+                        .child({
+                            let key = key.clone();
+                            quiet_button(
+                                "Remove from library",
+                                "source-remove",
+                                p,
+                                move |s: &mut State| s.set_source_novel_membership(&key, false),
+                            )
+                        })
+                } else {
+                    col()
+                        .w_full()
+                        .gap(8.0)
+                        .child({
+                            let key = key.clone();
+                            primary_button(
+                                "Add to library",
+                                "source-add",
+                                p,
+                                true,
+                                move |s: &mut State| s.set_source_novel_membership(&key, true),
+                            )
+                        })
+                        .child(quiet_button(
+                            start_label,
+                            "source-start",
+                            p,
+                            move |s: &mut State| s.open_source_chapter(start_chapter),
+                        ))
+                })
                 .child(if s.source.loading {
                     text("Loading…")
                         .font(TextStyle::new(11.0, 500.0))
@@ -129,13 +175,44 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                             row()
                                 .gap(8.0)
                                 .center_y()
-                                .child(primary_button_sized(
-                                    start_label,
-                                    "source-start",
-                                    p,
-                                    150.0,
-                                    move |s: &mut State| s.open_source_chapter(start_chapter),
-                                ))
+                                .child(if in_library {
+                                    primary_button_sized(
+                                        start_label,
+                                        "source-start",
+                                        p,
+                                        150.0,
+                                        move |s: &mut State| s.open_source_chapter(start_chapter),
+                                    )
+                                } else {
+                                    let key = key.clone();
+                                    primary_button_sized(
+                                        "Add to library",
+                                        "source-add",
+                                        p,
+                                        150.0,
+                                        move |s: &mut State| {
+                                            s.set_source_novel_membership(&key, true)
+                                        },
+                                    )
+                                })
+                                .child(if in_library {
+                                    let key = key.clone();
+                                    quiet_button(
+                                        "Remove from library",
+                                        "source-remove",
+                                        p,
+                                        move |s: &mut State| {
+                                            s.set_source_novel_membership(&key, false)
+                                        },
+                                    )
+                                } else {
+                                    quiet_button(
+                                        start_label,
+                                        "source-start",
+                                        p,
+                                        move |s: &mut State| s.open_source_chapter(start_chapter),
+                                    )
+                                })
                                 .child(if s.source.loading {
                                     text("Loading…")
                                         .font(TextStyle::new(11.0, 500.0))

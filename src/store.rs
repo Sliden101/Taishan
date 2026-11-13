@@ -48,6 +48,12 @@ pub struct SourceRef {
     pub total_pages: u32,
     #[serde(default)]
     pub updated_at: u64,
+    /// Explicit shelf membership. Older profiles omit this field, so cached source refs from
+    /// before this build load as not in the library.
+    #[serde(default)]
+    pub in_library: bool,
+    #[serde(default)]
+    pub added_at: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

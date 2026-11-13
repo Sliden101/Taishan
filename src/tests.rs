@@ -85,6 +85,52 @@ fn pump_until(
     done(&rt.state)
 }
 
+#[cfg(unix)]
+fn install_fixture_source(rt: &mut Runtime<State>) -> InstalledPlugin {
+    use std::collections::BTreeMap;
+
+    let script = r#"#!/bin/sh
+input=$(cat)
+case "$input" in
+  *'"action":"popular"'*) printf '%s' '{"ok":true,"data":[{"name":"Plugin Novel","path":"/n1","cover":null}]}' ;;
+  *'"action":"novel"'*) printf '%s' '{"ok":true,"data":{"name":"Plugin Novel","path":"/n1","author":"Plugin Author","chapters":[{"name":"Chapter 1","path":"/c1"},{"name":"Chapter 2","path":"/c2"}],"total_pages":2}}' ;;
+  *'"action":"page"'*)
+    case "$input" in
+      *'"page_id":"2"'*) printf '%s' '{"ok":true,"data":{"chapters":[{"name":"Chapter 3","path":"/c3"},{"name":"Chapter 4","path":"/c4"},{"name":"Chapter 5","path":"/c5"}]}}' ;;
+      *) printf '%s' '{"ok":true,"data":{"chapters":[{"name":"Chapter 1","path":"/c1"},{"name":"Chapter 2","path":"/c2"}]}}' ;;
+    esac ;;
+  *'"action":"chapter"'*) printf '%s' '{"ok":true,"data":"First paragraph.\n\nSecond paragraph."}' ;;
+esac
+"#;
+    let meta = crate::plugins::PluginMeta {
+        id: "fixture".into(),
+        name: "Fixture Source".into(),
+        site: "https://example.invalid".into(),
+        lang: "English".into(),
+        version: "1.0.0".into(),
+        abi: 1,
+        binary: None,
+        binaries: BTreeMap::new(),
+    };
+    rt.state
+        .plugin_host
+        .install_bytes(&meta, script.as_bytes())
+        .expect("install fixture plugin")
+}
+
+#[cfg(unix)]
+fn open_fixture_source(rt: &mut Runtime<State>) {
+    let installed = install_fixture_source(rt);
+    rt.state.profile.plugins.push(installed.clone());
+    rt.state.source.plugin = Some(installed);
+    rt.state.screen = Screen::SourceBrowse;
+    rt.state.request_popular();
+    assert!(pump_until(rt, Duration::from_secs(5), |s| !s
+        .source
+        .browse
+        .is_empty()));
+}
+
 fn sign_in(rt: &mut Runtime<State>, username: &str, password: &str, create: bool) {
     if rt.state.screen != Screen::Auth {
         rt.state.screen = Screen::Auth;
@@ -260,6 +306,8 @@ fn wheel_scrolling_coasts_after_the_gesture() {
                 plugin_id: "fixture".into(),
                 path: String::new(),
                 title: format!("Story {i}"),
+                in_library: true,
+                added_at: i as u64,
                 ..SourceRef::default()
             },
         );
@@ -360,8 +408,234 @@ esac
     assert!((progress.offset - 0.4).abs() < 0.05);
 }
 
+#[cfg(unix)]
 #[test]
-fn a_fresh_install_opens_on_a_dark_starter_shelf() {
+fn source_novel_membership_is_explicit_and_keeps_progress() {
+    let dir = TempDir::new("source-membership");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    open_fixture_source(&mut rt);
+    tap(&mut rt, "source-item-0");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+    let key = rt.state.source.novel.as_ref().expect("novel").key.clone();
+    let reference = rt
+        .state
+        .profile
+        .source_refs
+        .get(&key)
+        .expect("opening caches the source ref");
+    assert!(!reference.in_library, "opening does not add the novel");
+    assert!(rt.find("source-add").is_some());
+    assert!(rt.find("source-remove").is_none());
+
+    tap(&mut rt, "source-start");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceReader));
+    rt.state.scroll_frac.set(0.4);
+    rt.frame(1.0);
+    tap(&mut rt, "source-reader-back");
+    assert_eq!(rt.state.screen, Screen::SourceNovel);
+    let saved = rt
+        .state
+        .profile
+        .progress
+        .get(&key)
+        .cloned()
+        .expect("reading saved progress");
+    assert!((saved.offset - 0.4).abs() < 0.05);
+
+    tap(&mut rt, "source-add");
+    assert_eq!(rt.state.screen, Screen::SourceNovel);
+    assert!(rt.state.profile.source_refs[&key].in_library);
+    assert!(rt.find("source-remove").is_some());
+
+    rt.state.screen = Screen::Library;
+    rt.set_viewport((1180.0, 1000.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let card = format!("library-book-{key}");
+    assert!(rt.find(&card).is_some(), "added novel appears immediately");
+    tap(&mut rt, &card);
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+    assert_ne!(
+        rt.state.screen,
+        Screen::SourceReader,
+        "a library card opens the story, not the reader"
+    );
+
+    assert_eq!(rt.state.source.origin, Some(Screen::Library));
+    tap(&mut rt, "header-back");
+    assert_eq!(
+        rt.state.screen,
+        Screen::Library,
+        "back returns to the shelf"
+    );
+    tap(&mut rt, &card);
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+
+    tap(&mut rt, "source-remove");
+    assert!(!rt.state.profile.source_refs[&key].in_library);
+    assert!(
+        rt.state.profile.progress.contains_key(&key),
+        "progress is kept"
+    );
+    assert!(rt.find("source-add").is_some());
+    rt.state.screen = Screen::Library;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find(&card).is_none(), "removal updates the shelf");
+    assert!(rt.find("library-empty").is_some());
+
+    // Removal persists across a restart.
+    drop(rt);
+    let mut reopened = runtime(State::new(Store::at(dir.path()), None));
+    assert!(!reopened.state.profile.source_refs[&key].in_library);
+    let kept = reopened
+        .state
+        .profile
+        .progress
+        .get(&key)
+        .cloned()
+        .expect("progress survives removal and restart");
+    assert!((kept.offset - saved.offset).abs() < 0.01);
+
+    // Re-adding after the restart restores the same place.
+    reopened.state.open_source_ref(&key);
+    reopened.invalidate();
+    reopened.frame(0.0);
+    assert_eq!(reopened.state.screen, Screen::SourceNovel);
+    tap(&mut reopened, "source-add");
+    assert!(reopened.state.profile.source_refs[&key].in_library);
+    let restored = reopened
+        .state
+        .profile
+        .progress
+        .get(&key)
+        .cloned()
+        .expect("re-add keeps progress");
+    assert_eq!(restored.chapter, saved.chapter);
+    assert!((restored.offset - saved.offset).abs() < 0.01);
+
+    // The same controls work at phone width.
+    reopened.set_viewport((390.0, 844.0), 2.0);
+    reopened.frame(1.0 / 120.0);
+    reopened.frame(1.0 / 120.0);
+    tap(&mut reopened, "source-remove");
+    assert!(!reopened.state.profile.source_refs[&key].in_library);
+    tap(&mut reopened, "source-add");
+    assert!(reopened.state.profile.source_refs[&key].in_library);
+
+    drop(reopened);
+    let final_state = State::new(Store::at(dir.path()), None);
+    assert!(final_state.profile.source_refs[&key].in_library);
+    assert!(final_state.profile.progress.contains_key(&key));
+}
+
+#[cfg(unix)]
+#[test]
+fn refreshing_source_chapters_never_changes_membership() {
+    let dir = TempDir::new("source-refresh-membership");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    open_fixture_source(&mut rt);
+    tap(&mut rt, "source-item-0");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+    rt.set_viewport((1180.0, 1200.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let key = rt.state.source.novel.as_ref().expect("novel").key.clone();
+    assert_eq!(
+        rt.state.source.novel.as_ref().unwrap().total_pages,
+        2,
+        "the fixture has paged chapters"
+    );
+    assert_eq!(rt.state.profile.source_refs[&key].chapters.len(), 2);
+    assert!(!rt.state.profile.source_refs[&key].in_library);
+
+    tap(&mut rt, "novel-next-page");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        !s.source.loading && s.source.novel.as_ref().is_some_and(|novel| novel.page == 2)
+    }));
+    assert!(
+        !rt.state.profile.source_refs[&key].in_library,
+        "a page refresh does not add the novel"
+    );
+    assert_eq!(
+        rt.state.profile.source_refs[&key].chapters.len(),
+        3,
+        "the cache follows the source page"
+    );
+
+    tap(&mut rt, "source-add");
+    assert!(rt.state.profile.source_refs[&key].in_library);
+    tap(&mut rt, "novel-prev-page");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        !s.source.loading && s.source.novel.as_ref().is_some_and(|novel| novel.page == 1)
+    }));
+    assert!(
+        rt.state.profile.source_refs[&key].in_library,
+        "refreshing an added novel keeps membership"
+    );
+    assert_eq!(
+        rt.state.profile.source_refs[&key].chapters.len(),
+        2,
+        "the added novel's cached chapter count updates"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn source_browse_toggle_adds_without_opening_the_story() {
+    let dir = TempDir::new("source-browse-membership");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    open_fixture_source(&mut rt);
+    assert_eq!(rt.state.screen, Screen::SourceBrowse);
+
+    tap(&mut rt, "source-library-toggle-0");
+    assert_eq!(
+        rt.state.screen,
+        Screen::SourceBrowse,
+        "the toggle consumes its press"
+    );
+    assert!(
+        rt.state.profile.source_refs.values().any(|r| r.in_library),
+        "the toggle adds the novel"
+    );
+    assert!(rt.find("source-in-library-0").is_some());
+    assert!(rt.find("source-library-toggle-0").is_some());
+
+    tap(&mut rt, "source-library-toggle-0");
+    assert_eq!(rt.state.screen, Screen::SourceBrowse);
+    assert!(
+        !rt.state.profile.source_refs.values().any(|r| r.in_library),
+        "the toggle removes the novel"
+    );
+
+    tap(&mut rt, "source-library-toggle-0");
+    tap(&mut rt, "source-item-0");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+    tap(&mut rt, "header-back");
+    assert_eq!(rt.state.screen, Screen::SourceBrowse);
+    assert!(
+        rt.find("source-in-library-0").is_some(),
+        "returning from the story keeps the in-library state"
+    );
+}
+
+#[test]
+fn a_fresh_install_opens_on_a_dark_empty_library() {
     let dir = TempDir::new("fresh-install");
     let mut rt = runtime(State::new(Store::at(dir.path()), None));
     assert_eq!(
@@ -370,11 +644,207 @@ fn a_fresh_install_opens_on_a_dark_starter_shelf() {
         "the shelf is the front door"
     );
     assert!(rt.state.profile.dark, "first run starts dark");
-    assert!(!NOVELS.is_empty(), "the starter shelf is bundled");
+    assert!(rt.state.profile.source_refs.is_empty());
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.find("library-search").is_some());
-    assert!(rt.find("book-lantern-road").is_some());
+    assert!(rt.find("library-empty").is_some());
+    assert!(rt.find("library-empty-browse").is_some());
+    assert!(rt.find("book-lantern-road").is_none(), "no demo books");
+    rt.set_viewport((390.0, 844.0), 2.0);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    assert!(rt.find("library-empty").is_some(), "phone empty state");
+    tap(&mut rt, "library-empty-browse");
+    assert_eq!(rt.state.screen, Screen::Discover);
+}
+
+#[test]
+fn legacy_source_refs_load_outside_the_library_and_keep_progress() {
+    let dir = TempDir::new("legacy-member");
+    let legacy = serde_json::json!({
+        "source_refs": {
+            "legacy": {
+                "key": "legacy",
+                "plugin_id": "fixture",
+                "path": "/legacy",
+                "title": "Legacy Story",
+                "chapters": [
+                    {"name": "One", "path": "/legacy/1"}
+                ],
+                "updated_at": 1
+            }
+        },
+        "progress": {
+            "legacy": {"chapter": 1, "offset": 0.4, "updated_at": 2}
+        }
+    });
+    std::fs::write(
+        Store::at(dir.path()).path(),
+        serde_json::to_vec_pretty(&legacy).unwrap(),
+    )
+    .expect("write legacy profile");
+
+    let state = State::new(Store::at(dir.path()), None);
+    let reference = state
+        .profile
+        .source_refs
+        .get("legacy")
+        .expect("legacy source ref");
+    assert!(!reference.in_library, "old cached refs stay off the shelf");
+    let progress = state.profile.progress.get("legacy").expect("progress");
+    assert_eq!(progress.chapter, 1);
+    assert!((progress.offset - 0.4).abs() < 0.01);
+}
+
+#[test]
+fn a_library_member_without_its_plugin_stays_on_the_shelf() {
+    let dir = TempDir::new("missing-plugin-card");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.profile.source_refs.insert(
+        "orphan".into(),
+        SourceRef {
+            key: "orphan".into(),
+            plugin_id: "missing-source".into(),
+            path: "/orphan".into(),
+            title: "Orphan Story".into(),
+            in_library: true,
+            added_at: 1,
+            ..SourceRef::default()
+        },
+    );
+    rt.state.screen = Screen::Library;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("library-book-orphan").is_some());
+    tap(&mut rt, "library-book-orphan");
+    assert_eq!(rt.state.screen, Screen::Library);
+    assert!(rt.find("notice").is_some(), "the reason is visible");
+    assert!(
+        rt.state
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("Install missing-source")),
+        "the missing plugin is explained"
+    );
+}
+
+#[test]
+fn library_shows_only_explicit_members_and_filters_them() {
+    let dir = TempDir::new("library-members");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.profile.source_refs.insert(
+        "alpha".into(),
+        SourceRef {
+            key: "alpha".into(),
+            plugin_id: "fixture".into(),
+            path: "/alpha".into(),
+            title: "Alpha Story".into(),
+            author: Some("Ada".into()),
+            chapters: vec![
+                SourceChapterRef {
+                    name: "One".into(),
+                    path: "/alpha/1".into(),
+                    page: None,
+                },
+                SourceChapterRef {
+                    name: "Two".into(),
+                    path: "/alpha/2".into(),
+                    page: None,
+                },
+                SourceChapterRef {
+                    name: "Three".into(),
+                    path: "/alpha/3".into(),
+                    page: None,
+                },
+            ],
+            in_library: true,
+            added_at: 10,
+            ..SourceRef::default()
+        },
+    );
+    rt.state.profile.source_refs.insert(
+        "beta".into(),
+        SourceRef {
+            key: "beta".into(),
+            plugin_id: "fixture".into(),
+            path: "/beta".into(),
+            title: "Beta Story".into(),
+            chapters: vec![SourceChapterRef {
+                name: "One".into(),
+                path: "/beta/1".into(),
+                page: None,
+            }],
+            in_library: true,
+            added_at: 20,
+            ..SourceRef::default()
+        },
+    );
+    rt.state.profile.source_refs.insert(
+        "gamma".into(),
+        SourceRef {
+            key: "gamma".into(),
+            plugin_id: "fixture".into(),
+            path: "/gamma".into(),
+            title: "Gamma Story".into(),
+            chapters: vec![SourceChapterRef {
+                name: "One".into(),
+                path: "/gamma/1".into(),
+                page: None,
+            }],
+            in_library: false,
+            added_at: 30,
+            ..SourceRef::default()
+        },
+    );
+    rt.state.profile.progress.insert(
+        "alpha".into(),
+        Progress {
+            chapter: 1,
+            offset: 0.0,
+            updated_at: 1,
+        },
+    );
+    rt.state.screen = Screen::Library;
+    rt.set_viewport((1180.0, 1200.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert!(rt.find("library-book-alpha").is_some());
+    assert!(rt.find("library-book-beta").is_some());
+    assert!(rt.find("library-book-gamma").is_none());
+    assert!(rt.find("library-unread-alpha-2").is_some());
+    assert!(rt.find("library-count").is_some());
+
+    // Newest addition first: beta was added after alpha.
+    let (alpha, _) = rt.presented("library-book-alpha").expect("alpha card");
+    let (beta, _) = rt.presented("library-book-beta").expect("beta card");
+    assert!(beta[1] <= alpha[1], "newer member comes first");
+
+    type_text(&mut rt, "library-search", "Alpha");
+    assert!(rt.find("library-book-alpha").is_some());
+    assert!(rt.find("library-book-beta").is_none());
+    assert!(rt.find("library-book-gamma").is_none());
+
+    rt.state.library_query.clear();
+    rt.invalidate();
+    rt.frame(0.0);
+    rt.state
+        .profile
+        .source_refs
+        .get_mut("alpha")
+        .unwrap()
+        .in_library = false;
+    rt.state
+        .profile
+        .source_refs
+        .get_mut("beta")
+        .unwrap()
+        .in_library = false;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("library-empty").is_some());
+    assert!(rt.find("library-empty-browse").is_some());
 }
 
 #[test]

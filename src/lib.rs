@@ -4,7 +4,6 @@
 //! in adds `taishan-sync` (`src/server.rs`), which merges progress rows last-write-wins, so opening
 //! a story on another device continues exactly where this one stopped.
 
-pub mod catalog;
 pub mod net;
 pub mod plugins;
 mod prelude;
@@ -27,11 +26,10 @@ use taishan_plugin_api::{
     ChapterItem, NovelItem, Request as PluginRequest, SourceNovel, SourcePage,
 };
 
-use crate::catalog::{NOVELS, Novel};
 use crate::net::{Api, ProgressRow, SyncReply, normalize_base};
 use crate::plugins::{InstalledPlugin, PluginHost, PluginMeta};
 use crate::progress::ago;
-use crate::screens::{auth_screen, reader, shell, source_reader};
+use crate::screens::{auth_screen, shell, source_reader};
 use crate::store::{Profile, Progress, SourceChapterRef, SourceRef, Store, now_ms};
 use crate::ui::paint;
 
@@ -39,8 +37,6 @@ use crate::ui::paint;
 pub enum Screen {
     Auth,
     Library,
-    Detail,
-    Reader,
     Account,
     Discover,
     SourceBrowse,
@@ -116,6 +112,7 @@ struct SourceState {
     reader: Option<SourceReaderView>,
     pending_chapter: Option<usize>,
     pending_page: Option<u32>,
+    origin: Option<Screen>,
 }
 
 struct AuthForm {
@@ -166,8 +163,6 @@ impl ScrollKinetics {
 
 pub struct State {
     pub screen: Screen,
-    pub selected: usize,
-    pub chapter: usize,
     pub profile: Profile,
     pub auth_mode: AuthMode,
     auth: AuthForm,
@@ -221,8 +216,6 @@ impl State {
         }
         State {
             screen,
-            selected: 0,
-            chapter: 0,
             profile,
             auth_mode: AuthMode::SignIn,
             auth,
@@ -250,14 +243,6 @@ impl State {
                 ..SourceState::default()
             },
         }
-    }
-
-    fn novel(&self) -> &'static Novel {
-        &NOVELS[self.selected.min(NOVELS.len() - 1)]
-    }
-
-    fn scroll_key(&self) -> String {
-        format!("reader-scroll-{}", self.chapter)
     }
 
     /// Wheel scrolling with a short native-feeling coast after the wheel stops. Rune already
@@ -388,7 +373,6 @@ impl State {
 
     fn save_reading_place(&mut self) {
         let (key, chapter) = match self.screen {
-            Screen::Reader => (self.novel().id.to_string(), self.chapter),
             Screen::SourceReader => {
                 let Some(reader) = self.source.reader.as_ref() else {
                     return;
@@ -763,11 +747,86 @@ impl State {
             page: novel.page.to_string(),
             total_pages: novel.total_pages,
             updated_at: now_ms(),
+            in_library: self
+                .profile
+                .source_refs
+                .get(&novel.key)
+                .is_some_and(|r| r.in_library),
+            added_at: self
+                .profile
+                .source_refs
+                .get(&novel.key)
+                .map_or(0, |r| r.added_at),
         };
         self.profile
             .source_refs
             .insert(reference.key.clone(), reference);
         self.persist();
+    }
+
+    fn set_source_membership(
+        &mut self,
+        key: &str,
+        plugin_id: &str,
+        path: &str,
+        title: &str,
+        in_library: bool,
+    ) {
+        if in_library {
+            let stamp = now_ms();
+            match self.profile.source_refs.get_mut(key) {
+                Some(reference) => {
+                    reference.in_library = true;
+                    if reference.added_at == 0 {
+                        reference.added_at = stamp;
+                    }
+                }
+                None => {
+                    self.profile.source_refs.insert(
+                        key.to_string(),
+                        SourceRef {
+                            key: key.to_string(),
+                            plugin_id: plugin_id.to_string(),
+                            path: path.to_string(),
+                            title: title.to_string(),
+                            in_library: true,
+                            added_at: stamp,
+                            updated_at: stamp,
+                            ..SourceRef::default()
+                        },
+                    );
+                }
+            }
+            self.notice = Some("Added to library.".into());
+        } else if let Some(reference) = self.profile.source_refs.get_mut(key) {
+            reference.in_library = false;
+            self.notice = Some("Removed from library.".into());
+        }
+        self.persist();
+    }
+
+    fn set_source_novel_membership(&mut self, key: &str, in_library: bool) {
+        let Some(novel) = self.source.novel.as_ref() else {
+            return;
+        };
+        let plugin_id = self
+            .source
+            .plugin
+            .as_ref()
+            .map_or_else(|| "source".to_string(), |p| p.id.clone());
+        let path = novel.meta.path.clone();
+        let title = novel.meta.name.clone();
+        self.set_source_membership(key, &plugin_id, &path, &title, in_library);
+    }
+
+    fn toggle_source_library(&mut self, plugin_id: &str, path: &str, title: &str) {
+        let key = source_key(plugin_id, path);
+        let next = !self
+            .profile
+            .source_refs
+            .get(&key)
+            .is_some_and(|r| r.in_library);
+        self.set_source_membership(&key, plugin_id, path, title, next);
     }
 
     fn open_source(&mut self, plugin: InstalledPlugin) {
@@ -778,11 +837,13 @@ impl State {
         self.source.page = 1;
         self.source.query = TextEdit::new("");
         self.source.error = None;
+        self.source.origin = Some(Screen::SourceBrowse);
         self.screen = Screen::SourceBrowse;
         self.request_popular();
     }
 
     fn open_source_novel(&mut self, plugin_id: String, path: String) {
+        self.source.origin = Some(Screen::SourceBrowse);
         self.request_novel(plugin_id, path);
     }
 
@@ -864,9 +925,12 @@ impl State {
                 "Install {} to continue this story.",
                 reference.plugin_id
             ));
-            self.screen = Screen::Discover;
+            self.screen = Screen::Library;
             return;
         };
+        let plugin_id = plugin.id.clone();
+        let path = reference.path.clone();
+        let needs_chapters = reference.chapters.is_empty();
         let chapters = reference
             .chapters
             .iter()
@@ -889,6 +953,11 @@ impl State {
             ..SourceNovel::default()
         };
         self.source.plugin = Some(plugin);
+        self.source.browse.clear();
+        self.source.query = TextEdit::new("");
+        self.source.error = None;
+        self.source.reader = None;
+        self.source.origin = Some(Screen::Library);
         self.source.novel = Some(SourceNovelView {
             meta,
             chapters,
@@ -897,9 +966,10 @@ impl State {
             key: reference.key.clone(),
         });
         self.source.page = reference.page.parse().unwrap_or(1);
-        let index = self.profile.progress.get(key).map_or(0, |p| p.chapter);
         self.screen = Screen::SourceNovel;
-        self.open_source_chapter(index);
+        if needs_chapters {
+            self.request_novel(plugin_id, path);
+        }
     }
 
     fn source_prev_page(&mut self) {
@@ -995,55 +1065,6 @@ impl State {
         }
     }
 
-    fn open_detail(&mut self, index: usize) {
-        self.save_reading_place();
-        self.selected = index.min(NOVELS.len() - 1);
-        self.screen = Screen::Detail;
-    }
-
-    fn open_reader(&mut self, index: usize, chapter: usize) {
-        self.save_reading_place();
-        self.selected = index.min(NOVELS.len() - 1);
-        let chapters = self.novel().chapters.len().max(1);
-        self.chapter = chapter.min(chapters - 1);
-        let saved = self
-            .profile
-            .progress
-            .get(self.novel().id)
-            .cloned()
-            .unwrap_or_default();
-        let (saved_chapter, offset) = (saved.chapter, saved.offset);
-        let offset = if saved_chapter == self.chapter {
-            offset.clamp(0.0, 0.96)
-        } else {
-            0.0
-        };
-        self.scroll_frac.set(offset);
-        self.last_saved_frac = -1.0;
-        self.want_y.set(None);
-        self.restore.set((offset > 0.005).then_some(offset));
-        self.progress
-            .set((self.chapter as f32 + offset) / chapters as f32);
-        self.screen = Screen::Reader;
-        self.set_progress(self.novel().id, self.chapter, offset);
-        self.persist();
-        self.request_sync();
-    }
-
-    fn step_chapter(&mut self, delta: isize) {
-        if self.screen != Screen::Reader {
-            return;
-        }
-        self.save_reading_place();
-        let count = self.novel().chapters.len() as isize;
-        let next = (self.chapter as isize + delta).clamp(0, count - 1) as usize;
-        if next == self.chapter {
-            return;
-        }
-        let index = self.selected;
-        self.open_reader(index, next);
-    }
-
     fn font_step(&mut self, delta: f32) {
         let next = (self.profile.font_scale + delta).clamp(0.85, 1.45);
         if (next - self.profile.font_scale).abs() > f32::EPSILON {
@@ -1081,7 +1102,7 @@ fn store_plugins_dir(store: &Store) -> std::path::PathBuf {
     store.dir().join("plugins")
 }
 
-fn source_key(plugin_id: &str, path: &str) -> String {
+pub(crate) fn source_key(plugin_id: &str, path: &str) -> String {
     let hash = blake3::hash(path.as_bytes()).to_hex();
     format!("{}@{}", plugin_id, &hash[..12])
 }
@@ -1108,7 +1129,6 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(y) = s.want_y.take() {
         s.scroll.borrow_mut().stop();
         let key = match s.screen {
-            Screen::Reader => Some(s.scroll_key()),
             Screen::SourceReader => s
                 .source
                 .reader
@@ -1125,7 +1145,6 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // While a chapter is open, keep its place warm locally. This never wakes the view unless a
     // sync answer changes something visible.
     let progress_target = match s.screen {
-        Screen::Reader => Some((s.novel().id.to_string(), s.chapter)),
         Screen::SourceReader => s
             .source
             .reader
@@ -1158,13 +1177,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
         return match s.screen {
-            Screen::Reader => {
-                s.save_reading_place();
-                s.screen = Screen::Detail;
-                s.request_sync();
-                true
-            }
-            Screen::Detail | Screen::Account | Screen::Discover => {
+            Screen::Account | Screen::Discover => {
                 s.screen = Screen::Library;
                 true
             }
@@ -1175,7 +1188,7 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 true
             }
             Screen::SourceNovel => {
-                s.screen = Screen::SourceBrowse;
+                s.screen = s.source.origin.unwrap_or(Screen::SourceBrowse);
                 true
             }
             Screen::SourceBrowse => {
@@ -1204,14 +1217,6 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if !event.mods.cmd {
         match (s.screen, &event.key) {
-            (Screen::Reader, Key::Left) => {
-                s.step_chapter(-1);
-                return true;
-            }
-            (Screen::Reader, Key::Right) => {
-                s.step_chapter(1);
-                return true;
-            }
             (Screen::SourceReader, Key::Left) => {
                 s.source_step_chapter(-1);
                 return true;
@@ -1244,7 +1249,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.reduced_motion(false);
     let body = match s.screen {
         Screen::Auth => auth_screen(s, p),
-        Screen::Reader => reader(s, p),
         Screen::SourceReader => source_reader(s, p),
         _ => shell(s, p),
     };
@@ -1337,6 +1341,180 @@ fn scene_auth_dark(s: &mut State) {
     s.profile.dark = true;
 }
 
+fn fixture_plugin() -> InstalledPlugin {
+    InstalledPlugin {
+        id: "fixture".into(),
+        name: "Fixture Source".into(),
+        site: "example.com".into(),
+        lang: "en".into(),
+        version: "1.0.0".into(),
+        abi: 1,
+        path: String::new(),
+    }
+}
+
+fn fixture_chapters() -> Vec<ChapterItem> {
+    (1..=12)
+        .map(|i| ChapterItem {
+            name: format!("The Road Ends {i}"),
+            path: format!("/one/{i}"),
+            ..ChapterItem::default()
+        })
+        .collect()
+}
+
+fn fixture_novel(chapters: Vec<ChapterItem>) -> SourceNovelView {
+    let key = source_key("fixture", "/one");
+    SourceNovelView {
+        meta: SourceNovel {
+            name: "The Long Road".into(),
+            path: "/one".into(),
+            author: Some("Mira Vale".into()),
+            status: Some("Ongoing".into()),
+            genres: Some("Adventure".into()),
+            summary: Some("A courier crosses a country that no longer has roads, carrying the last map that still believes in them.".into()),
+            chapters: chapters.clone(),
+            ..SourceNovel::default()
+        },
+        chapters,
+        page: 1,
+        total_pages: 1,
+        key,
+    }
+}
+
+fn scene_library_added(s: &mut State) {
+    scene_library(s);
+    s.profile.source_refs.clear();
+    s.profile.progress.clear();
+    for (index, (title, added_at, chapters)) in [
+        ("The Long Road", 2, 12),
+        ("Glass Orchard", 1, 5),
+        ("Salt Archive", 3, 9),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("fixture-{index}");
+        s.profile.source_refs.insert(
+            key.clone(),
+            SourceRef {
+                key: key.clone(),
+                plugin_id: "fixture".into(),
+                path: format!("/{index}"),
+                title: title.into(),
+                author: Some("Mira Vale".into()),
+                in_library: true,
+                added_at,
+                chapters: (1..=chapters)
+                    .map(|i| SourceChapterRef {
+                        name: format!("Chapter {i}"),
+                        path: format!("/{index}/{i}"),
+                        page: None,
+                    })
+                    .collect(),
+                ..SourceRef::default()
+            },
+        );
+        if index == 0 {
+            s.profile.progress.insert(
+                key,
+                Progress {
+                    chapter: 3,
+                    offset: 0.35,
+                    updated_at: 2,
+                },
+            );
+        }
+    }
+    s.screen = Screen::Library;
+}
+
+fn scene_source_browse(s: &mut State) {
+    scene_library(s);
+    let plugin = fixture_plugin();
+    s.profile.plugins = vec![plugin.clone()];
+    s.source.plugin = Some(plugin);
+    s.source.browse = vec![
+        NovelItem {
+            name: "The Long Road".into(),
+            path: "/one".into(),
+            cover: None,
+        },
+        NovelItem {
+            name: "Glass Orchard".into(),
+            path: "/two".into(),
+            cover: None,
+        },
+        NovelItem {
+            name: "Salt Archive".into(),
+            path: "/three".into(),
+            cover: None,
+        },
+        NovelItem {
+            name: "Winter Signal".into(),
+            path: "/four".into(),
+            cover: None,
+        },
+    ];
+    let key = source_key("fixture", "/one");
+    s.profile.source_refs.insert(
+        key.clone(),
+        SourceRef {
+            key,
+            plugin_id: "fixture".into(),
+            path: "/one".into(),
+            title: "The Long Road".into(),
+            in_library: true,
+            added_at: 1,
+            ..SourceRef::default()
+        },
+    );
+    s.screen = Screen::SourceBrowse;
+}
+
+fn scene_source_novel(s: &mut State) {
+    scene_source_browse(s);
+    let chapters = fixture_chapters();
+    let novel = fixture_novel(chapters);
+    let key = novel.key.clone();
+    s.profile.source_refs.insert(
+        key.clone(),
+        SourceRef {
+            key,
+            plugin_id: "fixture".into(),
+            path: "/one".into(),
+            title: "The Long Road".into(),
+            author: Some("Mira Vale".into()),
+            chapters: novel
+                .chapters
+                .iter()
+                .map(|chapter| SourceChapterRef {
+                    name: chapter.name.clone(),
+                    path: chapter.path.clone(),
+                    page: None,
+                })
+                .collect(),
+            in_library: false,
+            added_at: 0,
+            ..SourceRef::default()
+        },
+    );
+    s.source.novel = Some(novel);
+    s.screen = Screen::SourceNovel;
+}
+
+fn scene_source_novel_added(s: &mut State) {
+    scene_source_novel(s);
+    if let Some(novel) = s.source.novel.as_ref() {
+        let key = novel.key.clone();
+        if let Some(reference) = s.profile.source_refs.get_mut(&key) {
+            reference.in_library = true;
+            reference.added_at = 1;
+        }
+    }
+}
+
 fn scene_offline(s: &mut State) {
     scene_library(s);
     s.sync_state = SyncState::Error("Could not reach 127.0.0.1:8787".into());
@@ -1350,9 +1528,13 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
         ("auth-error", scene_auth_error),
         ("auth-dark", scene_auth_dark),
         ("library", scene_library),
+        ("library-added", scene_library_added),
         ("library-sources", scene_library_sources),
         ("account", scene_account),
         ("discover", scene_discover),
+        ("source-browse", scene_source_browse),
+        ("source-novel", scene_source_novel),
+        ("source-novel-added", scene_source_novel_added),
         ("offline", scene_offline),
     ]
 }

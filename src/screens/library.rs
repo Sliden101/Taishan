@@ -1,21 +1,21 @@
 use crate::prelude::*;
+use crate::store::SourceRef;
 use crate::ui::*;
 
 pub(crate) fn library(s: &State, p: Paint) -> El {
     let query_active = !s.library_query.text.trim().is_empty();
-    let indices = filtered_novels(s);
+    let members = filtered_members(s);
     let mut content = col()
         .w_full()
         .gap(if p.mobile { 18.0 } else { 22.0 })
         .child(library_search(s, p));
-    if !query_active && let Some((index, progress)) = continue_entry(s) {
-        content = content.child(continue_card(s, p, index, &progress));
+    if let Some(notice) = &s.notice {
+        content = content.child(notice_banner(notice, p));
     }
-    if !NOVELS.is_empty() || query_active {
-        content = content.child(shelf(s, p, &indices));
-    }
-    if !query_active && !s.profile.source_refs.is_empty() {
-        content = content.child(source_shelf(s, p));
+    if members.is_empty() && !query_active {
+        content = content.child(empty_library(p));
+    } else {
+        content = content.child(shelf(s, p, &members));
     }
     content = content.child(library_sources(s, p));
     content = content.child(sync_strip(s, p));
@@ -27,19 +27,61 @@ pub(crate) fn library(s: &State, p: Paint) -> El {
     )
 }
 
-fn filtered_novels(s: &State) -> Vec<usize> {
+fn filtered_members(s: &State) -> Vec<&SourceRef> {
     let query = s.library_query.text.trim().to_lowercase();
-    NOVELS
-        .iter()
-        .enumerate()
-        .filter(|(_, novel)| {
+    let mut refs = s
+        .profile
+        .source_refs
+        .values()
+        .filter(|reference| reference.in_library)
+        .filter(|reference| {
             query.is_empty()
-                || novel.title.to_lowercase().contains(&query)
-                || novel.author.to_lowercase().contains(&query)
-                || novel.genre.to_lowercase().contains(&query)
+                || reference.title.to_lowercase().contains(&query)
+                || reference
+                    .author
+                    .as_deref()
+                    .is_some_and(|author| author.to_lowercase().contains(&query))
         })
-        .map(|(index, _)| index)
-        .collect()
+        .collect::<Vec<_>>();
+    refs.sort_by(|a, b| {
+        b.added_at
+            .cmp(&a.added_at)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    refs
+}
+
+fn empty_library(p: Paint) -> El {
+    col()
+        .key("library-empty")
+        .w_full()
+        .padding(24.0)
+        .gap(8.0)
+        .radius(radius::LG)
+        .fill(p.t.card)
+        .border(1.0, p.t.card_border)
+        .child(
+            text("Your library is empty")
+                .font(TextStyle::new(16.0, 650.0))
+                .color(p.t.text),
+        )
+        .child(
+            text("Browse sources, open a story, then add it to your shelf.")
+                .font(TextStyle::new(12.0, 400.0))
+                .color(p.t.text_secondary)
+                .wrap()
+                .w_full(),
+        )
+        .child(
+            primary_button(
+                "Browse sources",
+                "library-empty-browse",
+                p,
+                true,
+                |s: &mut State| s.screen = Screen::Discover,
+            )
+            .w(178.0),
+        )
 }
 
 fn library_search(s: &State, p: Paint) -> El {
@@ -129,7 +171,7 @@ fn sync_strip(s: &State, p: Paint) -> El {
         })
 }
 
-fn shelf(s: &State, p: Paint, indices: &[usize]) -> El {
+fn shelf(s: &State, p: Paint, refs: &[&SourceRef]) -> El {
     let gap = if p.mobile { 12.0 } else { 16.0 };
     let available = if p.mobile {
         (p.width - 32.0).max(240.0)
@@ -143,21 +185,21 @@ fn shelf(s: &State, p: Paint, indices: &[usize]) -> El {
     };
     let tile_w = ((available - gap * (cols - 1) as f32) / cols as f32).max(96.0);
     let mut grid = col().w_full().gap(if p.mobile { 16.0 } else { 22.0 });
-    for chunk in indices.chunks(cols) {
+    for chunk in refs.chunks(cols) {
         let mut line = row().w_full().gap(gap).items_start();
-        for index in chunk {
-            line = line.child(book_tile(s, p, *index, tile_w));
+        for reference in chunk {
+            line = line.child(source_book_tile(s, p, reference, tile_w));
         }
         for _ in chunk.len()..cols {
             line = line.child(el().w(tile_w).h(0.0));
         }
         grid = grid.child(line);
     }
-    if indices.is_empty() {
+    if refs.is_empty() {
         grid = grid.child(empty_state(
             p,
             "No stories match that search",
-            "Try a title, author, or genre.",
+            "Try a title or author on your shelf.",
         ));
     }
     col()
@@ -180,13 +222,10 @@ fn shelf(s: &State, p: Paint, indices: &[usize]) -> El {
                 .child(
                     text(format!(
                         "{} {}",
-                        indices.len(),
-                        if indices.len() == 1 {
-                            "serial"
-                        } else {
-                            "serials"
-                        }
+                        refs.len(),
+                        if refs.len() == 1 { "story" } else { "stories" }
                     ))
+                    .key("library-count")
                     .font(TextStyle::new(10.5, 450.0))
                     .color(p.t.text_secondary),
                 ),
@@ -194,27 +233,16 @@ fn shelf(s: &State, p: Paint, indices: &[usize]) -> El {
         .child(grid)
 }
 
-fn book_tile(s: &State, p: Paint, index: usize, width: f32) -> El {
-    let novel = &NOVELS[index];
-    let progress = s.profile.progress.get(novel.id);
+fn source_book_tile(s: &State, p: Paint, reference: &SourceRef, width: f32) -> El {
+    let key = reference.key.clone();
+    let chapters = reference.chapters.len();
+    let read = s.profile.progress.get(&key);
+    let unread = read.map_or(chapters, |progress| {
+        chapters.saturating_sub(progress.chapter.min(chapters.saturating_sub(1)))
+    });
     let cover_h = width * 1.42;
     let small = width < 130.0;
-    let initials: String = novel
-        .title
-        .split_whitespace()
-        .take(2)
-        .filter_map(|w| w.chars().next())
-        .collect();
-    let unread = progress.map_or(novel.chapters.len(), |p| {
-        novel.chapters.len().saturating_sub(p.chapter)
-    });
-    let mut cover = cover_art_rounded(novel, p, width, cover_h, 4.0)
-        .center()
-        .child(
-            text(initials)
-                .font(TextStyle::new(width * 0.26, 800.0))
-                .color(oklcha(1.0, 0.0, 0.0, 0.5)),
-        );
+    let mut cover = source_cover(&reference.title, p, width, cover_h);
     if unread > 0 {
         let badge = if unread > 99 {
             "99+".to_string()
@@ -222,7 +250,8 @@ fn book_tile(s: &State, p: Paint, index: usize, width: f32) -> El {
             unread.to_string()
         };
         cover = cover.child(
-            el().absolute(5.0, 5.0)
+            el().key(format!("library-unread-{key}-{unread}"))
+                .absolute(5.0, 5.0)
                 .h(19.0)
                 .min_w(21.0)
                 .px(4.0)
@@ -237,17 +266,21 @@ fn book_tile(s: &State, p: Paint, index: usize, width: f32) -> El {
         );
     }
     col()
-        .key(format!("book-{}", novel.id))
+        .key(format!("library-book-{key}"))
         .role("button")
-        .label(format!("{} by {}", novel.title, novel.author))
+        .label(format!(
+            "{} by {}",
+            reference.title,
+            reference.author.as_deref().unwrap_or("Unknown author")
+        ))
         .w(width)
         .gap(6.0)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press(move |s: &mut State| s.open_detail(index))
+        .on_press(move |s: &mut State| s.open_source_ref(&key))
         .child(cover)
         .child(
-            text(novel.title)
+            text(reference.title.clone())
                 .font(
                     TextStyle::new(if small { 12.0 } else { 13.5 }, 600.0).lh(if small {
                         15.5
@@ -263,6 +296,7 @@ fn book_tile(s: &State, p: Paint, index: usize, width: f32) -> El {
 
 fn empty_state(p: Paint, title: &str, body: &str) -> El {
     col()
+        .key("library-no-results")
         .w_full()
         .padding(24.0)
         .gap(5.0)
@@ -452,267 +486,4 @@ pub(crate) fn library_sources(s: &State, p: Paint) -> El {
             .color(p.t.text),
         )
         .child(cards)
-}
-
-pub(crate) fn source_shelf(s: &State, p: Paint) -> El {
-    let mut refs = s.profile.source_refs.values().cloned().collect::<Vec<_>>();
-    refs.sort_by_key(|r| {
-        std::cmp::Reverse(
-            s.profile
-                .progress
-                .get(&r.key)
-                .map_or(r.updated_at, |p| p.updated_at),
-        )
-    });
-    let mut list = col().w_full().gap(4.0);
-    for (i, reference) in refs.iter().enumerate() {
-        let progress = s.profile.progress.get(&reference.key);
-        let chapter = progress.map_or(0, |p| {
-            p.chapter.min(reference.chapters.len().saturating_sub(1))
-        });
-        let pct = progress.map_or(0, |p| source_percent(p, reference.chapters.len()));
-        let key = reference.key.clone();
-        let plugin_name = s
-            .profile
-            .plugins
-            .iter()
-            .find(|p| p.id == reference.plugin_id)
-            .map_or_else(|| reference.plugin_id.clone(), |p| p.name.clone());
-        list = list.child(
-            row()
-                .key(format!("source-ref-{i}"))
-                .role("button")
-                .label(reference.title.clone())
-                .w_full()
-                .h(58.0)
-                .padding(10.0)
-                .gap(12.0)
-                .center_y()
-                .radius(radius::MD)
-                .fill(p.t.card)
-                .border(1.0, p.t.card_border)
-                .hover(p.t.hover)
-                .press(p.t.press)
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .on_press(move |s: &mut State| s.open_source_ref(&key))
-                .child(source_cover(&reference.title, p, 34.0, 38.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(
-                            text(reference.title.clone())
-                                .font(TextStyle::new(12.5, 600.0))
-                                .color(p.t.text)
-                                .truncate(),
-                        )
-                        .child(
-                            text(format!(
-                                "Chapter {} · {pct}% · {}",
-                                chapter + 1,
-                                plugin_name
-                            ))
-                            .font(TextStyle::new(10.5, 400.0))
-                            .color(p.t.text_secondary)
-                            .truncate(),
-                        ),
-                )
-                .child(
-                    text("Continue →")
-                        .font(TextStyle::new(11.0, 600.0))
-                        .color(p.accent),
-                ),
-        );
-    }
-    col()
-        .w_full()
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .center_y()
-                .child(
-                    text("Continue reading")
-                        .font(TextStyle::new(15.0, 650.0))
-                        .color(p.t.text),
-                )
-                .child(
-                    text(if refs.len() == 1 {
-                        "1 story".to_string()
-                    } else {
-                        format!("{} stories", refs.len())
-                    })
-                    .font(TextStyle::new(11.0, 450.0))
-                    .color(p.t.text_secondary),
-                ),
-        )
-        .child(list)
-}
-
-pub(crate) fn continue_card(s: &State, p: Paint, index: usize, progress: &Progress) -> El {
-    if p.mobile {
-        return continue_card_mobile(s, p, index, progress);
-    }
-    let novel = &NOVELS[index];
-    let chapter = progress.chapter.min(novel.chapters.len().saturating_sub(1));
-    let pct = percent(progress, novel);
-    let total = novel.chapters.len().max(1) as f32;
-    let width_frac = ((chapter as f32 + progress.offset.clamp(0.0, 1.0)) / total).clamp(0.0, 1.0);
-    let mut bar = el()
-        .key("continue-track")
-        .grow(1.0)
-        .h(4.0)
-        .radius(2.0)
-        .fill(p.t.control_off);
-    bar = bar.child(el().w_frac(width_frac).h(4.0).radius(2.0).fill(p.accent));
-    row()
-        .key("continue-card")
-        .w_full()
-        .h(188.0)
-        .padding(18.0)
-        .gap(22.0)
-        .radius(16.0)
-        .fill(p.t.card)
-        .border(1.0 / s.profile.font_scale, p.t.card_border)
-        .shadow(1.0, 3.0, p.t.shadow_soft)
-        .child(cover(novel, p, 110.0, 152.0))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(7.0)
-                .child(
-                    text("CONTINUE READING")
-                        .font(TextStyle::new(10.0, 700.0))
-                        .color(p.accent),
-                )
-                .child(
-                    text(novel.title)
-                        .font(title_font(24.0))
-                        .color(p.t.text)
-                        .truncate(),
-                )
-                .child(
-                    text(format!(
-                        "Chapter {} · {} · {}% through",
-                        chapter + 1,
-                        novel.chapters[chapter].title,
-                        pct
-                    ))
-                    .font(TextStyle::new(12.5, 400.0))
-                    .color(p.t.text_secondary)
-                    .truncate(),
-                )
-                .child(el().h(6.0))
-                .child(
-                    row().w_full().gap(12.0).center_y().child(bar).child(
-                        text(format!("{pct}%"))
-                            .font(TextStyle::new(10.5, 600.0))
-                            .color(p.t.text_secondary),
-                    ),
-                )
-                .child(el().h(4.0))
-                .child(
-                    row()
-                        .gap(8.0)
-                        .child(primary_button_sized(
-                            "Resume reading",
-                            "resume",
-                            p,
-                            150.0,
-                            move |s: &mut State| s.open_reader(index, chapter),
-                        ))
-                        .child(quiet_button(
-                            "Story details",
-                            "continue-details",
-                            p,
-                            move |s: &mut State| s.open_detail(index),
-                        )),
-                ),
-        )
-}
-
-fn continue_card_mobile(s: &State, p: Paint, index: usize, progress: &Progress) -> El {
-    let novel = &NOVELS[index];
-    let chapter = progress.chapter.min(novel.chapters.len().saturating_sub(1));
-    let pct = percent(progress, novel);
-    let total = novel.chapters.len().max(1) as f32;
-    let width_frac = ((chapter as f32 + progress.offset.clamp(0.0, 1.0)) / total).clamp(0.0, 1.0);
-    let mut bar = el()
-        .key("continue-track")
-        .grow(1.0)
-        .h(4.0)
-        .radius(2.0)
-        .fill(p.t.control_off);
-    bar = bar.child(el().w_frac(width_frac).h(4.0).radius(2.0).fill(p.accent));
-    col()
-        .key("continue-card")
-        .w_full()
-        .padding(14.0)
-        .gap(12.0)
-        .radius(16.0)
-        .fill(p.t.card)
-        .border(1.0 / s.profile.font_scale, p.t.card_border)
-        .shadow(1.0, 3.0, p.t.shadow_soft)
-        .child(
-            row()
-                .w_full()
-                .gap(14.0)
-                .center_y()
-                .child(cover(novel, p, 76.0, 104.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(
-                            text("CONTINUE READING")
-                                .font(TextStyle::new(9.5, 700.0))
-                                .color(p.accent),
-                        )
-                        .child(
-                            text(novel.title)
-                                .font(title_font(20.0))
-                                .color(p.t.text)
-                                .max_lines(2),
-                        )
-                        .child(
-                            text(format!(
-                                "Chapter {} · {}",
-                                chapter + 1,
-                                novel.chapters[chapter].title
-                            ))
-                            .font(TextStyle::new(11.0, 400.0))
-                            .color(p.t.text_secondary)
-                            .truncate(),
-                        )
-                        .child(
-                            row().w_full().gap(8.0).center_y().child(bar).child(
-                                text(format!("{pct}%"))
-                                    .font(TextStyle::new(9.5, 600.0))
-                                    .color(p.t.text_secondary),
-                            ),
-                        ),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(primary_button_sized(
-                    "Resume reading",
-                    "resume",
-                    p,
-                    158.0,
-                    move |s: &mut State| s.open_reader(index, chapter),
-                ))
-                .child(quiet_button(
-                    "Details",
-                    "continue-details",
-                    p,
-                    move |s: &mut State| s.open_detail(index),
-                )),
-        )
 }

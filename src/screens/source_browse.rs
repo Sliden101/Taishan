@@ -93,6 +93,29 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                 .unwrap_or(0);
             let plugin_id = plugin.id.clone();
             let path = novel.path.clone();
+            let key = crate::source_key(&plugin.id, &novel.path);
+            let in_library = s
+                .profile
+                .source_refs
+                .get(&key)
+                .is_some_and(|r| r.in_library);
+            let mut cover = source_cover(&novel.name, p, 48.0, 58.0);
+            if in_library {
+                cover = cover.opacity(0.55).child(
+                    el().key(format!("source-in-library-{index}"))
+                        .absolute(4.0, 4.0)
+                        .h(16.0)
+                        .px(5.0)
+                        .center()
+                        .radius(4.0)
+                        .fill(p.accent)
+                        .child(
+                            text("In library")
+                                .font(TextStyle::new(8.5, 700.0))
+                                .color(p.accent_text),
+                        ),
+                );
+            }
             row_el = row_el.child(
                 row()
                     .key(format!("source-item-{index}"))
@@ -113,7 +136,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                     .on_press(move |s: &mut State| {
                         s.open_source_novel(plugin_id.clone(), path.clone())
                     })
-                    .child(source_cover(&novel.name, p, 48.0, 58.0))
+                    .child(cover)
                     .child(
                         col()
                             .grow(1.0)
@@ -132,7 +155,40 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                                     .color(p.t.text_secondary)
                                     .truncate(),
                             ),
-                    ),
+                    )
+                    .child({
+                        let plugin_id = plugin.id.clone();
+                        let path = novel.path.clone();
+                        let title = novel.name.clone();
+                        el().key(format!("source-library-toggle-{index}"))
+                            .role("switch")
+                            .label("In library")
+                            .checked(in_library)
+                            .size(28.0, 28.0)
+                            .center()
+                            .radius(8.0)
+                            .fill(if in_library {
+                                p.accent
+                            } else {
+                                p.t.control_track
+                            })
+                            .hover(p.t.hover)
+                            .press(p.t.press)
+                            .cursor(Cursor::Pointer)
+                            .focusable(true)
+                            .on_press(move |s: &mut State| {
+                                s.toggle_source_library(&plugin_id, &path, &title)
+                            })
+                            .child(
+                                text(if in_library { "✓" } else { "+" })
+                                    .font(TextStyle::new(15.0, 700.0))
+                                    .color(if in_library {
+                                        p.accent_text
+                                    } else {
+                                        p.t.text_secondary
+                                    }),
+                            )
+                    }),
             );
         }
         if pair.len() == 1 && !p.mobile {

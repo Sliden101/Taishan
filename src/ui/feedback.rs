@@ -25,6 +25,36 @@ pub(crate) fn loading_row(p: Paint, message: &str) -> El {
         )
 }
 
+pub(crate) fn notice_banner(notice: &str, p: Paint) -> El {
+    row()
+        .key("notice")
+        .w_full()
+        .padding(10.0)
+        .radius(radius::SM)
+        .gap(8.0)
+        .fill(p.t.control_track)
+        .child(
+            text(notice.to_string())
+                .font(TextStyle::new(11.0, 450.0))
+                .color(p.t.text_secondary)
+                .wrap()
+                .grow(1.0),
+        )
+        .child(
+            el().size(18.0, 18.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| {
+                    s.notice = None;
+                })
+                .child(
+                    text("×")
+                        .font(TextStyle::new(14.0, 500.0))
+                        .color(p.t.text_secondary),
+                ),
+        )
+}
+
 pub(crate) fn error_banner(message: &str, p: Paint) -> El {
     row()
         .w_full()

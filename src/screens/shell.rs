@@ -1,7 +1,5 @@
 use crate::prelude::*;
-use crate::screens::{
-    account, detail, discover, library, reader, source_browse, source_novel, source_reader,
-};
+use crate::screens::{account, discover, library, source_browse, source_novel, source_reader};
 use crate::ui::*;
 
 pub(crate) fn shell(s: &State, p: Paint) -> El {
@@ -22,6 +20,10 @@ pub(crate) fn desktop_shell(s: &State, p: Paint) -> El {
         .child(main(s, p))
 }
 
+fn came_from_library(s: &State) -> bool {
+    s.screen == Screen::SourceNovel && s.source.origin == Some(Screen::Library)
+}
+
 fn mobile_shell(s: &State, p: Paint) -> El {
     col()
         .key("mobile-shell")
@@ -37,12 +39,6 @@ fn mobile_shell(s: &State, p: Paint) -> El {
 fn mobile_header(s: &State, p: Paint) -> El {
     let (title, leading) = match s.screen {
         Screen::Library => ("My library".to_string(), None),
-        Screen::Detail => (
-            s.novel().title.to_string(),
-            Some(back_icon("header-back", "Library", p, |s: &mut State| {
-                s.screen = Screen::Library
-            })),
-        ),
         Screen::Account => ("Account & sync".to_string(), None),
         Screen::Discover => ("Discover sources".to_string(), None),
         Screen::SourceBrowse => (
@@ -54,16 +50,24 @@ fn mobile_header(s: &State, p: Paint) -> El {
                 s.screen = Screen::Discover
             })),
         ),
-        Screen::SourceNovel => (
-            s.source
-                .novel
-                .as_ref()
-                .map_or("Story".to_string(), |n| n.meta.name.clone()),
-            Some(back_icon("header-back", "Source", p, |s: &mut State| {
-                s.screen = Screen::SourceBrowse
-            })),
-        ),
-        Screen::Reader | Screen::SourceReader | Screen::Auth => (String::new(), None),
+        Screen::SourceNovel => {
+            let back = s.source.origin.unwrap_or(Screen::SourceBrowse);
+            let label = if back == Screen::Library {
+                "Library"
+            } else {
+                "Source"
+            };
+            (
+                s.source
+                    .novel
+                    .as_ref()
+                    .map_or("Story".to_string(), |n| n.meta.name.clone()),
+                Some(back_icon("header-back", label, p, move |s: &mut State| {
+                    s.screen = back
+                })),
+            )
+        }
+        Screen::SourceReader | Screen::Auth => (String::new(), None),
     };
     let mut left = row().min_w(0.0).grow(1.0).gap(8.0).center_y();
     if let Some(leading) = leading {
@@ -102,7 +106,6 @@ fn mobile_header(s: &State, p: Paint) -> El {
 fn mobile_body(s: &State, p: Paint) -> El {
     let body = match s.screen {
         Screen::Library => library(s, p),
-        Screen::Detail => detail(s, p),
         Screen::Account => account(s, p),
         Screen::Discover => discover(s, p),
         Screen::SourceBrowse => source_browse(s, p),
@@ -113,11 +116,12 @@ fn mobile_body(s: &State, p: Paint) -> El {
 }
 
 fn mobile_tabs(s: &State, p: Paint) -> El {
-    let library_active = matches!(s.screen, Screen::Library | Screen::Detail);
+    let from_library = came_from_library(s);
+    let library_active = s.screen == Screen::Library || from_library;
     let discover_active = matches!(
         s.screen,
         Screen::Discover | Screen::SourceBrowse | Screen::SourceNovel
-    );
+    ) && !from_library;
     let account_active = s.screen == Screen::Account;
     row()
         .key("mobile-tabs")
@@ -212,6 +216,7 @@ fn mobile_tab(
 }
 
 pub(crate) fn sidebar(s: &State, p: Paint) -> El {
+    let from_library = came_from_library(s);
     let signed_in = s.profile.signed_in();
     let initial = s
         .profile
@@ -224,7 +229,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
     nav = nav.child(nav_row(
         "Library",
         "nav-library",
-        s.screen == Screen::Library,
+        s.screen == Screen::Library || from_library,
         p,
         |s: &mut State| s.screen = Screen::Library,
     ));
@@ -234,7 +239,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
         matches!(
             s.screen,
             Screen::Discover | Screen::SourceBrowse | Screen::SourceNovel
-        ),
+        ) && !from_library,
         p,
         |s: &mut State| {
             s.screen = Screen::Discover;
@@ -392,12 +397,6 @@ pub(crate) fn nav_row(label: &str, key: &str, selected: bool, p: Paint, on: fn(&
 pub(crate) fn main(s: &State, p: Paint) -> El {
     let (title, leading) = match s.screen {
         Screen::Library => ("My library".to_string(), None),
-        Screen::Detail => (
-            s.novel().title.to_string(),
-            Some(back_button("Library", "header-back", p, |s: &mut State| {
-                s.screen = Screen::Library
-            })),
-        ),
         Screen::Account => (
             "Account & sync".to_string(),
             Some(back_button("Library", "header-back", p, |s: &mut State| {
@@ -417,16 +416,26 @@ pub(crate) fn main(s: &State, p: Paint) -> El {
                 |s: &mut State| s.screen = Screen::Discover,
             )),
         ),
-        Screen::SourceNovel => (
-            s.source
-                .novel
-                .as_ref()
-                .map_or("Story".to_string(), |n| n.meta.name.clone()),
-            Some(back_button("Source", "header-back", p, |s: &mut State| {
-                s.screen = Screen::SourceBrowse
-            })),
-        ),
-        Screen::Reader => return reader(s, p),
+        Screen::SourceNovel => {
+            let back = s.source.origin.unwrap_or(Screen::SourceBrowse);
+            let label = if back == Screen::Library {
+                "Library"
+            } else {
+                "Source"
+            };
+            (
+                s.source
+                    .novel
+                    .as_ref()
+                    .map_or("Story".to_string(), |n| n.meta.name.clone()),
+                Some(back_button(
+                    label,
+                    "header-back",
+                    p,
+                    move |s: &mut State| s.screen = back,
+                )),
+            )
+        }
         Screen::SourceReader => return source_reader(s, p),
         Screen::Auth => ("Sign in".to_string(), None),
     };
@@ -457,7 +466,6 @@ pub(crate) fn main(s: &State, p: Paint) -> El {
 
     let body = match s.screen {
         Screen::Library => library(s, p),
-        Screen::Detail => detail(s, p),
         Screen::Account => account(s, p),
         Screen::Discover => discover(s, p),
         Screen::SourceBrowse => source_browse(s, p),

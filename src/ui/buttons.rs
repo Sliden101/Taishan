@@ -90,7 +90,12 @@ pub(crate) fn quiet_button(
         )
 }
 
-pub(crate) fn back_button(label: &str, key: &str, p: Paint, on: fn(&mut State)) -> El {
+pub(crate) fn back_button(
+    label: &str,
+    key: &str,
+    p: Paint,
+    on: impl Fn(&mut State) + 'static,
+) -> El {
     row()
         .key(key)
         .role("button")
@@ -117,7 +122,7 @@ pub(crate) fn back_button(label: &str, key: &str, p: Paint, on: fn(&mut State)) 
         )
 }
 
-pub(crate) fn back_icon(key: &str, label: &str, p: Paint, on: fn(&mut State)) -> El {
+pub(crate) fn back_icon(key: &str, label: &str, p: Paint, on: impl Fn(&mut State) + 'static) -> El {
     el().key(key)
         .role("button")
         .label(label)

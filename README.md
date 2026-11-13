@@ -8,10 +8,12 @@ plugins. Built with [Rune](https://github.com/anomalyco/rune).
 
 ## Features
 
-- **Local-first library and reader.** A starter shelf opens with the app; continue where you
-  stopped, browse chapters, change type size, and switch between paper and dark themes.
+- **Local-first library and reader.** The library starts empty; browse a source, add the stories
+  you want, and continue where you stopped. Browse chapters, change type size, and switch between
+  paper and dark themes.
 - **Accounts and sync.** `taishan-sync` stores one last-write-wins progress row per story per
-  account. Signing in elsewhere restores the shelf, chapter, and scroll offset.
+  account. Signing in elsewhere restores the chapter and scroll offset. Library membership stays
+  local to each device.
 - **Self-hosted.** The app talks only to the sync server and source repositories you choose.
 - **Native source plugins.** Each source is a Rust executable speaking one JSON request over
   stdin/stdout. Add a repository, install a source, browse or search it, and read its chapters
