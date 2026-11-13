@@ -10,14 +10,14 @@ pub mod plugins;
 pub mod server;
 pub mod store;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use rune::tok::{self, motion, radius};
 use rune::{
     AppSpec, Color, Cursor, Cx, El, Key, KeyEvent, Latest, Live, ScrollPos, ScrollSpec, TextEdit,
-    TextStyle, Tx, col, el, oklch, oklcha, row, text, text_input,
+    TextStyle, Tx, WheelEvent, col, el, oklch, oklcha, row, text, text_input,
 };
 
 use serde_json::Value;
@@ -133,6 +133,34 @@ impl AuthForm {
     }
 }
 
+#[derive(Default)]
+struct ScrollKinetics {
+    key: String,
+    offset: f32,
+    max: f32,
+    velocity: f32,
+    last_wheel: f64,
+    coasting: bool,
+}
+
+impl ScrollKinetics {
+    fn track(&mut self, key: &str, at: ScrollPos) {
+        // A new screen's viewport owns the motion; never carry a coast into it.
+        if !self.key.is_empty() && self.key != key {
+            self.coasting = false;
+            self.velocity = 0.0;
+        }
+        self.key = key.to_string();
+        self.offset = at.offset[1];
+        self.max = at.max[1];
+    }
+
+    fn stop(&mut self) {
+        self.coasting = false;
+        self.velocity = 0.0;
+    }
+}
+
 pub struct State {
     pub screen: Screen,
     pub selected: usize,
@@ -147,6 +175,7 @@ pub struct State {
     pub sync_state: SyncState,
     pub notice: Option<String>,
     scroll_frac: Rc<Cell<f32>>,
+    scroll: Rc<RefCell<ScrollKinetics>>,
     want_y: Rc<Cell<Option<f32>>>,
     restore: Rc<Cell<Option<f32>>>,
     progress: Live<f32>,
@@ -200,6 +229,7 @@ impl State {
             sync_state,
             notice: warning,
             scroll_frac: Rc::new(Cell::new(0.0)),
+            scroll: Rc::new(RefCell::new(ScrollKinetics::default())),
             want_y: Rc::new(Cell::new(None)),
             restore: Rc::new(Cell::new(None)),
             progress: Live::new(0.0),
@@ -223,6 +253,75 @@ impl State {
 
     fn scroll_key(&self) -> String {
         format!("reader-scroll-{}", self.chapter)
+    }
+
+    /// Wheel scrolling with a short native-feeling coast after the wheel stops. Rune already
+    /// coasts on macOS through the system's momentum events; elsewhere winit reports no
+    /// momentum, so the app supplies it.
+    fn kinetic_wheel(&mut self, key: &str, ev: WheelEvent, tx: &mut Tx) -> bool {
+        if cfg!(target_os = "macos")
+            || ev.momentum
+            || ev.dy == 0.0
+            || !ev.dy.is_finite()
+            || ev.mods.cmd
+            || ev.mods.ctrl
+            || ev.mods.alt
+            || ev.mods.shift
+            || ev.dx.abs() > ev.dy.abs()
+        {
+            return false;
+        }
+        let now = now_ms() as f64;
+        let mut k = self.scroll.borrow_mut();
+        if k.key != key {
+            k.stop();
+            k.key = key.to_string();
+            k.last_wheel = 0.0;
+        }
+        let dt = ((now - k.last_wheel) / 1_000.0).clamp(0.004, 0.05) as f32;
+        let cap = if ev.precise { 2_400.0 } else { 900.0 };
+        let scale = if ev.precise { 1.0 } else { 0.45 };
+        let delta = -ev.dy;
+        let velocity = (delta / dt * scale).clamp(-cap, cap);
+        if k.last_wheel == 0.0 || (k.velocity != 0.0 && k.velocity.signum() != velocity.signum()) {
+            k.velocity = velocity;
+        } else {
+            k.velocity = (k.velocity * 0.45 + velocity * 0.55).clamp(-cap, cap);
+        }
+        k.last_wheel = now;
+        let max = if k.max > 0.0 { k.max } else { f32::MAX };
+        let next = (k.offset + delta).clamp(0.0, max);
+        k.offset = next;
+        k.coasting = true;
+        tx.scroll_to_instant(key, 0.0, next);
+        tx.wake_after(Duration::from_millis(8));
+        true
+    }
+
+    fn tick_kinetic(&mut self, tx: &mut Tx) {
+        let mut k = self.scroll.borrow_mut();
+        if !k.coasting || k.key.is_empty() {
+            return;
+        }
+        if now_ms() as f64 - k.last_wheel < 55.0 {
+            tx.wake_after(Duration::from_millis(8));
+            return;
+        }
+        k.velocity *= 0.92;
+        if k.velocity.abs() < 14.0 {
+            k.stop();
+            return;
+        }
+        let max = if k.max > 0.0 { k.max } else { f32::MAX };
+        let next = (k.offset + k.velocity * 0.016).clamp(0.0, max);
+        let at_end = (next <= 0.0 && k.velocity < 0.0) || (next >= max && k.velocity > 0.0);
+        if at_end || (next - k.offset).abs() < 0.05 {
+            k.stop();
+            return;
+        }
+        k.offset = next;
+        tx.scroll_to_instant(&k.key, 0.0, next);
+        tx.wake_after(Duration::from_millis(16));
     }
 
     fn persist(&mut self) {
@@ -1034,6 +1133,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
     if let Some(y) = s.want_y.take() {
+        s.scroll.borrow_mut().stop();
         let key = match s.screen {
             Screen::Reader => Some(s.scroll_key()),
             Screen::SourceReader => s
@@ -1047,6 +1147,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             tx.scroll_to_instant(&key, 0.0, y.max(0.0));
         }
     }
+    s.tick_kinetic(tx);
 
     // While a chapter is open, keep its place warm locally. This never wakes the view unless a
     // sync answer changes something visible.
@@ -1148,6 +1249,12 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             }
             _ => {}
         }
+    }
+    if matches!(
+        event.key,
+        Key::PageUp | Key::PageDown | Key::Home | Key::End | Key::Up | Key::Down
+    ) {
+        s.scroll.borrow_mut().stop();
     }
     let _ = tx;
     false
@@ -2125,10 +2232,20 @@ fn library(s: &State, p: Paint) -> El {
                 })
             }),
     );
-    scroll_page("library-scroll", content)
+    scroll_page("library-scroll", content, &s.scroll)
 }
 
-fn scroll_page(key: &str, content: El) -> El {
+fn kinetic_wheel(el: El, key: &str) -> El {
+    let wheel_key = key.to_string();
+    el.on_wheel(move |s: &mut State, ev: WheelEvent, tx: &mut Tx| {
+        s.kinetic_wheel(&wheel_key, ev, tx)
+    })
+}
+
+fn scroll_page(key: &str, content: El, motion: &Rc<RefCell<ScrollKinetics>>) -> El {
+    let wheel_key = key.to_string();
+    let track_key = key.to_string();
+    let motion = motion.clone();
     col()
         .key(key)
         .w_full()
@@ -2137,6 +2254,10 @@ fn scroll_page(key: &str, content: El) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .on_wheel(move |s: &mut State, ev: WheelEvent, tx: &mut Tx| {
+            s.kinetic_wheel(&wheel_key, ev, tx)
+        })
+        .on_scroll_offset(move |at| motion.borrow_mut().track(&track_key, at))
         .scroll_edge_fade(20.0)
         .child(
             col()
@@ -2428,7 +2549,7 @@ fn discover(s: &State, p: Paint) -> El {
     }
     content = content.child(card_section(p, "Available sources", available_list));
 
-    scroll_page("discover-scroll", content)
+    scroll_page("discover-scroll", content, &s.scroll)
 }
 
 fn card_section(p: Paint, title: &str, body: El) -> El {
@@ -2605,7 +2726,7 @@ fn source_browse(s: &State, p: Paint) -> El {
                 },
             )),
     );
-    scroll_page("source-browse-scroll", content)
+    scroll_page("source-browse-scroll", content, &s.scroll)
 }
 
 fn source_novel(s: &State, p: Paint) -> El {
@@ -2776,7 +2897,7 @@ fn source_novel(s: &State, p: Paint) -> El {
         );
     }
     content = content.child(chapters);
-    scroll_page("source-novel-scroll", content)
+    scroll_page("source-novel-scroll", content, &s.scroll)
 }
 
 fn source_reader(s: &State, p: Paint) -> El {
@@ -2790,6 +2911,9 @@ fn source_reader(s: &State, p: Paint) -> El {
         .as_ref()
         .map_or(1, |n| n.chapters.len().max(1));
     let key = format!("source-reader-scroll-{}", reader.chapter_index);
+    let wheel_key = key.clone();
+    let track_key = key.clone();
+    let motion = s.scroll.clone();
     let frac = s.scroll_frac.clone();
     let restore = s.restore.clone();
     let want = s.want_y.clone();
@@ -2854,7 +2978,11 @@ fn source_reader(s: &State, p: Paint) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .on_wheel(move |s: &mut State, ev: WheelEvent, tx: &mut Tx| {
+            s.kinetic_wheel(&wheel_key, ev, tx)
+        })
         .on_scroll_offset(move |at: ScrollPos| {
+            motion.borrow_mut().track(&track_key, at);
             let max = at.max[1].max(1.0);
             let next = (at.offset[1] / max).clamp(0.0, 1.0);
             frac.set(next);
@@ -3618,7 +3746,7 @@ fn detail(s: &State, p: Paint) -> El {
             )
             .child(chapters),
     );
-    scroll_page("detail-scroll", content)
+    scroll_page("detail-scroll", content, &s.scroll)
 }
 
 fn pill(label: &str, p: Paint) -> El {
@@ -3642,6 +3770,9 @@ fn reader(s: &State, p: Paint) -> El {
     let chapter = &novel.chapters[chapter_index];
     let scale = s.profile.font_scale;
     let key = s.scroll_key();
+    let wheel_key = key.clone();
+    let track_key = key.clone();
+    let motion = s.scroll.clone();
     let total = novel.chapters.len().max(1);
     let frac = s.scroll_frac.clone();
     let restore = s.restore.clone();
@@ -3768,7 +3899,11 @@ fn reader(s: &State, p: Paint) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .on_wheel(move |s: &mut State, ev: WheelEvent, tx: &mut Tx| {
+            s.kinetic_wheel(&wheel_key, ev, tx)
+        })
         .on_scroll_offset(move |at: ScrollPos| {
+            motion.borrow_mut().track(&track_key, at);
             let max = at.max[1].max(1.0);
             let next = (at.offset[1] / max).clamp(0.0, 1.0);
             frac.set(next);
@@ -4058,15 +4193,20 @@ fn account(s: &State, p: Paint) -> El {
         .gap(20.0)
         .child(account_card)
         .child(prefs);
-    col()
-        .key("account-scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(col().w_full().items_center().padding(28.0).child(content))
+    let motion = s.scroll.clone();
+    kinetic_wheel(
+        col()
+            .key("account-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            }),
+        "account-scroll",
+    )
+    .on_scroll_offset(move |at| motion.borrow_mut().track("account-scroll", at))
+    .child(col().w_full().items_center().padding(28.0).child(content))
 }
 
 fn theme_toggle(dark: bool, p: Paint) -> El {

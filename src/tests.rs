@@ -215,6 +215,50 @@ fn auth_switches_mode_reveals_the_server_and_can_skip_signing_in() {
     assert!(matches!(rt.state.sync_state, SyncState::Local));
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn wheel_scrolling_coasts_after_the_gesture() {
+    let dir = TempDir::new("wheel-momentum");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.screen = Screen::Library;
+    for i in 0..18 {
+        let key = format!("fixture-{i}");
+        rt.state.profile.source_refs.insert(
+            key.clone(),
+            SourceRef {
+                key,
+                plugin_id: "fixture".into(),
+                path: String::new(),
+                title: format!("Story {i}"),
+                ..SourceRef::default()
+            },
+        );
+    }
+    rt.invalidate();
+    rt.frame(0.0);
+    let (x, y) = rt.find("library-scroll").expect("library scroll");
+    let before = rt.state.scroll.borrow().offset;
+    rt.wheel_event(WheelEvent::new(0.0, -120.0).at(x, y));
+    for _ in 0..2 {
+        rt.frame(1.0 / 60.0);
+    }
+    let after = rt.state.scroll.borrow().offset;
+    assert!(
+        after > before,
+        "the wheel moved the viewport: {before} -> {after}"
+    );
+    assert!(
+        rt.state.scroll.borrow().coasting,
+        "the gesture is still coasting"
+    );
+
+    // Simulate the wheel stopping; the app's coast must carry the viewport further.
+    rt.state.scroll.borrow_mut().last_wheel = now_ms() as f64 - 100.0;
+    rt.frame(1.0 / 60.0);
+    let coasted = rt.state.scroll.borrow().offset;
+    assert!(coasted > after, "the coast continues: {after} -> {coasted}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_source_plugin_browses_a_story_and_reads_a_chapter() {
