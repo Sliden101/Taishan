@@ -167,6 +167,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                     p,
                     |s: &mut State| {
                         s.profile.dark = !s.profile.dark;
+                        s.profile.theme_set = true;
                         s.persist();
                     },
                 )),

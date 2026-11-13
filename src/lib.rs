@@ -204,17 +204,17 @@ impl State {
         if let Some(server) = server {
             profile.server = server;
         }
+        if !profile.theme_set {
+            profile.dark = true;
+        }
         let auth = AuthForm::new(&profile.server);
         let sync_state = if profile.signed_in() {
             SyncState::Syncing
         } else {
             SyncState::Local
         };
-        let screen = if profile.signed_in() {
-            Screen::Library
-        } else {
-            Screen::Auth
-        };
+        // The shelf is the front door. Signing in is an upgrade, not a gate.
+        let screen = Screen::Library;
         let plugin_host = PluginHost::new(store_plugins_dir(&store));
         if stripped {
             let _ = plugin_host.remove("demo");

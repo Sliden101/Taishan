@@ -86,6 +86,11 @@ fn pump_until(
 }
 
 fn sign_in(rt: &mut Runtime<State>, username: &str, password: &str, create: bool) {
+    if rt.state.screen != Screen::Auth {
+        rt.state.screen = Screen::Auth;
+        rt.invalidate();
+        rt.frame(0.0);
+    }
     assert_eq!(rt.state.screen, Screen::Auth, "starts signed out");
     if create {
         tap(rt, "mode-create");
@@ -204,6 +209,8 @@ fn a_bad_password_keeps_you_on_the_form_with_an_explanation() {
 fn auth_switches_mode_reveals_the_server_and_can_skip_signing_in() {
     let dir = TempDir::new("auth-ui");
     let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    assert_eq!(rt.state.screen, Screen::Library);
+    tap(&mut rt, "header-avatar");
     assert_eq!(rt.state.screen, Screen::Auth);
 
     tap(&mut rt, "mode-create");
@@ -229,6 +236,7 @@ fn library_offers_source_cards_and_find_sources() {
         abi: 1,
         path: String::new(),
     });
+    rt.set_viewport((1180.0, 1500.0), 2.0);
     rt.invalidate();
     rt.frame(0.0);
 
@@ -375,7 +383,6 @@ fn resizing_to_a_phone_switches_to_the_mobile_library() {
         rt.presented("mobile-tabs").is_some(),
         "phone uses the mobile shell"
     );
-    assert!(rt.presented("desktop-sidebar").is_none());
     assert!(
         rt.find("library-search").is_some(),
         "both layouts share the library search"

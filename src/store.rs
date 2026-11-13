@@ -62,8 +62,11 @@ pub struct Profile {
     pub device_id: String,
     #[serde(default)]
     pub device_name: String,
-    #[serde(default)]
+    #[serde(default = "default_dark")]
     pub dark: bool,
+    /// Whether the reader has chosen a theme. Before the first choice, Taishan starts dark.
+    #[serde(default)]
+    pub theme_set: bool,
     #[serde(default = "default_font_scale")]
     pub font_scale: f32,
     #[serde(default)]
@@ -88,6 +91,10 @@ fn default_font_scale() -> f32 {
     1.0
 }
 
+fn default_dark() -> bool {
+    true
+}
+
 impl Default for Profile {
     fn default() -> Self {
         Self {
@@ -96,7 +103,8 @@ impl Default for Profile {
             server: default_server(),
             device_id: String::new(),
             device_name: String::new(),
-            dark: false,
+            dark: true,
+            theme_set: false,
             font_scale: 1.0,
             progress: BTreeMap::new(),
             last_sync_at: None,
