@@ -28,7 +28,10 @@ use taishan_plugin_api::{
 };
 
 use crate::net::{Api, ProgressRow, SyncReply, normalize_base};
-use crate::plugins::{InstalledPlugin, PluginHost, PluginMeta, version_is_newer};
+use crate::plugins::{
+    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, SourceLink, parse_source_link,
+    version_is_newer,
+};
 use crate::progress::ago;
 use crate::screens::{auth_screen, shell, source_reader};
 use crate::store::{Profile, Progress, SourceChapterRef, SourceRef, Store, now_ms};
@@ -69,6 +72,7 @@ enum Pending {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PluginPending {
     Manifest,
+    SourceLink,
     Install,
     Update,
     Popular,
@@ -186,9 +190,12 @@ pub struct State {
     plugin_origins: BTreeMap<String, String>,
     plugin_job: Latest<PluginEvent>,
     update_job: Latest<PluginEvent>,
+    link_job: Latest<PluginEvent>,
     plugin_pending: Option<PluginPending>,
     updating: Option<String>,
+    pending_source_link: Option<SourceLink>,
     discover_repo: TextEdit,
+    discover_link: TextEdit,
     library_query: TextEdit,
     source: SourceState,
 }
@@ -242,9 +249,12 @@ impl State {
             plugin_origins: BTreeMap::new(),
             plugin_job: Latest::default(),
             update_job: Latest::default(),
+            link_job: Latest::default(),
             plugin_pending: None,
             updating: None,
+            pending_source_link: None,
             discover_repo: TextEdit::new(""),
+            discover_link: TextEdit::new(""),
             library_query: TextEdit::new(""),
             source: SourceState {
                 page: 1,
@@ -441,6 +451,33 @@ impl State {
         });
     }
 
+    fn install_source_link(&mut self) {
+        let input = self.discover_link.text.trim().to_string();
+        match parse_source_link(&input) {
+            Ok(link) => {
+                self.discover_link.clear();
+                self.request_source_link(link);
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    fn request_source_link(&mut self, link: SourceLink) {
+        let dir = self.plugin_host.dir().to_path_buf();
+        self.pending_source_link = Some(link.clone());
+        self.plugin_pending = Some(PluginPending::SourceLink);
+        self.notice = Some(format!("Looking for source {}…", link.id));
+        self.link_job
+            .request((dir, link.manifest), |(dir, manifest)| {
+                let host = PluginHost::new(dir);
+                PluginEvent {
+                    tag: PluginPending::SourceLink,
+                    result: serde_json::to_value(host.fetch_manifests(&[manifest]))
+                        .map_err(|e| format!("Could not encode sources: {e}")),
+                }
+            });
+    }
+
     fn request_install(&mut self, meta: PluginMeta) {
         self.request_install_job(meta, false);
     }
@@ -600,8 +637,86 @@ impl State {
         });
     }
 
+    fn finish_source_link(&mut self, result: ManifestResult, link: SourceLink) {
+        if result.fetched == 0 {
+            self.notice = Some(if result.errors.is_empty() {
+                format!("Could not load {}", link.manifest)
+            } else {
+                result.errors.join(" · ")
+            });
+            return;
+        }
+        let Some(meta) = result.plugins.iter().find(|p| p.id == link.id).cloned() else {
+            self.notice = Some(if result.errors.is_empty() {
+                format!("Source {} is not in that repository.", link.id)
+            } else {
+                result.errors.join(" · ")
+            });
+            return;
+        };
+        if !self
+            .profile
+            .repositories
+            .iter()
+            .any(|r| r == &link.manifest)
+        {
+            self.profile.repositories.push(link.manifest.clone());
+            self.persist();
+        }
+        let ManifestResult {
+            plugins, origins, ..
+        } = result;
+        for plugin in plugins {
+            let plugin_id = plugin.id.clone();
+            let origin = origins
+                .get(&plugin_id)
+                .cloned()
+                .unwrap_or_else(|| link.manifest.clone());
+            if let Some(existing) = self
+                .plugin_catalog
+                .iter_mut()
+                .find(|existing| existing.id == plugin.id)
+            {
+                *existing = plugin;
+            } else {
+                self.plugin_catalog.push(plugin);
+            }
+            self.plugin_origins.insert(plugin_id, origin);
+        }
+        if let Some(installed) = self
+            .profile
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == link.id)
+        {
+            if version_is_newer(&meta.version, &installed.version) {
+                self.request_update(meta);
+            } else {
+                self.notice = Some(format!("{} is already installed.", meta.name));
+            }
+        } else {
+            self.request_install(meta);
+        }
+    }
+
     fn finish_plugin(&mut self, event: PluginEvent) -> bool {
         match event.tag {
+            PluginPending::SourceLink => {
+                let link = self.pending_source_link.take();
+                match (event.result, link) {
+                    (Ok(value), Some(link)) => {
+                        match serde_json::from_value::<ManifestResult>(value) {
+                            Ok(result) => self.finish_source_link(result, link),
+                            Err(e) => {
+                                self.notice = Some(format!("Invalid source link answer: {e}"))
+                            }
+                        }
+                    }
+                    (Err(e), _) => self.notice = Some(e),
+                    (Ok(_), None) => {}
+                }
+                true
+            }
             PluginPending::Manifest => {
                 if let Ok(value) = event.result {
                     if value["fetched"].as_u64().unwrap_or(0) > 0 {
@@ -1201,7 +1316,8 @@ pub fn init() -> State {
 pub fn setup(s: &mut State, waker: rune::Waker) {
     s.sync.set_waker(waker.clone());
     s.plugin_job.set_waker(waker.clone());
-    s.update_job.set_waker(waker);
+    s.update_job.set_waker(waker.clone());
+    s.link_job.set_waker(waker);
     if !s.profile.repositories.is_empty() {
         s.request_manifest();
     }
@@ -1260,6 +1376,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed |= s.finish_plugin(event);
     }
     if let Some(event) = s.update_job.take() {
+        changed |= s.finish_plugin(event);
+    }
+    if let Some(event) = s.link_job.take() {
         changed |= s.finish_plugin(event);
     }
     changed

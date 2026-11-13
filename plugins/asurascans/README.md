@@ -49,7 +49,9 @@ cp target/debug/taishan-source-asurascans plugin-repo/
 python3 -m http.server 8788 -d plugin-repo
 ```
 
-Use `http://127.0.0.1:8788/plugins.min.json`.
+Paste `http://127.0.0.1:8788/plugins.min.json#asurascans` into **Discover sources → Add a source
+link**; Taishan adds the repository and installs the source. The bare
+`http://127.0.0.1:8788/plugins.min.json` URL still works under *Advanced: repositories*.
 
 Asura's API sits behind Cloudflare and requires browser-like headers. The plugin sends a desktop
 Chrome user agent, `Accept`, `Origin`, and `Referer`; a challenge page still produces a clear HTTP

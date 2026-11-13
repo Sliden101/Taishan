@@ -379,6 +379,54 @@ fn wheel_scrolling_coasts_after_the_gesture() {
 
 #[cfg(unix)]
 #[test]
+fn one_source_link_adds_the_repository_and_installs_the_source() {
+    let repo = TempDir::new("source-link-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let data = TempDir::new("source-link-app");
+    let mut rt = runtime(State::new(
+        Store::at(data.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1400.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let link = format!("file://{}#fixture", manifest.display());
+    type_text(&mut rt, "source-link", &link);
+    tap(&mut rt, "source-link-install");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
+    }));
+    assert_eq!(
+        rt.state.profile.repositories,
+        vec![format!("file://{}", manifest.display())],
+        "the link adds its repository once"
+    );
+
+    write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
+    type_text(&mut rt, "source-link", &link);
+    tap(&mut rt, "source-link-install");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    assert_eq!(rt.state.profile.repositories.len(), 1);
+    assert!(
+        rt.state
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("updated to 1.1.0"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn installed_source_shows_available_update() {
     let repo = TempDir::new("update-detection-repo");
     let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");

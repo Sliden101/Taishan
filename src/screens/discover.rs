@@ -131,7 +131,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
     let mut repositories = col().w_full().gap(6.0);
     if s.profile.repositories.is_empty() {
         repositories = repositories.child(
-            text("No repositories yet. Add one below.")
+            text("No repositories yet. A source link adds one automatically.")
                 .font(TextStyle::new(12.0, 400.0))
                 .color(p.t.text_secondary),
         );
@@ -239,7 +239,50 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                 .color(p.t.text_secondary)
         },
     ));
-    content = content.child(card_section(p, "Repositories", repositories));
+    let link_input = text_input(&s.discover_link, TextStyle::new(13.0, 400.0))
+        .key("source-link")
+        .single_line()
+        .grow(1.0)
+        .h(40.0)
+        .padding(12.0)
+        .radius(radius::MD)
+        .fill(p.t.control_track)
+        .color(p.t.text)
+        .placeholder(
+            "https://example.com/plugins.min.json#source-id",
+            p.t.text_secondary,
+        )
+        .on_edit(|s: &mut State| &mut s.discover_link)
+        .on_submit(|s: &mut State, _| s.install_source_link());
+    content = content.child(card_section(
+        p,
+        "Add a source link",
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(
+                text("Paste a shareable source link. Taishan adds its repository and installs the named source in one step.")
+                    .font(TextStyle::new(12.0, 400.0).lh(18.0))
+                    .color(p.t.text_secondary)
+                    .wrap()
+                    .w_full(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(link_input)
+                    .child(primary_button_sized(
+                        "Install source",
+                        "source-link-install",
+                        p,
+                        132.0,
+                        |s: &mut State| s.install_source_link(),
+                    )),
+            ),
+    ));
+
+    content = content.child(card_section(p, "Advanced: repositories", repositories));
 
     let mut installed = col().w_full().gap(4.0);
     if s.profile.plugins.is_empty() {
@@ -336,7 +379,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
     if available.is_empty() {
         available_list = available_list.child(
             text(if s.profile.repositories.is_empty() {
-                "Add a repository to see community sources."
+                "Install a source link or add a repository to see sources."
             } else {
                 "Everything in the configured repositories is installed."
             })

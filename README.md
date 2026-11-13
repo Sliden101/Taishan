@@ -81,11 +81,16 @@ Taishan's plugin ABI is a process boundary, not a shared library: Taishan writes
 to the plugin's stdin and reads one JSON response from stdout. The SDK and wire format are in
 [`plugin-api/README.md`](plugin-api/README.md).
 
+- **One-link install:** paste `https://host/plugins.min.json#source-id` (or
+  `https://host/plugins.min.json?source=source-id`) into **Discover sources → Add a source link**.
+  Taishan adds the repository and installs the named source in one step. Reusing the link updates
+  an installed source when the manifest has a newer version.
 - **Asura Scans:** build `cargo build -p taishan-source-asurascans`, copy the binary into
-  `plugin-repo/`, add the repository URL, and install **Asura Scans**. It reads live chapters from
-  `asurascans.com`.
-- **Add a repository:** serve a manifest with [`plugin-repo/`](plugin-repo/) and paste its
-  `plugins.min.json` URL into **Discover sources → Repositories**.
+  `plugin-repo/`, serve it, and paste
+  `http://127.0.0.1:8788/plugins.min.json#asurascans` into **Add a source link**. It reads live
+  chapters from `asurascans.com`.
+- **Add a repository:** the advanced path is to serve a manifest with [`plugin-repo/`](plugin-repo/)
+  and paste its `plugins.min.json` URL into **Discover sources → Advanced: repositories**.
 - **Update sources:** refresh the catalog from **Discover sources**. Installed sources show an
   update when the repository has a newer version. Updating replaces only the source executable and
   keeps the plugin ID, library membership, cached chapters, and reading progress.

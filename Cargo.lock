@@ -3590,6 +3590,7 @@ dependencies = [
  "sha2",
  "taishan-plugin-api",
  "ureq",
+ "url",
 ]
 
 [[package]]

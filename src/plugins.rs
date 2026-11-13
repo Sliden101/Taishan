@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use taishan_plugin_api::{Request, Response};
+use url::Url;
 
 pub const ABI_VERSION: u32 = 1;
 
@@ -128,7 +129,94 @@ fn version_parts(version: &str) -> Option<Vec<u64>> {
         .collect()
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+/// A shareable install link: a repository manifest plus the source ID inside it.
+///
+/// Accepted forms:
+/// - `https://host/plugins.min.json#source-id`
+/// - `https://host/plugins.min.json?source=source-id`
+/// - `taishan://install?url=https%3A%2F%2Fhost%2Fplugins.min.json&id=source-id`
+///
+/// The manifest fragment and the `source`/`id`/`plugin` query key are stripped before fetching.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceLink {
+    pub manifest: String,
+    pub id: String,
+}
+
+pub fn parse_source_link(input: &str) -> Result<SourceLink, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Paste a source link first.".into());
+    }
+    let parsed = Url::parse(input).map_err(|_| {
+        "A source link looks like https://example.com/plugins.min.json#source-id.".to_string()
+    })?;
+    match parsed.scheme() {
+        "taishan" => {
+            if !matches!(parsed.host_str(), Some("install" | "source")) {
+                return Err(
+                    "Taishan source links use taishan://install or taishan://source.".into(),
+                );
+            }
+            let mut manifest = None;
+            let mut id = None;
+            for (key, value) in parsed.query_pairs() {
+                match key.as_ref() {
+                    "url" | "repo" | "manifest" => manifest = Some(value.into_owned()),
+                    "id" | "source" | "plugin" => id = Some(value.into_owned()),
+                    _ => {}
+                }
+            }
+            let manifest = manifest.ok_or("The link is missing its repository manifest URL.")?;
+            let id = id.ok_or("The link is missing its source ID.")?;
+            let manifest = normalize_manifest_url(&manifest)?;
+            validate_id(&id)?;
+            Ok(SourceLink { manifest, id })
+        }
+        "http" | "https" | "file" => {
+            let mut id = parsed
+                .fragment()
+                .map(str::to_string)
+                .filter(|s| !s.is_empty());
+            let mut manifest = parsed.clone();
+            manifest.set_fragment(None);
+            let mut keep = Vec::new();
+            for (key, value) in parsed.query_pairs() {
+                if matches!(key.as_ref(), "source" | "id" | "plugin") {
+                    if id.is_none() {
+                        id = Some(value.into_owned());
+                    }
+                } else {
+                    keep.push((key.into_owned(), value.into_owned()));
+                }
+            }
+            if keep.is_empty() {
+                manifest.set_query(None);
+            } else {
+                manifest.query_pairs_mut().clear().extend_pairs(keep);
+            }
+            let id = id.ok_or("The link needs a source ID after # or ?source=.")?;
+            validate_id(&id)?;
+            Ok(SourceLink {
+                manifest: manifest.to_string(),
+                id,
+            })
+        }
+        _ => Err("Source links use http://, https://, file:// or taishan://.".into()),
+    }
+}
+
+fn normalize_manifest_url(input: &str) -> Result<String, String> {
+    let mut url =
+        Url::parse(input).map_err(|_| "The repository manifest URL is invalid.".to_string())?;
+    if !matches!(url.scheme(), "http" | "https" | "file") {
+        return Err("The repository manifest must use http://, https:// or file://.".into());
+    }
+    url.set_fragment(None);
+    Ok(url.to_string())
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ManifestResult {
     pub plugins: Vec<PluginMeta>,
     pub errors: Vec<String>,
@@ -354,7 +442,7 @@ fn replace_file(staged: &Path, live: &Path) -> Result<(), String> {
     }
 }
 
-fn validate_id(id: &str) -> Result<(), String> {
+pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     if id.is_empty()
         || id.len() > 64
         || !id
@@ -456,6 +544,48 @@ mod tests {
         if std::env::consts::ARCH == "x86_64" {
             assert_eq!(meta.binary_url(), Some("https://example.com/x"));
         }
+    }
+
+    #[test]
+    fn source_links_carry_a_manifest_and_source_id() {
+        assert_eq!(
+            parse_source_link("https://example.com/plugins.min.json#asura").unwrap(),
+            SourceLink {
+                manifest: "https://example.com/plugins.min.json".into(),
+                id: "asura".into(),
+            }
+        );
+        assert_eq!(
+            parse_source_link("https://example.com/plugins.min.json?source=asura").unwrap(),
+            SourceLink {
+                manifest: "https://example.com/plugins.min.json".into(),
+                id: "asura".into(),
+            }
+        );
+        assert_eq!(
+            parse_source_link("https://example.com/plugins.min.json?token=x&source=asura").unwrap(),
+            SourceLink {
+                manifest: "https://example.com/plugins.min.json?token=x".into(),
+                id: "asura".into(),
+            }
+        );
+        assert_eq!(
+            parse_source_link(
+                "taishan://install?url=https%3A%2F%2Fexample.com%2Fplugins.min.json&id=asura"
+            )
+            .unwrap(),
+            SourceLink {
+                manifest: "https://example.com/plugins.min.json".into(),
+                id: "asura".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn source_links_reject_missing_ids_and_unsafe_ids() {
+        assert!(parse_source_link("https://example.com/plugins.min.json").is_err());
+        assert!(parse_source_link("https://example.com/plugins.min.json#../evil").is_err());
+        assert!(parse_source_link("javascript:alert(1)").is_err());
     }
 
     #[test]
