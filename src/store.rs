@@ -134,11 +134,21 @@ pub struct Store {
 }
 
 impl Store {
-    /// `TAISHAN_DATA_DIR` wins, so tests and screenshots never touch a real profile.
+    /// `TAISHAN_DATA_DIR` wins. Headless renders get a throwaway profile so a screenshot or
+    /// script can never overwrite a real account, token or reading position.
     pub fn from_env() -> Store {
-        let dir = std::env::var_os("TAISHAN_DATA_DIR")
-            .map(PathBuf::from)
-            .or_else(|| rune::dirs::AppDirs::new(APP_ID).map(|d| d.data().to_path_buf()))
+        if let Some(dir) = std::env::var_os("TAISHAN_DATA_DIR") {
+            return Self {
+                dir: PathBuf::from(dir),
+            };
+        }
+        if headless() {
+            return Self {
+                dir: std::env::temp_dir().join(format!("{APP_ID}-headless-{}", std::process::id())),
+            };
+        }
+        let dir = rune::dirs::AppDirs::new(APP_ID)
+            .map(|d| d.data().to_path_buf())
             .unwrap_or_else(|| std::env::temp_dir().join(APP_ID));
         Self { dir }
     }
@@ -247,6 +257,15 @@ pub fn hex(bytes: &[u8]) -> String {
         out.push(DIGITS[(b & 0xf) as usize] as char);
     }
     out
+}
+
+fn headless() -> bool {
+    std::env::args().skip(1).any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--scene" | "--snap" | "--tree" | "--script" | "--list-scenes"
+        )
+    })
 }
 
 fn device_name() -> String {
