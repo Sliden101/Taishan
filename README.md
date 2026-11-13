@@ -1,192 +1,169 @@
 # Taishan
 
-A web-serial reader with accounts and cross-device progress, built with Rune. Four original
-serials are bundled, so it reads offline out of the box.
+A self-hosted web-serial reader with accounts, cross-device progress, and native Rust source
+plugins. Built with [Rune](https://github.com/anomalyco/rune). Four serials are bundled, so the
+reader works offline out of the box.
 
-![library](proof/library.png)
+![Taishan library](proof/library.png)
 
-The reader, and the same account on a second device (headless, 1×) picking up the laptop's place:
+> **Early software.** Rune is pre-release, and `taishan-sync` uses demo-grade password hashing.
+> Put the sync server behind TLS before exposing it beyond a trusted network.
 
-![reader](proof/reader.png)
-![account](proof/account.png)
-![second device](proof/e2e-b.png)
+## Features
 
-Source plugins are native Rust executables discovered through a JSON manifest:
+- **Local-first library and reader.** Continue where you stopped, browse chapters, change type
+  size, and switch between paper and dark themes.
+- **Accounts and sync.** `taishan-sync` stores one last-write-wins progress row per story per
+  account. Signing in elsewhere restores the shelf, chapter, and scroll offset.
+- **Self-hosted.** The app talks only to the sync server and source repositories you choose.
+- **Native source plugins.** Each source is a Rust executable speaking one JSON request over
+  stdin/stdout. Add a repository, install a source, browse or search it, and read its chapters
+  with the same progress sync as the bundled serials.
+- **No JavaScript runtime and no WebView.**
 
-![discover](proof/discover.png)
-![source](proof/source.png)
-![source reader](proof/source-reader.png)
-![from your sources](proof/source-library.png)
+| Reader | Source discovery |
+| --- | --- |
+| ![Reader](proof/reader.png) | ![Discover sources](proof/discover.png) |
 
-## What it does
+## Requirements
 
-- **Library, story pages, and a calm reader.** Continue where you stopped, browse chapters, change
-  text size and switch between paper and dark.
-- **Local first.** Progress, preferences and the session live in one JSON file. Reading works with
-  no network and no account.
-- **Accounts and sync.** `taishan-sync` keeps one last-write-wins progress row per story per account.
-  Signing in on a second device merges both shelves, and the library's *Continue reading* card
-  points at the newest place. Within a chapter, the scroll offset is synced too and restored on
-  open.
-- **No third-party services.** The app talks only to the sync server and source repositories you
-  point it at.
-- **Native source plugins.** Each source is a Rust executable that speaks one JSON request over
-  stdin/stdout. Add a repository, install a source, browse/search it, and read its chapters with
-  the same progress sync as the bundled serials. No JavaScript runtime and no WebView.
+- Rust 1.99.1 (pinned by `rust-toolchain.toml`)
+- Linux: `libxkbcommon` and `libwayland-client` development packages
+- NixOS: use the included `shell.nix`
+- A Vulkan-capable GPU or a software Vulkan driver
 
-## Install
-
-Requires Rust 1.99.1 (2024 edition) and the platform libraries Rune needs. On Linux:
-`libxkbcommon` and `libwayland-client` development packages. On NixOS the included
-`shell.nix` supplies them.
+## Build
 
 ```sh
-git clone <this-repository> taishan
+git clone <repository-url> taishan
 cd taishan
 cargo build --release -p taishan
 ```
 
-The app and its two helper binaries are in `target/release/`.
+The reader and its helper binaries are written to `target/release/`.
 
-## Run it
-
-From the repository root:
+On NixOS, build inside the development shell:
 
 ```sh
-cargo build -p taishan                         # also builds the demo source plugin
-cargo run -p taishan --bin taishan-sync        # terminal 1: http://127.0.0.1:8787
-cargo run -p taishan                           # terminal 2: the reader
+nix-shell shell.nix --run 'cargo build --release -p taishan'
 ```
 
-On NixOS, the Linux link libraries are not in the default linker path. Use the provided
-development shell, which also sets the runtime library path:
+## Run
+
+Start the sync server in one terminal:
+
+```sh
+cargo run -p taishan --bin taishan-sync
+```
+
+It listens on `http://127.0.0.1:8787`. Start the reader in another:
+
+```sh
+cargo run -p taishan
+```
+
+On NixOS, prefix both commands with the shell:
 
 ```sh
 nix-shell shell.nix --run 'cargo run -p taishan --bin taishan-sync'
 nix-shell shell.nix --run 'cargo run -p taishan'
 ```
 
-Create an account in the app (8+ character password), read a chapter, then run a second copy with
-its own data folder:
+Create an account in the app (8+ character password) to sync progress. The bundled serials are
+readable without an account.
+
+To simulate a second device, use a separate data directory:
 
 ```sh
-TAISHAN_DATA_DIR=/tmp/taishan-phone cargo run -p taishan
+nix-shell shell.nix --run 'TAISHAN_DATA_DIR=/tmp/taishan-phone cargo run -p taishan'
 ```
 
-Sign in with the same account: the second window's library shows the same story at the same
-chapter and offset, and the sync chip in the header reads `Synced just now`.
+Sign in with the same account. The second window restores the same story, chapter, and offset.
 
-### Source plugins
+## Source plugins
 
-Taishan's plugin ABI is a process, not a shared library: Taishan writes one JSON request to the
-plugin's stdin and reads one JSON response from stdout. The SDK and wire format are in
-[`plugin-api/README.md`](plugin-api/README.md); the demo plugin is
-[`src/bin/taishan-source-demo.rs`](src/bin/taishan-source-demo.rs).
+Taishan's plugin ABI is a process boundary, not a shared library: Taishan writes one JSON request
+to the plugin's stdin and reads one JSON response from stdout. The SDK and wire format are in
+[`plugin-api/README.md`](plugin-api/README.md).
 
-- **Try it:** `cargo build -p taishan`, open **Discover sources**, and press **Install demo source**.
-  Browse the source, open a story, read a chapter, then go back to Library: the story appears under
-  **From your sources** and its progress syncs like any other novel.
-- **Add a repository:** serve a manifest (see [`plugin-repo/`](plugin-repo/)) and paste its
+- **Try the demo:** open **Discover sources** and press **Install demo source**. Read a chapter,
+  then return to **Library → From your sources**.
+- **Add a repository:** serve a manifest with [`plugin-repo/`](plugin-repo/) and paste its
   `plugins.min.json` URL into **Discover sources → Repositories**.
 - **Write a plugin:** depend on `taishan-plugin-api`, implement `Source`, and call
-  `taishan_plugin_api::serve(&MySource)` from `main`. Build one executable per platform; the manifest
-  maps `linux-x86_64`, `macos-aarch64`, `windows-x86_64`, and short aliases (`x64`, `arm64`) to
-  download URLs.
-- **Trust model:** plugins are arbitrary native code. Install only repositories you trust; the
+  `taishan_plugin_api::serve(&MySource)` from `main`. Build one executable per platform; manifest
+  keys are `linux-x86_64`, `macos-aarch64`, and `windows-x86_64` (plus `x64` and `arm64` aliases).
+- **Trust model:** plugins are arbitrary native code. Install only repositories you trust. The
   process boundary isolates crashes, not malicious code.
 
-Manifest shape:
-
-```json
-[
-  {
-    "id": "mySource",
-    "name": "My Source",
-    "site": "https://example.com",
-    "lang": "English",
-    "version": "1.0.0",
-    "abi": 1,
-    "binaries": {
-      "linux-x86_64": "https://example.com/plugins/mySource-linux-x86_64",
-      "macos-aarch64": "https://example.com/plugins/mySource-macos-aarch64",
-      "windows-x86_64": "https://example.com/plugins/mySource-windows-x86_64.exe"
-    }
-  }
-]
-```
-
-`binary` is accepted instead of `binaries` when one executable is enough. `file://` and plain
-paths work for local development. The manifest may be an array or `{"plugins":[...]}`.
-
-### Configuration
+## Configuration
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `TAISHAN_DATA_DIR` | platform data dir under `dev.taishan.reader` | profile folder |
-| `TAISHAN_SYNC_URL` | `http://127.0.0.1:8787` | default server shown on the sign-in form |
-| `TAISHAN_DEVICE_NAME` | `$HOSTNAME` or `This device` | name recorded with this device's progress |
+| `TAISHAN_SYNC_URL` | `http://127.0.0.1:8787` | default sync server on the sign-in form |
+| `TAISHAN_DEVICE_NAME` | `$HOSTNAME` or `This device` | device name recorded with progress |
 | `TAISHAN_SYNC_ADDR` | `127.0.0.1:8787` | `taishan-sync` listen address |
 | `TAISHAN_SYNC_DATA` | `taishan-sync.json` | `taishan-sync` account database |
 
-The server also takes `--addr` and `--data`. For a second device, listen beyond loopback
-(`taishan-sync --addr 0.0.0.0:8787`) and enter `http://<this-machine>:8787` on the sign-in form; put
-it behind TLS before exposing it beyond a trusted network.
+`taishan-sync` also accepts `--addr` and `--data`. To sync across machines, bind beyond loopback
+and enter `http://<host>:8787` on the client. Put it behind TLS before exposing it.
 
 ## Headless
 
-Every screen is a named scene, and the binary renders the same scene tree headlessly:
+Every screen is a named scene. The binary can render the same tree without a display:
 
 ```sh
 cargo run -p taishan -- --list-scenes
-cargo run -p taishan -- --scene library --snap proof/library.png --size 1180x780 --scale 2
-cargo run -p taishan -- --scene reader  --snap proof/reader.png
-cargo run -p taishan -- --scene discover --snap proof/discover.png
-cargo run -p taishan -- --scene source-reader --snap proof/source-reader.png
-cargo run -p taishan -- --tree proof/library.json --scene library
+cargo run -p taishan -- --scene library --snap /tmp/library.png --size 1180x780 --scale 2
+cargo run -p taishan -- --scene source-reader --snap /tmp/source-reader.png
+cargo run -p taishan -- --tree /tmp/library.json --scene library
 ```
 
-The interaction script opens the reader, changes type size and theme, and advances a chapter:
+Drive it with a script:
 
 ```sh
 cargo run -p taishan -- --script scripts/read.json \
-  --snap proof/after.png --at mark:end --size 1180x780 --scale 2
+  --snap /tmp/after.png --at mark:end --size 1180x780 --scale 2
 ```
 
-`cargo test` runs the real sign-up, sync and second-device flows against an in-process
-`taishan-sync` over TCP, plus the offline reader, native plugin protocol, repository install and
-source-reading paths.
+Tests cover the local reader, account sign-up, two-device sync, native plugin protocol, repository
+install, and source-reading UI:
 
-The checked-in proof ran the two binaries for real: `taishan-sync` on port 8799, a headless laptop
-that signed up, opened *The Lantern Keepers* and advanced a chapter, then a fresh `TAISHAN_DATA_DIR`
-that signed in as the same account and rendered `proof/e2e-b.png` showing *Chapter 2 · 25%*.
-
-## How sync works
-
-`POST /api/register` and `POST /api/login` take a username, password, device name and the local
-progress rows. They return a bearer token and the merged rows. `POST /api/sync` (Bearer auth)
-merges more rows and returns the account's full set. A row is:
-
-```json
-{"novel_id":"lantern","chapter":2,"offset":0.51,"updated_at":1762871000123,"device":"laptop"}
+```sh
+cargo test
 ```
 
-The newest `updated_at` wins per story. `updated_at` is Unix milliseconds from the device that
-read; keep device clocks reasonably in sync. Tokens are stored server-side only as BLAKE3 hashes,
-and passwords are salted and stretched with a 4,000-round BLAKE3 chain (demo-grade: put the server
-behind TLS and use a memory-hard KDF for a public deployment).
+On NixOS:
 
-## Layout
+```sh
+nix-shell shell.nix --run 'cargo test'
+```
 
-- `src/catalog.rs` — the four bundled serials and their chapters.
-- `src/lib.rs` — state, screens, the sync merge, source UI and the whole view.
-- `src/net.rs` — sync protocol types and a small blocking HTTP client.
-- `src/plugins.rs` — native plugin host: manifest fetch, install, process calls.
-- `plugin-api/` — `taishan-plugin-api`, the JSON protocol and SDK for plugin authors.
-- `src/bin/taishan-source-demo.rs` — the demo native source, also the plugin test fixture.
-- `plugin-repo/` — a minimal local manifest + serving instructions.
-- `src/server.rs` — `taishan-sync`, including account storage and conflict resolution.
-- `src/store.rs` — local profile, source references, atomic JSON writes.
-- `src/tests.rs`, `tests/plugins.rs` — headless UI, sync and native plugin tests.
+The checked-in proof ran the real binaries: one device signed up and advanced a chapter, then a
+fresh data directory signed in and rendered `proof/e2e-b.png` at the same place.
+
+## Sync design
+
+`POST /api/register` and `POST /api/login` accept a username, password, device name, and local
+progress rows. They return a bearer token and the merged rows. `POST /api/sync` merges more rows
+and returns the account's full set. The newest `updated_at` wins per story.
+
+Tokens are stored server-side as BLAKE3 hashes. Passwords use a salted 4,000-round BLAKE3 chain,
+which is demo-grade; use a memory-hard KDF for a public deployment.
+
+## Project layout
+
+- `src/catalog.rs` — bundled serials and chapters
+- `src/lib.rs` — state, screens, sync merge, source UI, and views
+- `src/net.rs` — sync protocol and HTTP client
+- `src/plugins.rs` — plugin host: manifest fetch, install, process calls
+- `src/server.rs` — `taishan-sync`: accounts, storage, conflict resolution
+- `src/store.rs` — local profile, source references, atomic JSON writes
+- `src/bin/taishan-source-demo.rs` — demo native source and plugin test fixture
+- `plugin-api/` — JSON protocol and SDK for plugin authors
+- `plugin-repo/` — local manifest and serving instructions
+- `src/tests.rs`, `tests/plugins.rs` — headless UI, sync, and plugin tests
 
 ## License
 
