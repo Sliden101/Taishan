@@ -9,7 +9,7 @@ pub(crate) struct Paint {
     pub(crate) dark: bool,
     /// The window's width in points, used for responsive gutters and grids.
     pub(crate) width: f32,
-    /// Single-column, bottom-tab layout: the upstream reader's phone shape.
+    /// Single-column, bottom-tab phone layout.
     pub(crate) mobile: bool,
     pub(crate) accent: Color,
     pub(crate) accent_text: Color,
