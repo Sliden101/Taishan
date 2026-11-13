@@ -54,12 +54,22 @@ pub(crate) fn source_cover(name: &str, p: Paint, width: f32, height: f32) -> El 
 }
 
 pub(crate) fn cover_art(novel: &Novel, p: Paint, width: f32, height: f32) -> El {
+    cover_art_rounded(novel, p, width, height, width * 0.08)
+}
+
+pub(crate) fn cover_art_rounded(
+    novel: &Novel,
+    p: Paint,
+    width: f32,
+    height: f32,
+    corner: f32,
+) -> El {
     let top = oklch(if p.dark { 0.42 } else { 0.62 }, 0.115, novel.hue);
     let bottom = oklch(if p.dark { 0.22 } else { 0.38 }, 0.095, novel.hue + 26.0);
     el().size(width, height)
-        .radius(width * 0.08)
+        .radius(corner)
         .linear_gradient(0.85, [(0.0, top), (1.0, bottom)])
-        .clip_rounded(width * 0.08)
+        .clip_rounded(corner)
         .child(
             el().absolute(width * 0.52, -height * 0.12)
                 .size(width * 0.85, width * 0.85)

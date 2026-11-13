@@ -240,7 +240,7 @@ fn shelf_mobile(s: &State, p: Paint, indices: &[usize]) -> El {
 fn book_tile(s: &State, p: Paint, index: usize, width: f32) -> El {
     let novel = &NOVELS[index];
     let progress = s.profile.progress.get(novel.id);
-    let cover_h = width * 1.36;
+    let cover_h = width * 1.42;
     let small = width < 130.0;
     let initials: String = novel
         .title
@@ -248,62 +248,35 @@ fn book_tile(s: &State, p: Paint, index: usize, width: f32) -> El {
         .take(2)
         .filter_map(|w| w.chars().next())
         .collect();
-    let mut body = col()
-        .w(width)
-        .gap(6.0)
+    let unread = progress.map_or(novel.chapters.len(), |p| {
+        novel.chapters.len().saturating_sub(p.chapter)
+    });
+    let mut cover = cover_art_rounded(novel, p, width, cover_h, 4.0)
+        .center()
         .child(
-            cover_art(novel, p, width, cover_h).center().child(
-                text(initials)
-                    .font(TextStyle::new(width * 0.24, 800.0))
-                    .color(oklcha(1.0, 0.0, 0.0, 0.5)),
-            ),
-        )
-        .child(
-            text(novel.title)
-                .font(TextStyle::new(if small { 11.5 } else { 13.0 }, 650.0))
-                .color(p.t.text)
-                .max_lines(2)
-                .w_full(),
-        )
-        .child(
-            text(novel.author)
-                .font(TextStyle::new(if small { 9.5 } else { 10.5 }, 400.0))
-                .color(p.t.text_secondary)
-                .truncate(),
+            text(initials)
+                .font(TextStyle::new(width * 0.26, 800.0))
+                .color(oklcha(1.0, 0.0, 0.0, 0.5)),
         );
-    if let Some(progress) = progress {
-        let pct = percent(progress, novel);
-        body = body.child(
-            el().key("tile-track")
-                .w_full()
-                .h(4.0)
-                .radius(2.0)
-                .fill(p.t.control_off)
+    if unread > 0 {
+        let badge = if unread > 99 {
+            "99+".to_string()
+        } else {
+            unread.to_string()
+        };
+        cover = cover.child(
+            el().absolute(5.0, 5.0)
+                .h(19.0)
+                .min_w(21.0)
+                .px(4.0)
+                .center()
+                .radius(4.0)
+                .fill(oklch(if p.dark { 0.66 } else { 0.58 }, 0.16, 252.0))
                 .child(
-                    el().w_frac(pct as f32 / 100.0)
-                        .h(4.0)
-                        .radius(2.0)
-                        .fill(p.accent),
+                    text(badge)
+                        .font(TextStyle::new(10.5, 700.0))
+                        .color(oklcha(1.0, 0.0, 0.0, 0.98)),
                 ),
-        );
-        body = body.child(
-            text(format!(
-                "Ch. {} · {pct}%",
-                progress.chapter.min(novel.chapters.len().saturating_sub(1)) + 1
-            ))
-            .font(TextStyle::new(9.5, 500.0))
-            .color(p.t.text_secondary),
-        );
-    } else {
-        body = body.child(
-            text(format!(
-                "{} chapters · {}",
-                novel.chapters.len(),
-                novel.status
-            ))
-            .font(TextStyle::new(9.5, 500.0))
-            .color(p.t.text_secondary)
-            .truncate(),
         );
     }
     col()
@@ -311,11 +284,24 @@ fn book_tile(s: &State, p: Paint, index: usize, width: f32) -> El {
         .role("button")
         .label(format!("{} by {}", novel.title, novel.author))
         .w(width)
-        .gap(0.0)
+        .gap(6.0)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .on_press(move |s: &mut State| s.open_detail(index))
-        .child(body)
+        .child(cover)
+        .child(
+            text(novel.title)
+                .font(
+                    TextStyle::new(if small { 12.0 } else { 13.5 }, 600.0).lh(if small {
+                        15.5
+                    } else {
+                        17.5
+                    }),
+                )
+                .color(p.t.text)
+                .max_lines(2)
+                .w_full(),
+        )
 }
 
 fn empty_state(p: Paint, title: &str, body: &str) -> El {
