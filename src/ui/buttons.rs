@@ -117,6 +117,21 @@ pub(crate) fn back_button(label: &str, key: &str, p: Paint, on: fn(&mut State)) 
         )
 }
 
+pub(crate) fn back_icon(key: &str, label: &str, p: Paint, on: fn(&mut State)) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .size(34.0, 34.0)
+        .center()
+        .radius(radius::SM)
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .on_press(on)
+        .child(text("←").font(TextStyle::new(16.0, 500.0)).color(p.t.text))
+}
+
 pub(crate) fn reader_icon_button(label: &str, key: &str, p: Paint, on: fn(&mut State)) -> El {
     el().key(key)
         .role("button")

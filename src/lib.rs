@@ -18,7 +18,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Latest, Live, ScrollPos, TextEdit, Tx, WheelEvent};
+use rune::{
+    AppSpec, Cx, El, Key, KeyEvent, Latest, Live, ScrollPos, TextEdit, Tx, WheelEvent, col,
+};
 
 use serde_json::Value;
 use taishan_plugin_api::{
@@ -187,6 +189,7 @@ pub struct State {
     plugin_job: Latest<PluginEvent>,
     plugin_pending: Option<PluginPending>,
     discover_repo: TextEdit,
+    library_query: TextEdit,
     source: SourceState,
 }
 
@@ -241,6 +244,7 @@ impl State {
             plugin_job: Latest::default(),
             plugin_pending: None,
             discover_repo: TextEdit::new(""),
+            library_query: TextEdit::new(""),
             source: SourceState {
                 page: 1,
                 ..SourceState::default()
@@ -1232,14 +1236,19 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 // ---------------------------------------------------------------- view
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let p = paint(s.profile.dark);
+    // A probe at the root gives the screens the viewport width without a second source of
+    // truth. Crossing 760 pt re-runs the view, so resizing the window lands on the phone
+    // layout and back again without restarting.
+    let width = cx.layout_size("app").map_or(1180.0, |[width, _]| width);
+    let p = paint(s.profile.dark, width);
     cx.reduced_motion(false);
-    match s.screen {
+    let body = match s.screen {
         Screen::Auth => auth_screen(s, p),
         Screen::Reader => reader(s, p),
         Screen::SourceReader => source_reader(s, p),
         _ => shell(s, p),
-    }
+    };
+    col().key("app").w_full().h_full().fill(p.t.bg).child(body)
 }
 
 // ---------------------------------------------------------------- scenes
@@ -1350,7 +1359,7 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
 
 pub fn spec() -> AppSpec<State> {
     AppSpec {
-        min_size: Some((820.0, 560.0)),
+        min_size: Some((360.0, 560.0)),
         scenes: scenes(),
         setup: Some(setup),
         poll: Some(poll),

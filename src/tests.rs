@@ -351,3 +351,114 @@ esac
     assert_eq!(progress.chapter, 0);
     assert!((progress.offset - 0.4).abs() < 0.05);
 }
+
+#[test]
+fn resizing_to_a_phone_switches_to_the_mobile_library() {
+    let dir = TempDir::new("mobile-layout");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.profile.username = Some("wren".into());
+    rt.state.profile.token = Some("demo".into());
+    rt.state.sync_state = SyncState::Local;
+    rt.state.screen = Screen::Library;
+    rt.frame(0.0);
+    assert!(
+        rt.find("library-search").is_none(),
+        "wide starts without the phone search"
+    );
+
+    rt.set_viewport((390.0, 844.0), 2.0);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    assert!(
+        rt.find("library-search").is_some(),
+        "phone shows the library search"
+    );
+    let (scroll, _) = rt
+        .presented("library-scroll")
+        .expect("mobile library scroll");
+    assert!(
+        scroll[2] <= 390.0,
+        "library fits the phone width: {scroll:?}"
+    );
+    assert!(
+        rt.find("nav-discover").is_some(),
+        "phone bottom tabs are present"
+    );
+
+    rt.set_viewport((1180.0, 780.0), 2.0);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    assert!(
+        rt.find("library-search").is_none(),
+        "wide drops the phone-only search"
+    );
+}
+
+#[test]
+fn phone_layout_reflows_source_screens_and_reader() {
+    use std::collections::BTreeMap;
+
+    let dir = TempDir::new("mobile-source");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    let script = r#"#!/bin/sh
+input=$(cat)
+case "$input" in
+  *'"action":"popular"'*) printf '%s' '{"ok":true,"data":[{"name":"Plugin Novel","path":"/n1","cover":null}]}' ;;
+  *'"action":"novel"'*) printf '%s' '{"ok":true,"data":{"name":"Plugin Novel","path":"/n1","author":"Plugin Author","chapters":[{"name":"Chapter 1","path":"/c1"},{"name":"Chapter 2","path":"/c2"}],"total_pages":0}}' ;;
+  *'"action":"chapter"'*) printf '%s' '{"ok":true,"data":"First paragraph.\n\nSecond paragraph."}' ;;
+esac
+"#;
+    let meta = crate::plugins::PluginMeta {
+        id: "fixture".into(),
+        name: "Fixture Source".into(),
+        site: "https://example.invalid".into(),
+        lang: "English".into(),
+        version: "1.0.0".into(),
+        abi: 1,
+        binary: None,
+        binaries: BTreeMap::new(),
+    };
+    let installed = rt
+        .state
+        .plugin_host
+        .install_bytes(&meta, script.as_bytes())
+        .expect("install fixture plugin");
+    rt.state.profile.plugins.push(installed.clone());
+    rt.state.source.plugin = Some(installed);
+    rt.state.screen = Screen::SourceBrowse;
+    rt.state.request_popular();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| !s
+        .source
+        .browse
+        .is_empty()));
+
+    rt.set_viewport((390.0, 844.0), 2.0);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    let (item, _) = rt.presented("source-item-0").expect("source row");
+    assert!(
+        item[2] <= 358.5,
+        "phone source row uses one column: {item:?}"
+    );
+
+    tap(&mut rt, "source-item-0");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+    let (chapter, _) = rt.presented("source-chapter-0").expect("chapter row");
+    assert!(chapter[2] <= 358.5, "phone chapter row fits: {chapter:?}");
+
+    tap(&mut rt, "source-chapter-0");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceReader));
+    let (reader, _) = rt
+        .presented("source-reader-scroll-0")
+        .expect("phone reader");
+    assert!(reader[2] <= 390.0, "phone reader fits: {reader:?}");
+    assert!(
+        rt.find("source-reader-back").is_some(),
+        "phone reader keeps a back control"
+    );
+}

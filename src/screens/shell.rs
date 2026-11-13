@@ -5,12 +5,207 @@ use crate::screens::{
 use crate::ui::*;
 
 pub(crate) fn shell(s: &State, p: Paint) -> El {
+    if p.mobile {
+        mobile_shell(s, p)
+    } else {
+        desktop_shell(s, p)
+    }
+}
+
+pub(crate) fn desktop_shell(s: &State, p: Paint) -> El {
     row()
         .w_full()
         .h_full()
         .fill(p.t.bg)
         .child(sidebar(s, p))
         .child(main(s, p))
+}
+
+fn mobile_shell(s: &State, p: Paint) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .fill(p.t.bg)
+        .child(mobile_header(s, p))
+        .child(el().h(1.0).w_full().fill(p.line))
+        .child(mobile_body(s, p))
+        .child(mobile_tabs(s, p))
+}
+
+fn mobile_header(s: &State, p: Paint) -> El {
+    let (title, leading) = match s.screen {
+        Screen::Library => ("My library".to_string(), None),
+        Screen::Detail => (
+            s.novel().title.to_string(),
+            Some(back_icon("header-back", "Library", p, |s: &mut State| {
+                s.screen = Screen::Library
+            })),
+        ),
+        Screen::Account => ("Account & sync".to_string(), None),
+        Screen::Discover => ("Discover sources".to_string(), None),
+        Screen::SourceBrowse => (
+            s.source
+                .plugin
+                .as_ref()
+                .map_or("Source".to_string(), |p| p.name.clone()),
+            Some(back_icon("header-back", "Discover", p, |s: &mut State| {
+                s.screen = Screen::Discover
+            })),
+        ),
+        Screen::SourceNovel => (
+            s.source
+                .novel
+                .as_ref()
+                .map_or("Story".to_string(), |n| n.meta.name.clone()),
+            Some(back_icon("header-back", "Source", p, |s: &mut State| {
+                s.screen = Screen::SourceBrowse
+            })),
+        ),
+        Screen::Reader | Screen::SourceReader | Screen::Auth => (String::new(), None),
+    };
+    let mut left = row().min_w(0.0).grow(1.0).gap(8.0).center_y();
+    if let Some(leading) = leading {
+        left = left.child(leading);
+    } else if s.screen == Screen::Library {
+        left = left.child(brand_mark(24.0, 7.0, p));
+    }
+    left = left.child(
+        text(title)
+            .font(TextStyle::new(17.5, 680.0))
+            .color(p.t.text)
+            .truncate(),
+    );
+    let dot = el()
+        .key("sync-chip")
+        .role("button")
+        .label(format!("Sync: {}", s.sync_label()))
+        .size(24.0, 24.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .on_press(|s: &mut State| s.request_sync())
+        .child(el().size(8.0, 8.0).radius(4.0).fill(status_color(s, p)));
+    row()
+        .w_full()
+        .h(56.0)
+        .px(16.0)
+        .gap(10.0)
+        .center_y()
+        .fill(p.t.bg)
+        .child(left)
+        .child(dot)
+        .child(avatar_button(s, p))
+}
+
+fn mobile_body(s: &State, p: Paint) -> El {
+    let body = match s.screen {
+        Screen::Library => library(s, p),
+        Screen::Detail => detail(s, p),
+        Screen::Account => account(s, p),
+        Screen::Discover => discover(s, p),
+        Screen::SourceBrowse => source_browse(s, p),
+        Screen::SourceNovel => source_novel(s, p),
+        _ => library(s, p),
+    };
+    col().w_full().grow(1.0).min_h(0.0).child(body)
+}
+
+fn mobile_tabs(s: &State, p: Paint) -> El {
+    let library_active = matches!(s.screen, Screen::Library | Screen::Detail);
+    let discover_active = matches!(
+        s.screen,
+        Screen::Discover | Screen::SourceBrowse | Screen::SourceNovel
+    );
+    let account_active = s.screen == Screen::Account;
+    row()
+        .w_full()
+        .h(64.0)
+        .px(8.0)
+        .pt(7.0)
+        .pb(7.0)
+        .gap(4.0)
+        .fill(p.t.card)
+        .child(mobile_tab(
+            "Library",
+            "▤",
+            "nav-library",
+            library_active,
+            p,
+            |s: &mut State| s.screen = Screen::Library,
+        ))
+        .child(mobile_tab(
+            "Discover",
+            "⌕",
+            "nav-discover",
+            discover_active,
+            p,
+            |s: &mut State| {
+                s.screen = Screen::Discover;
+                if s.plugin_catalog.is_empty() && !s.profile.repositories.is_empty() {
+                    s.request_manifest();
+                }
+            },
+        ))
+        .child(mobile_tab(
+            "Account",
+            "◉",
+            "nav-account",
+            account_active,
+            p,
+            |s: &mut State| s.screen = Screen::Account,
+        ))
+}
+
+fn mobile_tab(
+    label: &str,
+    glyph: &str,
+    key: &str,
+    selected: bool,
+    p: Paint,
+    on: fn(&mut State),
+) -> El {
+    col()
+        .key(key)
+        .role("tab")
+        .label(label)
+        .checked(selected)
+        .grow(1.0)
+        .h_full()
+        .center()
+        .gap(3.0)
+        .radius(radius::MD)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .on_press(on)
+        .child(
+            el().h(26.0)
+                .px(12.0)
+                .center()
+                .radius(13.0)
+                .fill(if selected {
+                    p.t.control_track
+                } else {
+                    p.t.card.alpha(0.0)
+                })
+                .child(
+                    text(glyph)
+                        .font(TextStyle::new(15.0, 600.0))
+                        .color(if selected {
+                            p.accent
+                        } else {
+                            p.t.text_secondary
+                        }),
+                ),
+        )
+        .child(
+            text(label)
+                .font(TextStyle::new(9.5, if selected { 650.0 } else { 450.0 }))
+                .color(if selected {
+                    p.t.text
+                } else {
+                    p.t.text_secondary
+                }),
+        )
 }
 
 pub(crate) fn sidebar(s: &State, p: Paint) -> El {
@@ -40,7 +235,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
         p,
         |s: &mut State| {
             s.screen = Screen::Discover;
-            if s.plugin_catalog.is_empty() {
+            if s.plugin_catalog.is_empty() && !s.profile.repositories.is_empty() {
                 s.request_manifest();
             }
         },
@@ -161,7 +356,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
 pub(crate) fn nav_row(label: &str, key: &str, selected: bool, p: Paint, on: fn(&mut State)) -> El {
     row()
         .key(key)
-        .role(if selected { "link" } else { "link" })
+        .role("link")
         .label(label)
         .w_full()
         .h(36.0)

@@ -190,15 +190,47 @@ pub(crate) fn auth_screen(s: &State, p: Paint) -> El {
     form = form.child(server_section);
 
     let card = col()
-        .w(420.0)
-        .max_w(420.0)
-        .padding(24.0)
+        .w(if p.mobile {
+            (p.width - 36.0).max(280.0)
+        } else {
+            420.0
+        })
+        .max_w(if p.mobile { p.width } else { 420.0 })
+        .padding(if p.mobile { 20.0 } else { 24.0 })
         .gap(18.0)
         .radius(radius::LG)
         .fill(p.t.card)
         .border(1.0, p.t.card_border)
         .shadow(0.0, 10.0, p.t.shadow_soft)
         .child(form);
+
+    if p.mobile {
+        let mut content = col().w_full().gap(14.0);
+        if let Some(notice) = &s.notice {
+            content = content.child(notice_banner(notice, p));
+        }
+        content = content.child(card);
+        return col()
+            .w_full()
+            .h_full()
+            .fill(p.t.bg)
+            .child(
+                row()
+                    .w_full()
+                    .h(56.0)
+                    .px(18.0)
+                    .gap(10.0)
+                    .center_y()
+                    .child(brand_mark(30.0, 9.0, p))
+                    .child(
+                        text("Taishan")
+                            .font(TextStyle::new(19.0, 700.0))
+                            .color(p.t.text),
+                    ),
+            )
+            .child(el().h(1.0).w_full().fill(p.line))
+            .child(scroll_page_pad("auth-scroll", content, &s.scroll, 18.0));
+    }
 
     let mut right = col()
         .grow(1.0)
@@ -208,33 +240,7 @@ pub(crate) fn auth_screen(s: &State, p: Paint) -> El {
         .padding(24.0)
         .fill(p.t.bg);
     if let Some(notice) = &s.notice {
-        right = right.child(
-            row()
-                .key("notice")
-                .w(420.0)
-                .padding(10.0)
-                .radius(radius::SM)
-                .gap(8.0)
-                .fill(p.t.control_track)
-                .child(
-                    text(notice.clone())
-                        .font(TextStyle::new(11.0, 450.0))
-                        .color(p.t.text_secondary)
-                        .wrap()
-                        .grow(1.0),
-                )
-                .child(
-                    el().size(18.0, 18.0)
-                        .center()
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut State| s.notice = None)
-                        .child(
-                            text("×")
-                                .font(TextStyle::new(14.0, 500.0))
-                                .color(p.t.text_secondary),
-                        ),
-                ),
-        );
+        right = right.child(notice_banner(notice, p).w(420.0));
     }
     right = right.child(card);
 
@@ -244,6 +250,34 @@ pub(crate) fn auth_screen(s: &State, p: Paint) -> El {
         .fill(p.t.bg)
         .child(auth_art(p))
         .child(right)
+}
+
+fn notice_banner(notice: &str, p: Paint) -> El {
+    row()
+        .key("notice")
+        .w_full()
+        .padding(10.0)
+        .radius(radius::SM)
+        .gap(8.0)
+        .fill(p.t.control_track)
+        .child(
+            text(notice.to_string())
+                .font(TextStyle::new(11.0, 450.0))
+                .color(p.t.text_secondary)
+                .wrap()
+                .grow(1.0),
+        )
+        .child(
+            el().size(18.0, 18.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| s.notice = None)
+                .child(
+                    text("×")
+                        .font(TextStyle::new(14.0, 500.0))
+                        .color(p.t.text_secondary),
+                ),
+        )
 }
 
 pub(crate) fn auth_art(p: Paint) -> El {

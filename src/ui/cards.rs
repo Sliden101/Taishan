@@ -53,16 +53,9 @@ pub(crate) fn source_cover(name: &str, p: Paint, width: f32, height: f32) -> El 
         )
 }
 
-pub(crate) fn cover(novel: &Novel, p: Paint, width: f32, height: f32) -> El {
+pub(crate) fn cover_art(novel: &Novel, p: Paint, width: f32, height: f32) -> El {
     let top = oklch(if p.dark { 0.42 } else { 0.62 }, 0.115, novel.hue);
     let bottom = oklch(if p.dark { 0.22 } else { 0.38 }, 0.095, novel.hue + 26.0);
-    let initials: String = novel
-        .title
-        .split_whitespace()
-        .take(2)
-        .filter_map(|w| w.chars().next())
-        .collect();
-    let small = width < 90.0;
     el().size(width, height)
         .radius(width * 0.08)
         .linear_gradient(0.85, [(0.0, top), (1.0, bottom)])
@@ -79,47 +72,57 @@ pub(crate) fn cover(novel: &Novel, p: Paint, width: f32, height: f32) -> El {
                 .radius(width * 0.35)
                 .fill(oklcha(0.0, 0.0, 0.0, 0.07)),
         )
-        .child(
-            col()
-                .w_full()
-                .h_full()
-                .padding(if small { 9.0 } else { 13.0 })
-                .justify_between()
-                .child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .center_y()
-                        .child(
-                            text(initials)
-                                .font(TextStyle::new(if small { 11.0 } else { 15.0 }, 800.0))
-                                .color(oklcha(1.0, 0.0, 0.0, 0.72)),
-                        )
-                        .child(
-                            el().size(if small { 5.0 } else { 6.0 }, if small { 5.0 } else { 6.0 })
-                                .radius(3.0)
-                                .fill(oklcha(1.0, 0.0, 0.0, 0.55)),
-                        ),
-                )
-                .child(
-                    col()
-                        .gap(3.0)
-                        .child(
-                            text(novel.title)
-                                .font(
-                                    TextStyle::new(if small { 9.0 } else { 12.5 }, 700.0)
-                                        .lh(if small { 11.0 } else { 15.0 }),
-                                )
-                                .color(p.cover_ink)
-                                .wrap()
-                                .w_full(),
-                        )
-                        .child(
-                            text(novel.author)
-                                .font(TextStyle::new(if small { 7.5 } else { 9.5 }, 500.0))
-                                .color(oklcha(1.0, 0.0, 0.0, 0.72))
-                                .truncate(),
-                        ),
-                ),
-        )
+}
+
+pub(crate) fn cover(novel: &Novel, p: Paint, width: f32, height: f32) -> El {
+    let initials: String = novel
+        .title
+        .split_whitespace()
+        .take(2)
+        .filter_map(|w| w.chars().next())
+        .collect();
+    let small = width < 90.0;
+    cover_art(novel, p, width, height).child(
+        col()
+            .w_full()
+            .h_full()
+            .padding(if small { 9.0 } else { 13.0 })
+            .justify_between()
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .child(
+                        text(initials)
+                            .font(TextStyle::new(if small { 11.0 } else { 15.0 }, 800.0))
+                            .color(oklcha(1.0, 0.0, 0.0, 0.72)),
+                    )
+                    .child(
+                        el().size(if small { 5.0 } else { 6.0 }, if small { 5.0 } else { 6.0 })
+                            .radius(3.0)
+                            .fill(oklcha(1.0, 0.0, 0.0, 0.55)),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(3.0)
+                    .child(
+                        text(novel.title)
+                            .font(
+                                TextStyle::new(if small { 9.0 } else { 12.5 }, 700.0)
+                                    .lh(if small { 11.0 } else { 15.0 }),
+                            )
+                            .color(p.cover_ink)
+                            .wrap()
+                            .w_full(),
+                    )
+                    .child(
+                        text(novel.author)
+                            .font(TextStyle::new(if small { 7.5 } else { 9.5 }, 500.0))
+                            .color(oklcha(1.0, 0.0, 0.0, 0.72))
+                            .truncate(),
+                    ),
+            ),
+    )
 }

@@ -168,5 +168,11 @@ pub(crate) fn account(s: &State, p: Paint) -> El {
         "account-scroll",
     )
     .on_scroll_offset(move |at| motion.borrow_mut().track("account-scroll", at))
-    .child(col().w_full().items_center().padding(28.0).child(content))
+    .child(
+        col()
+            .w_full()
+            .items_center()
+            .padding(if p.mobile { 16.0 } else { 28.0 })
+            .child(content),
+    )
 }

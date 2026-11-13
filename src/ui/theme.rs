@@ -7,6 +7,10 @@ pub(crate) const ACCENT_HUE: f32 = 48.0;
 pub(crate) struct Paint {
     pub(crate) t: tok::Theme,
     pub(crate) dark: bool,
+    /// The window's width in points, used for responsive gutters and grids.
+    pub(crate) width: f32,
+    /// Single-column, bottom-tab layout: the upstream reader's phone shape.
+    pub(crate) mobile: bool,
     pub(crate) accent: Color,
     pub(crate) accent_text: Color,
     pub(crate) paper: Color,
@@ -14,7 +18,7 @@ pub(crate) struct Paint {
     pub(crate) cover_ink: Color,
 }
 
-pub(crate) fn paint(dark: bool) -> Paint {
+pub(crate) fn paint(dark: bool, width: f32) -> Paint {
     let t = tok::theme(dark);
     let accent = if dark {
         oklch(0.78, 0.125, ACCENT_HUE)
@@ -39,6 +43,8 @@ pub(crate) fn paint(dark: bool) -> Paint {
     Paint {
         t,
         dark,
+        width,
+        mobile: width < 760.0,
         accent,
         accent_text,
         paper,

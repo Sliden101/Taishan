@@ -20,76 +20,133 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
     if novel.total_pages > 1 {
         meta = meta.child(pill(&format!("{} pages", novel.total_pages), p));
     }
-    content = content.child(
-        row()
-            .w_full()
-            .padding(20.0)
-            .gap(20.0)
-            .radius(16.0)
-            .fill(p.t.card)
-            .border(1.0, p.t.card_border)
-            .child(source_cover(&novel.meta.name, p, 96.0, 132.0))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(7.0)
-                    .justify_center()
-                    .child(
-                        text(novel.meta.name.clone())
-                            .font(title_font(25.0))
-                            .color(p.t.text)
-                            .wrap()
-                            .w_full(),
-                    )
-                    .child(
-                        text(
-                            novel
-                                .meta
-                                .author
-                                .clone()
-                                .unwrap_or_else(|| "Unknown author".into()),
+    let summary = novel.meta.summary.clone().unwrap_or_default();
+    let author = novel
+        .meta
+        .author
+        .clone()
+        .unwrap_or_else(|| "Unknown author".into());
+    let start_label = if s.profile.progress.contains_key(&novel.key) {
+        "Continue reading"
+    } else {
+        "Start reading"
+    };
+    let start_chapter = s.profile.progress.get(&novel.key).map_or(0, |p| p.chapter);
+    if p.mobile {
+        content = content.child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .gap(12.0)
+                .radius(16.0)
+                .fill(p.t.card)
+                .border(1.0, p.t.card_border)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(14.0)
+                        .center_y()
+                        .child(source_cover(&novel.meta.name, p, 88.0, 122.0))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(5.0)
+                                .child(
+                                    text(novel.meta.name.clone())
+                                        .font(title_font(21.0))
+                                        .color(p.t.text)
+                                        .max_lines(3),
+                                )
+                                .child(
+                                    text(author)
+                                        .font(TextStyle::new(12.0, 450.0))
+                                        .color(p.t.text_secondary)
+                                        .truncate(),
+                                )
+                                .child(meta),
+                        ),
+                )
+                .child(
+                    text(summary)
+                        .font(TextStyle::new(13.0, 400.0).lh(20.0))
+                        .color(p.t.text)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(primary_button(
+                    start_label,
+                    "source-start",
+                    p,
+                    true,
+                    move |s: &mut State| s.open_source_chapter(start_chapter),
+                ))
+                .child(if s.source.loading {
+                    text("Loading…")
+                        .font(TextStyle::new(11.0, 500.0))
+                        .color(p.accent)
+                } else {
+                    text("").font(TextStyle::new(11.0, 400.0))
+                }),
+        );
+    } else {
+        content = content.child(
+            row()
+                .w_full()
+                .padding(20.0)
+                .gap(20.0)
+                .radius(16.0)
+                .fill(p.t.card)
+                .border(1.0, p.t.card_border)
+                .child(source_cover(&novel.meta.name, p, 96.0, 132.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(7.0)
+                        .justify_center()
+                        .child(
+                            text(novel.meta.name.clone())
+                                .font(title_font(25.0))
+                                .color(p.t.text)
+                                .wrap()
+                                .w_full(),
                         )
-                        .font(TextStyle::new(12.5, 450.0))
-                        .color(p.t.text_secondary),
-                    )
-                    .child(meta)
-                    .child(
-                        text(novel.meta.summary.clone().unwrap_or_default())
-                            .font(TextStyle::new(13.0, 400.0).lh(19.0))
-                            .color(p.t.text)
-                            .wrap()
-                            .w_full(),
-                    )
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .center_y()
-                            .child(primary_button_sized(
-                                if s.profile.progress.contains_key(&novel.key) {
-                                    "Continue reading"
+                        .child(
+                            text(author)
+                                .font(TextStyle::new(12.5, 450.0))
+                                .color(p.t.text_secondary),
+                        )
+                        .child(meta)
+                        .child(
+                            text(summary)
+                                .font(TextStyle::new(13.0, 400.0).lh(19.0))
+                                .color(p.t.text)
+                                .wrap()
+                                .w_full(),
+                        )
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .child(primary_button_sized(
+                                    start_label,
+                                    "source-start",
+                                    p,
+                                    150.0,
+                                    move |s: &mut State| s.open_source_chapter(start_chapter),
+                                ))
+                                .child(if s.source.loading {
+                                    text("Loading…")
+                                        .font(TextStyle::new(11.0, 500.0))
+                                        .color(p.accent)
                                 } else {
-                                    "Start reading"
-                                },
-                                "source-start",
-                                p,
-                                150.0,
-                                {
-                                    let start =
-                                        s.profile.progress.get(&novel.key).map_or(0, |p| p.chapter);
-                                    move |s: &mut State| s.open_source_chapter(start)
-                                },
-                            ))
-                            .child(if s.source.loading {
-                                text("Loading…")
-                                    .font(TextStyle::new(11.0, 500.0))
-                                    .color(p.accent)
-                            } else {
-                                text("").font(TextStyle::new(11.0, 400.0))
-                            }),
-                    ),
-            ),
-    );
+                                    text("").font(TextStyle::new(11.0, 400.0))
+                                }),
+                        ),
+                ),
+        );
+    }
     if novel.total_pages > 1 {
         content = content.child(
             row()
@@ -168,6 +225,27 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                 }),
         );
     }
+    content = content.child(
+        row()
+            .w_full()
+            .justify_between()
+            .center_y()
+            .child(
+                text("Chapters")
+                    .font(TextStyle::new(if p.mobile { 16.0 } else { 15.0 }, 650.0))
+                    .color(p.t.text),
+            )
+            .child(
+                text(format!("{} chapters", novel.chapters.len()))
+                    .font(TextStyle::new(11.0, 450.0))
+                    .color(p.t.text_secondary),
+            ),
+    );
     content = content.child(chapters);
-    scroll_page("source-novel-scroll", content, &s.scroll)
+    scroll_page_pad(
+        "source-novel-scroll",
+        content,
+        &s.scroll,
+        if p.mobile { 16.0 } else { 28.0 },
+    )
 }

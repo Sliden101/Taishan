@@ -21,32 +21,60 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
             s.source.page = 1;
             s.request_search();
         });
-    content = content.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(search)
-            .child(primary_button_sized(
-                "Search",
-                "source-search",
-                p,
-                84.0,
-                |s: &mut State| {
-                    s.source.page = 1;
-                    s.request_search();
-                },
-            ))
-            .child(quiet_button(
-                "Popular",
-                "source-popular",
-                p,
-                |s: &mut State| {
-                    s.source.query.clear();
-                    s.source.page = 1;
-                    s.request_popular();
-                },
-            )),
-    );
+    if p.mobile {
+        content = content.child(search).child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(primary_button_sized(
+                    "Search",
+                    "source-search",
+                    p,
+                    92.0,
+                    |s: &mut State| {
+                        s.source.page = 1;
+                        s.request_search();
+                    },
+                ))
+                .child(quiet_button(
+                    "Popular",
+                    "source-popular",
+                    p,
+                    |s: &mut State| {
+                        s.source.query.clear();
+                        s.source.page = 1;
+                        s.request_popular();
+                    },
+                )),
+        );
+    } else {
+        content = content.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(search)
+                .child(primary_button_sized(
+                    "Search",
+                    "source-search",
+                    p,
+                    84.0,
+                    |s: &mut State| {
+                        s.source.page = 1;
+                        s.request_search();
+                    },
+                ))
+                .child(quiet_button(
+                    "Popular",
+                    "source-popular",
+                    p,
+                    |s: &mut State| {
+                        s.source.query.clear();
+                        s.source.page = 1;
+                        s.request_popular();
+                    },
+                )),
+        );
+    }
     if let Some(error) = &s.source.error {
         content = content.child(error_banner(error, p));
     }
@@ -54,7 +82,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
         content = content.child(loading_row(p, "Loading source…"));
     }
     let mut grid = col().w_full().gap(12.0);
-    for pair in s.source.browse.chunks(2) {
+    for pair in s.source.browse.chunks(if p.mobile { 1 } else { 2 }) {
         let mut row_el = row().w_full().gap(12.0);
         for novel in pair {
             let index = s
@@ -72,7 +100,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                     .label(novel.name.clone())
                     .grow(1.0)
                     .min_w(0.0)
-                    .h(82.0)
+                    .h(if p.mobile { 76.0 } else { 82.0 })
                     .padding(12.0)
                     .gap(12.0)
                     .radius(radius::MD)
@@ -107,7 +135,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                     ),
             );
         }
-        if pair.len() == 1 {
+        if pair.len() == 1 && !p.mobile {
             row_el = row_el.child(el().grow(1.0));
         }
         grid = grid.child(row_el);
@@ -159,5 +187,10 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                 },
             )),
     );
-    scroll_page("source-browse-scroll", content, &s.scroll)
+    scroll_page_pad(
+        "source-browse-scroll",
+        content,
+        &s.scroll,
+        if p.mobile { 16.0 } else { 28.0 },
+    )
 }

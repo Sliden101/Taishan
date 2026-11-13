@@ -56,9 +56,14 @@ pub(crate) fn reader(s: &State, p: Paint) -> El {
         }
     }
 
+    let page_w = if p.mobile {
+        (p.width - 40.0).max(260.0)
+    } else {
+        700.0
+    };
     let content = col()
-        .w(700.0)
-        .max_w(700.0)
+        .w(page_w)
+        .max_w(page_w)
         .gap(0.0)
         .child(
             text(novel.title.to_uppercase())
@@ -155,24 +160,32 @@ pub(crate) fn reader(s: &State, p: Paint) -> El {
             col()
                 .w_full()
                 .items_center()
-                .py(46.0 * scale)
-                .px(28.0)
+                .py(if p.mobile { 32.0 } else { 46.0 } * scale)
+                .px(if p.mobile { 20.0 } else { 28.0 })
                 .child(content),
         );
 
     let top = row()
         .w_full()
-        .h(56.0)
-        .px(20.0)
-        .gap(12.0)
+        .h(if p.mobile { 52.0 } else { 56.0 })
+        .px(if p.mobile { 10.0 } else { 20.0 })
+        .gap(8.0)
         .center_y()
         .justify_between()
         .fill(p.paper)
-        .child(back_button("Story", "reader-back", p, |s: &mut State| {
-            s.save_reading_place();
-            s.screen = Screen::Detail;
-            s.request_sync();
-        }))
+        .child(if p.mobile {
+            back_icon("reader-back", "Story", p, |s: &mut State| {
+                s.save_reading_place();
+                s.screen = Screen::Detail;
+                s.request_sync();
+            })
+        } else {
+            back_button("Story", "reader-back", p, |s: &mut State| {
+                s.save_reading_place();
+                s.screen = Screen::Detail;
+                s.request_sync();
+            })
+        })
         .child(
             col()
                 .gap(1.0)
@@ -216,7 +229,7 @@ pub(crate) fn reader(s: &State, p: Paint) -> El {
     let bottom = row()
         .w_full()
         .h(46.0)
-        .px(20.0)
+        .px(if p.mobile { 12.0 } else { 20.0 })
         .gap(16.0)
         .center_y()
         .fill(p.paper)

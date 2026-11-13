@@ -12,7 +12,11 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
 
     content = content.child(
         col().w_full().gap(6.0)
-            .child(text("Source plugins").font(title_font(24.0)).color(p.t.text))
+            .child(
+                text("Source plugins")
+                    .font(title_font(if p.mobile { 21.0 } else { 24.0 }))
+                    .color(p.t.text),
+            )
             .child(
                 text("Sources are native Rust programs. Taishan installs one executable per source and talks to it over a small JSON protocol, so a broken scraper cannot take the reader down.")
                     .font(TextStyle::new(13.0, 400.0).lh(20.0))
@@ -113,25 +117,46 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
         .placeholder("https://example.com/plugins.min.json", p.t.text_secondary)
         .on_edit(|s: &mut State| &mut s.discover_repo)
         .on_submit(|s: &mut State, _| s.add_repository());
-    repositories = repositories.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(repo_input)
-            .child(primary_button_sized(
-                "Add",
-                "repo-add",
-                p,
-                74.0,
-                |s: &mut State| s.add_repository(),
-            ))
-            .child(quiet_button(
-                "Refresh",
-                "repo-refresh",
-                p,
-                |s: &mut State| s.request_manifest(),
-            )),
-    );
+    if p.mobile {
+        repositories = repositories.child(repo_input).child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(primary_button_sized(
+                    "Add repository",
+                    "repo-add",
+                    p,
+                    130.0,
+                    |s: &mut State| s.add_repository(),
+                ))
+                .child(quiet_button(
+                    "Refresh",
+                    "repo-refresh",
+                    p,
+                    |s: &mut State| s.request_manifest(),
+                )),
+        );
+    } else {
+        repositories = repositories.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(repo_input)
+                .child(primary_button_sized(
+                    "Add",
+                    "repo-add",
+                    p,
+                    74.0,
+                    |s: &mut State| s.add_repository(),
+                ))
+                .child(quiet_button(
+                    "Refresh",
+                    "repo-refresh",
+                    p,
+                    |s: &mut State| s.request_manifest(),
+                )),
+        );
+    }
     repositories = repositories.child(row().w_full().gap(8.0).child(
         if s.plugin_catalog.is_empty() {
             text("").font(TextStyle::new(11.0, 400.0))
@@ -155,7 +180,76 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
         let id = plugin.id.clone();
         let browse_id = id.clone();
         let remove_id = id.clone();
-        installed = installed.child(
+        let initial = plugin
+            .name
+            .chars()
+            .next()
+            .unwrap_or('S')
+            .to_uppercase()
+            .to_string();
+        let meta = format!("{} · {} · {}", plugin.lang, plugin.version, plugin.site);
+        let entry = if p.mobile {
+            col()
+                .key(format!("installed-{i}"))
+                .w_full()
+                .padding(10.0)
+                .gap(9.0)
+                .radius(radius::MD)
+                .fill(p.t.control_track)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .center_y()
+                        .child(
+                            el().size(30.0, 30.0)
+                                .radius(8.0)
+                                .fill(p.accent)
+                                .center()
+                                .child(
+                                    text(initial)
+                                        .font(TextStyle::new(13.0, 700.0))
+                                        .color(p.accent_text),
+                                ),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(1.0)
+                                .child(
+                                    text(plugin.name.clone())
+                                        .font(TextStyle::new(12.5, 600.0))
+                                        .color(p.t.text)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(meta)
+                                        .font(TextStyle::new(10.5, 400.0))
+                                        .color(p.t.text_secondary)
+                                        .truncate(),
+                                ),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(primary_button_sized(
+                            "Browse",
+                            &format!("source-browse-{id}"),
+                            p,
+                            118.0,
+                            move |s: &mut State| s.open_source_by_id(&browse_id),
+                        ))
+                        .child(quiet_button(
+                            "Remove",
+                            &format!("source-remove-{id}"),
+                            p,
+                            move |s: &mut State| s.remove_plugin(&remove_id),
+                        )),
+                )
+        } else {
             row()
                 .key(format!("installed-{i}"))
                 .w_full()
@@ -171,22 +265,15 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                         .fill(p.accent)
                         .center()
                         .child(
-                            text(
-                                plugin
-                                    .name
-                                    .chars()
-                                    .next()
-                                    .unwrap_or('S')
-                                    .to_uppercase()
-                                    .to_string(),
-                            )
-                            .font(TextStyle::new(13.0, 700.0))
-                            .color(p.accent_text),
+                            text(initial)
+                                .font(TextStyle::new(13.0, 700.0))
+                                .color(p.accent_text),
                         ),
                 )
                 .child(
                     col()
                         .grow(1.0)
+                        .min_w(0.0)
                         .gap(1.0)
                         .child(
                             text(plugin.name.clone())
@@ -195,13 +282,10 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                                 .truncate(),
                         )
                         .child(
-                            text(format!(
-                                "{} · {} · {}",
-                                plugin.lang, plugin.version, plugin.site
-                            ))
-                            .font(TextStyle::new(10.5, 400.0))
-                            .color(p.t.text_secondary)
-                            .truncate(),
+                            text(meta)
+                                .font(TextStyle::new(10.5, 400.0))
+                                .color(p.t.text_secondary)
+                                .truncate(),
                         ),
                 )
                 .child(primary_button_sized(
@@ -216,9 +300,9 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                     &format!("source-remove-{id}"),
                     p,
                     move |s: &mut State| s.remove_plugin(&remove_id),
-                )),
-        );
-        let _ = (id, plugin);
+                ))
+        };
+        installed = installed.child(entry);
     }
     content = content.child(card_section(p, "Installed sources", installed));
 
@@ -281,5 +365,10 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
     }
     content = content.child(card_section(p, "Available sources", available_list));
 
-    scroll_page("discover-scroll", content, &s.scroll)
+    scroll_page_pad(
+        "discover-scroll",
+        content,
+        &s.scroll,
+        if p.mobile { 16.0 } else { 28.0 },
+    )
 }
