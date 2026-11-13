@@ -200,6 +200,21 @@ fn a_bad_password_keeps_you_on_the_form_with_an_explanation() {
     assert_eq!(rt.state.screen, Screen::Auth);
 }
 
+#[test]
+fn auth_switches_mode_reveals_the_server_and_can_skip_signing_in() {
+    let dir = TempDir::new("auth-ui");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    assert_eq!(rt.state.screen, Screen::Auth);
+
+    tap(&mut rt, "mode-create");
+    assert_eq!(rt.state.auth_mode, AuthMode::Create);
+    tap(&mut rt, "auth-server-toggle");
+    assert!(rt.state.auth_advanced);
+    tap(&mut rt, "auth-offline");
+    assert_eq!(rt.state.screen, Screen::Library);
+    assert!(matches!(rt.state.sync_state, SyncState::Local));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_source_plugin_browses_a_story_and_reads_a_chapter() {

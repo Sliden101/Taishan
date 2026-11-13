@@ -140,6 +140,7 @@ pub struct State {
     pub profile: Profile,
     pub auth_mode: AuthMode,
     auth: AuthForm,
+    auth_advanced: bool,
     store: Store,
     sync: Latest<Result<SyncReply, String>>,
     pending: Option<Pending>,
@@ -192,6 +193,7 @@ impl State {
             profile,
             auth_mode: AuthMode::SignIn,
             auth,
+            auth_advanced: false,
             store,
             sync: Latest::default(),
             pending: None,
@@ -1606,61 +1608,45 @@ fn back_button(label: &str, key: &str, p: Paint, on: fn(&mut State)) -> El {
 
 fn auth_screen(s: &State, p: Paint) -> El {
     let create = s.auth_mode == AuthMode::Create;
-    let mut form = col().w(400.0).max_w(400.0).gap(14.0);
-    form = form
-        .child(
-            text(if create {
-                "Create your account"
-            } else {
-                "Welcome back"
-            })
-            .font(title_font(26.0))
-            .color(p.t.text),
-        )
-        .child(
-            text(if create {
-                "One account keeps your shelf and your place in every story on every device."
-            } else {
-                "Sign in to pick up exactly where you left off, on any device."
-            })
-            .font(TextStyle::new(13.5, 400.0))
-            .color(p.t.text_secondary)
-            .wrap()
-            .w_full(),
-        )
-        .child(mode_switch(s.auth_mode, p))
-        .child(field_label("Username", p));
+    let busy = matches!(s.sync_state, SyncState::SigningIn);
 
-    let username = text_input(&s.auth.username, TextStyle::new(14.0, 400.0))
+    let username = text_input(&s.auth.username, TextStyle::new(14.5, 400.0))
         .key("auth-username")
         .single_line()
         .w_full()
-        .h(44.0)
-        .padding(12.0)
+        .h(46.0)
+        .padding(13.0)
         .radius(radius::MD)
         .fill(p.t.control_track)
         .color(p.t.text)
         .placeholder("your handle", p.t.text_secondary)
         .on_edit(|s: &mut State| &mut s.auth.username)
         .on_submit(|s: &mut State, _| s.submit_auth());
-    let password = text_input(&s.auth.password, TextStyle::new(14.0, 400.0))
+    let password = text_input(&s.auth.password, TextStyle::new(14.5, 400.0))
         .key("auth-password")
         .single_line()
         .secure()
         .w_full()
-        .h(44.0)
-        .padding(12.0)
+        .h(46.0)
+        .padding(13.0)
         .radius(radius::MD)
         .fill(p.t.control_track)
         .color(p.t.text)
-        .placeholder("at least 8 characters", p.t.text_secondary)
+        .placeholder(
+            if create {
+                "8+ characters"
+            } else {
+                "your password"
+            },
+            p.t.text_secondary,
+        )
         .on_edit(|s: &mut State| &mut s.auth.password)
         .on_submit(|s: &mut State, _| s.submit_auth());
     let server = text_input(&s.auth.server, TextStyle::new(13.0, 400.0))
         .key("auth-server")
         .single_line()
         .w_full()
-        .h(40.0)
+        .h(42.0)
         .padding(12.0)
         .radius(radius::MD)
         .fill(p.t.control_track)
@@ -1668,10 +1654,29 @@ fn auth_screen(s: &State, p: Paint) -> El {
         .placeholder("http://127.0.0.1:8787", p.t.text_secondary)
         .on_edit(|s: &mut State| &mut s.auth.server);
 
-    form = form
-        .child(username)
-        .child(field_label("Password", p))
-        .child(password);
+    let field = |label: &str, input: El| {
+        col()
+            .w_full()
+            .gap(7.0)
+            .child(field_label(label, p))
+            .child(input)
+    };
+
+    let mut form = col()
+        .w_full()
+        .gap(18.0)
+        .child(
+            text(if create {
+                "Create account"
+            } else {
+                "Welcome back"
+            })
+            .font(title_font(30.0))
+            .color(p.t.text),
+        )
+        .child(mode_switch(s.auth_mode, p))
+        .child(field("Username", username))
+        .child(field("Password", password));
 
     if let Some(error) = &s.auth.error {
         form = form.child(
@@ -1700,9 +1705,13 @@ fn auth_screen(s: &State, p: Paint) -> El {
         );
     }
 
-    let busy = matches!(s.sync_state, SyncState::SigningIn);
     let submit_label = if busy {
-        "Please wait…".to_string()
+        if create {
+            "Creating…"
+        } else {
+            "Signing in…"
+        }
+        .to_string()
     } else if create {
         "Create account".to_string()
     } else {
@@ -1717,60 +1726,10 @@ fn auth_screen(s: &State, p: Paint) -> El {
             |s: &mut State| s.submit_auth(),
         ))
         .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .justify_center()
-                .child(
-                    text(if create {
-                        "Already have an account?"
-                    } else {
-                        "New to Taishan?"
-                    })
-                    .font(TextStyle::new(12.0, 400.0))
-                    .color(p.t.text_secondary),
-                )
-                .child(
-                    el().key("auth-toggle")
-                        .role("button")
-                        .label(if create { "Sign in" } else { "Create one" })
-                        .px(2.0)
-                        .h(24.0)
-                        .center()
-                        .cursor(Cursor::Pointer)
-                        .focusable(true)
-                        .on_press(|s: &mut State| {
-                            s.auth_mode = if s.auth_mode == AuthMode::SignIn {
-                                AuthMode::Create
-                            } else {
-                                AuthMode::SignIn
-                            };
-                            s.auth.error = None;
-                        })
-                        .child(
-                            text(if create { "Sign in" } else { "Create one" })
-                                .font(TextStyle::new(12.0, 650.0))
-                                .color(p.accent),
-                        ),
-                ),
-        )
-        .child(el().h(1.0).w_full().fill(p.line).my(2.0))
-        .child(field_label("Sync server", p))
-        .child(server)
-        .child(
-            text(
-                "Taishan never sends reading data anywhere else. Run your own with `taishan-sync`.",
-            )
-            .font(TextStyle::new(10.5, 400.0))
-            .color(p.t.text_secondary)
-            .wrap()
-            .w_full(),
-        )
-        .child(
             el().key("auth-offline")
                 .role("button")
-                .label("Continue without an account")
-                .h(34.0)
+                .label("Continue offline")
+                .h(32.0)
                 .center()
                 .cursor(Cursor::Pointer)
                 .focusable(true)
@@ -1779,18 +1738,85 @@ fn auth_screen(s: &State, p: Paint) -> El {
                     s.sync_state = SyncState::Local;
                 })
                 .child(
-                    text("Continue without an account")
+                    text("Continue offline")
                         .font(TextStyle::new(12.0, 500.0))
                         .color(p.t.text_secondary),
                 ),
-        );
+        )
+        .child(el().h(1.0).w_full().fill(p.line));
 
-    let mut right = col().grow(1.0).h_full().center().padding(32.0).fill(p.t.bg);
+    let host = s.auth.server.text.trim();
+    let host = if host.is_empty() {
+        "127.0.0.1:8787"
+    } else {
+        host
+    };
+    let mut server_section = col().w_full().gap(10.0).child(
+        el().key("auth-server-toggle")
+            .role("button")
+            .label("Sync server")
+            .checked(s.auth_advanced)
+            .h(28.0)
+            .w_full()
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .on_press(|s: &mut State| s.auth_advanced = !s.auth_advanced)
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(
+                                text("Server")
+                                    .font(TextStyle::new(11.5, 550.0))
+                                    .color(p.t.text_secondary),
+                            )
+                            .child(
+                                text(host)
+                                    .font(TextStyle::new(11.5, 400.0))
+                                    .color(p.t.text_secondary)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        text(if s.auth_advanced { "▴" } else { "▾" })
+                            .font(TextStyle::new(11.0, 500.0))
+                            .color(p.t.text_secondary),
+                    ),
+            ),
+    );
+    if s.auth_advanced {
+        server_section = server_section.child(server);
+    }
+    form = form.child(server_section);
+
+    let card = col()
+        .w(420.0)
+        .max_w(420.0)
+        .padding(24.0)
+        .gap(18.0)
+        .radius(radius::LG)
+        .fill(p.t.card)
+        .border(1.0, p.t.card_border)
+        .shadow(0.0, 10.0, p.t.shadow_soft)
+        .child(form);
+
+    let mut right = col()
+        .grow(1.0)
+        .h_full()
+        .center()
+        .gap(14.0)
+        .padding(24.0)
+        .fill(p.t.bg);
     if let Some(notice) = &s.notice {
         right = right.child(
             row()
                 .key("notice")
-                .w(400.0)
+                .w(420.0)
                 .padding(10.0)
                 .radius(radius::SM)
                 .gap(8.0)
@@ -1815,7 +1841,7 @@ fn auth_screen(s: &State, p: Paint) -> El {
                 ),
         );
     }
-    right = right.child(form);
+    right = right.child(card);
 
     row()
         .w_full()
@@ -1828,27 +1854,84 @@ fn auth_screen(s: &State, p: Paint) -> El {
 fn auth_art(p: Paint) -> El {
     let top = oklch(if p.dark { 0.32 } else { 0.48 }, 0.11, ACCENT_HUE - 8.0);
     let bottom = oklch(if p.dark { 0.20 } else { 0.30 }, 0.08, ACCENT_HUE + 24.0);
-    let quote = "“A story is a place you can come back to. Taishan remembers where you stopped.”";
     col()
-        .w_frac(0.44)
+        .w_frac(0.42)
         .h_full()
-        .padding(40.0)
+        .padding(44.0)
         .justify_between()
         .linear_gradient(0.9, [(0.0, top), (1.0, bottom)])
         .child(
-            row().gap(10.0).center_y()
-                .child(brand_mark(32.0, 9.0, p))
-                .child(text("Taishan").font(TextStyle::new(20.0, 700.0)).color(p.cover_ink)),
+            row()
+                .gap(10.0)
+                .center_y()
+                .child(brand_mark(34.0, 10.0, p))
+                .child(
+                    text("Taishan")
+                        .font(TextStyle::new(21.0, 700.0))
+                        .color(p.cover_ink),
+                ),
         )
         .child(
-            col().gap(18.0).w_full()
-                .child(text("Read anywhere.\nRemember everywhere.").font(title_font(38.0)).color(p.cover_ink).wrap().w_full())
-                .child(text("Serial fiction, one calm page at a time. Your shelf and your place sync across devices.").font(TextStyle::new(14.0, 400.0)).color(oklcha(1.0, 0.0, 0.0, 0.78)).wrap().w_full())
+            col()
+                .gap(18.0)
+                .w_full()
+                .max_w(408.0)
+                .child(
+                    text("Every page,\nright where you left it.")
+                        .font(TextStyle::new(36.0, 650.0).lh(40.0))
+                        .color(p.cover_ink)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(
+                    text("Your shelf and reading position, synced across devices.")
+                        .font(TextStyle::new(14.5, 400.0))
+                        .color(oklcha(1.0, 0.0, 0.0, 0.78))
+                        .wrap()
+                        .w_full(),
+                ),
         )
         .child(
-            col().gap(10.0).w_full()
-                .child(text(quote).font(TextStyle::new(12.5, 400.0).italic()).color(oklcha(1.0, 0.0, 0.0, 0.72)).wrap().w_full())
-                .child(text("Four original serials included").font(TextStyle::new(11.0, 500.0)).color(oklcha(1.0, 0.0, 0.0, 0.55))),
+            row()
+                .w_full()
+                .max_w(320.0)
+                .padding(16.0)
+                .gap(14.0)
+                .radius(18.0)
+                .fill(oklcha(1.0, 0.0, 0.0, 0.10))
+                .border(1.0, oklcha(1.0, 0.0, 0.0, 0.14))
+                .child(el().w(46.0).h(64.0).radius(9.0).linear_gradient(
+                    0.9,
+                    [
+                        (0.0, oklcha(1.0, 0.0, 0.0, 0.26)),
+                        (1.0, oklcha(1.0, 0.0, 0.0, 0.08)),
+                    ],
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(8.0)
+                        .child(
+                            el().w(130.0)
+                                .h(7.0)
+                                .radius(4.0)
+                                .fill(oklcha(1.0, 0.0, 0.0, 0.46)),
+                        )
+                        .child(
+                            el().w(180.0)
+                                .h(7.0)
+                                .radius(4.0)
+                                .fill(oklcha(1.0, 0.0, 0.0, 0.22)),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .h(3.0)
+                                .radius(2.0)
+                                .fill(oklcha(1.0, 0.0, 0.0, 0.14))
+                                .child(el().w(92.0).h(3.0).radius(2.0).fill(p.accent)),
+                        ),
+                ),
         )
 }
 
@@ -1873,9 +1956,8 @@ fn mode_switch(mode: AuthMode, p: Paint) -> El {
             .role("segment")
             .label(label)
             .checked(selected)
-            .h(30.0)
-            .padding(3.0)
-            .px(12.0)
+            .grow(1.0)
+            .h(32.0)
             .center()
             .radius(radius::SM)
             .fill(if selected {
@@ -1891,7 +1973,7 @@ fn mode_switch(mode: AuthMode, p: Paint) -> El {
             })
             .child(
                 text(label)
-                    .font(TextStyle::new(12.0, 600.0))
+                    .font(TextStyle::new(12.5, 600.0))
                     .color(if selected {
                         p.t.text
                     } else {
@@ -1901,7 +1983,7 @@ fn mode_switch(mode: AuthMode, p: Paint) -> El {
     };
     row()
         .w_full()
-        .h(36.0)
+        .h(38.0)
         .padding(3.0)
         .gap(2.0)
         .radius(radius::MD)
@@ -1938,7 +2020,7 @@ fn primary_button(
         .role("button")
         .label(label)
         .w_full()
-        .h(42.0)
+        .h(46.0)
         .center()
         .radius(radius::MD)
         .fill(fill)
@@ -1953,7 +2035,7 @@ fn primary_button(
         })
         .child(
             text(label)
-                .font(TextStyle::new(13.0, 650.0))
+                .font(TextStyle::new(13.5, 650.0))
                 .color(if enabled {
                     p.accent_text
                 } else {
@@ -4114,6 +4196,37 @@ fn scene_discover(s: &mut State) {
     s.screen = Screen::Discover;
 }
 
+fn scene_auth(s: &mut State) {
+    s.screen = Screen::Auth;
+    s.auth_mode = AuthMode::SignIn;
+    s.auth = AuthForm::new(&s.profile.server);
+    s.auth_advanced = false;
+    s.profile.username = None;
+    s.profile.token = None;
+    s.sync_state = SyncState::Local;
+    s.notice = None;
+}
+
+fn scene_create(s: &mut State) {
+    scene_auth(s);
+    s.auth_mode = AuthMode::Create;
+}
+
+fn scene_auth_server(s: &mut State) {
+    scene_auth(s);
+    s.auth_advanced = true;
+}
+
+fn scene_auth_error(s: &mut State) {
+    scene_auth(s);
+    s.auth.error = Some("Incorrect username or password.".into());
+}
+
+fn scene_auth_dark(s: &mut State) {
+    scene_auth(s);
+    s.profile.dark = true;
+}
+
 fn scene_offline(s: &mut State) {
     scene_library(s);
     s.sync_state = SyncState::Error("Could not reach 127.0.0.1:8787".into());
@@ -4121,6 +4234,11 @@ fn scene_offline(s: &mut State) {
 
 pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
     &[
+        ("auth", scene_auth),
+        ("create", scene_create),
+        ("auth-server", scene_auth_server),
+        ("auth-error", scene_auth_error),
+        ("auth-dark", scene_auth_dark),
         ("library", scene_library),
         ("account", scene_account),
         ("discover", scene_discover),
