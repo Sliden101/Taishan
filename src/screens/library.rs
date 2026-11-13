@@ -2,81 +2,29 @@ use crate::prelude::*;
 use crate::ui::*;
 
 pub(crate) fn library(s: &State, p: Paint) -> El {
-    if p.mobile {
-        mobile_library(s, p)
-    } else {
-        desktop_library(s, p)
-    }
-}
-
-fn desktop_library(s: &State, p: Paint) -> El {
-    let mut content = col().w_full().gap(26.0);
-    if !NOVELS.is_empty() {
-        if let Some((index, progress)) = continue_entry(s) {
-            content = content.child(continue_card(s, p, index, &progress));
-        }
-        content = content.child(shelf(s, p));
-    }
-    if !s.profile.source_refs.is_empty() {
-        content = content.child(source_shelf(s, p));
-    }
-    content = content.child(library_sources(s, p));
-    content = content.child(
-        row()
-            .w_full()
-            .padding(14.0)
-            .radius(radius::LG)
-            .fill(p.t.control_track)
-            .gap(12.0)
-            .center_y()
-            .child(
-                col()
-                    .gap(2.0)
-                    .grow(1.0)
-                    .child(
-                        text("Your place is kept on this device")
-                            .font(TextStyle::new(12.0, 600.0))
-                            .color(p.t.text),
-                    )
-                    .child(
-                        text(if s.profile.signed_in() {
-                            "Changes sync after every chapter. Reading offline is always fine."
-                        } else {
-                            "Sign in to carry your shelf and reading position to another device."
-                        })
-                        .font(TextStyle::new(11.5, 400.0))
-                        .color(p.t.text_secondary),
-                    ),
-            )
-            .child(if s.profile.signed_in() {
-                quiet_button("Sync now", "library-sync", p, |s: &mut State| {
-                    s.request_sync()
-                })
-            } else {
-                quiet_button("Sign in", "library-signin", p, |s: &mut State| {
-                    s.screen = Screen::Auth
-                })
-            }),
-    );
-    scroll_page("library-scroll", content, &s.scroll)
-}
-
-fn mobile_library(s: &State, p: Paint) -> El {
     let query_active = !s.library_query.text.trim().is_empty();
     let indices = filtered_novels(s);
-    let mut content = col().w_full().gap(18.0).child(library_search(s, p));
+    let mut content = col()
+        .w_full()
+        .gap(if p.mobile { 18.0 } else { 22.0 })
+        .child(library_search(s, p));
     if !query_active && let Some((index, progress)) = continue_entry(s) {
         content = content.child(continue_card(s, p, index, &progress));
     }
     if !NOVELS.is_empty() || query_active {
-        content = content.child(shelf_mobile(s, p, &indices));
+        content = content.child(shelf(s, p, &indices));
     }
     if !query_active && !s.profile.source_refs.is_empty() {
         content = content.child(source_shelf(s, p));
     }
     content = content.child(library_sources(s, p));
-    content = content.child(mobile_sync_strip(s, p));
-    scroll_page_pad("library-scroll", content, &s.scroll, 16.0)
+    content = content.child(sync_strip(s, p));
+    scroll_page_pad(
+        "library-scroll",
+        content,
+        &s.scroll,
+        if p.mobile { 16.0 } else { 28.0 },
+    )
 }
 
 fn filtered_novels(s: &State) -> Vec<usize> {
@@ -140,7 +88,7 @@ fn library_search(s: &State, p: Paint) -> El {
         })
 }
 
-fn mobile_sync_strip(s: &State, p: Paint) -> El {
+fn sync_strip(s: &State, p: Paint) -> El {
     row()
         .w_full()
         .padding(13.0)
@@ -181,11 +129,20 @@ fn mobile_sync_strip(s: &State, p: Paint) -> El {
         })
 }
 
-fn shelf_mobile(s: &State, p: Paint, indices: &[usize]) -> El {
-    let cols = if p.width >= 360.0 { 3 } else { 2 };
-    let gap = 12.0;
-    let tile_w = ((p.width - 32.0 - gap * (cols - 1) as f32) / cols as f32).max(96.0);
-    let mut grid = col().w_full().gap(16.0);
+fn shelf(s: &State, p: Paint, indices: &[usize]) -> El {
+    let gap = if p.mobile { 12.0 } else { 16.0 };
+    let available = if p.mobile {
+        (p.width - 32.0).max(240.0)
+    } else {
+        (p.width - 304.0).max(300.0)
+    };
+    let cols = if p.mobile {
+        if p.width >= 600.0 { 4 } else { 3 }
+    } else {
+        ((available / 168.0).floor() as usize).clamp(3, 8)
+    };
+    let tile_w = ((available - gap * (cols - 1) as f32) / cols as f32).max(96.0);
+    let mut grid = col().w_full().gap(if p.mobile { 16.0 } else { 22.0 });
     for chunk in indices.chunks(cols) {
         let mut line = row().w_full().gap(gap).items_start();
         for index in chunk {
@@ -205,7 +162,7 @@ fn shelf_mobile(s: &State, p: Paint, indices: &[usize]) -> El {
     }
     col()
         .w_full()
-        .gap(10.0)
+        .gap(if p.mobile { 10.0 } else { 12.0 })
         .child(
             row()
                 .w_full()
@@ -217,7 +174,7 @@ fn shelf_mobile(s: &State, p: Paint, indices: &[usize]) -> El {
                     } else {
                         "Search results"
                     })
-                    .font(TextStyle::new(16.0, 650.0))
+                    .font(TextStyle::new(if p.mobile { 16.0 } else { 17.0 }, 650.0))
                     .color(p.t.text),
                 )
                 .child(
@@ -757,133 +714,5 @@ fn continue_card_mobile(s: &State, p: Paint, index: usize, progress: &Progress) 
                     p,
                     move |s: &mut State| s.open_detail(index),
                 )),
-        )
-}
-
-pub(crate) fn shelf(s: &State, p: Paint) -> El {
-    let mut grid = col().w_full().gap(14.0);
-    for pair in NOVELS.chunks(2) {
-        let mut r = row().w_full().gap(14.0);
-        for novel in pair {
-            if let Some(index) = NOVELS.iter().position(|n| n.id == novel.id) {
-                r = r.child(book_card(s, p, index));
-            }
-        }
-        if pair.len() == 1 {
-            r = r.child(el().grow(1.0));
-        }
-        grid = grid.child(r);
-    }
-    col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .center_y()
-                .child(
-                    text("On your shelf")
-                        .font(TextStyle::new(15.0, 650.0))
-                        .color(p.t.text),
-                )
-                .child(
-                    text(format!("{} serials", NOVELS.len()))
-                        .font(TextStyle::new(11.0, 450.0))
-                        .color(p.t.text_secondary),
-                ),
-        )
-        .child(grid)
-}
-
-pub(crate) fn book_card(s: &State, p: Paint, index: usize) -> El {
-    let novel = &NOVELS[index];
-    let progress = s.profile.progress.get(novel.id);
-    let (line, pct) = match progress {
-        Some(progress) => {
-            let pct = percent(progress, novel);
-            (
-                format!(
-                    "Chapter {} of {} · {pct}%",
-                    progress.chapter.min(novel.chapters.len().saturating_sub(1)) + 1,
-                    novel.chapters.len()
-                ),
-                Some(pct),
-            )
-        }
-        None => (
-            format!("{} chapters · {}", novel.chapters.len(), novel.status),
-            None,
-        ),
-    };
-    let mut bar = el()
-        .key("card-track")
-        .w_full()
-        .h(3.0)
-        .radius(1.5)
-        .fill(p.t.control_off);
-    if let Some(pct) = pct {
-        bar = bar.child(
-            el().w_frac(pct as f32 / 100.0)
-                .h(3.0)
-                .radius(1.5)
-                .fill(p.accent),
-        );
-    }
-    row()
-        .key(format!("book-{}", novel.id))
-        .role("button")
-        .label(format!("{} by {}", novel.title, novel.author))
-        .grow(1.0)
-        .min_w(0.0)
-        .h(132.0)
-        .padding(12.0)
-        .gap(14.0)
-        .radius(14.0)
-        .fill(p.t.card)
-        .border(1.0, p.t.card_border)
-        .hover(p.t.hover)
-        .press(p.t.press)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .on_press(move |s: &mut State| s.open_detail(index))
-        .child(cover(novel, p, 72.0, 108.0))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(4.0)
-                .justify_center()
-                .child(
-                    text(novel.genre.to_uppercase())
-                        .font(TextStyle::new(9.5, 700.0))
-                        .color(p.accent),
-                )
-                .child(
-                    text(novel.title)
-                        .font(TextStyle::new(14.5, 650.0))
-                        .color(p.t.text)
-                        .truncate(),
-                )
-                .child(
-                    text(novel.author)
-                        .font(TextStyle::new(11.5, 400.0))
-                        .color(p.t.text_secondary)
-                        .truncate(),
-                )
-                .child(el().h(5.0))
-                .child(bar)
-                .child(
-                    text(line)
-                        .font(TextStyle::new(10.5, 450.0))
-                        .color(p.t.text_secondary)
-                        .truncate(),
-                ),
-        )
-        .child(
-            text("›")
-                .font(TextStyle::new(20.0, 400.0))
-                .color(p.t.text_secondary)
-                .self_center(),
         )
 }

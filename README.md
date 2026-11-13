@@ -149,7 +149,8 @@ using a memory-hard KDF. The verifier is password-equivalent on the wire, so TLS
 - `src/lib.rs` — app state, lifecycle, sync merge, and scene setup
 - `src/screens/` — one module per screen, from auth and library to each source view
 - `src/ui/` — reusable components: buttons, cards, covers, form labels, feedback, and scrolling
-- responsive below 760 pt: one-column shell, cover shelf, bottom tabs, and phone-width readers
+- one library language at every width: search, cover shelf, source cards, and readers
+- below 760 pt: the sidebar collapses to bottom tabs and content uses phone gutters
 - `src/net.rs` — sync protocol and HTTP client
 - `src/plugins.rs` — plugin host: manifest fetch, install, process calls
 - `src/server.rs` — `taishan-sync`: accounts, storage, conflict resolution

@@ -14,6 +14,7 @@ pub(crate) fn shell(s: &State, p: Paint) -> El {
 
 pub(crate) fn desktop_shell(s: &State, p: Paint) -> El {
     row()
+        .key("desktop-shell")
         .w_full()
         .h_full()
         .fill(p.t.bg)
@@ -23,6 +24,7 @@ pub(crate) fn desktop_shell(s: &State, p: Paint) -> El {
 
 fn mobile_shell(s: &State, p: Paint) -> El {
     col()
+        .key("mobile-shell")
         .w_full()
         .h_full()
         .fill(p.t.bg)
@@ -118,6 +120,7 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
     );
     let account_active = s.screen == Screen::Account;
     row()
+        .key("mobile-tabs")
         .w_full()
         .h(64.0)
         .px(8.0)
@@ -313,6 +316,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
     };
 
     col()
+        .key("desktop-sidebar")
         .w(248.0)
         .h_full()
         .padding(16.0)

@@ -7,10 +7,6 @@ pub(crate) fn kinetic_wheel(el: El, key: &str) -> El {
     })
 }
 
-pub(crate) fn scroll_page(key: &str, content: El, motion: &Rc<RefCell<ScrollKinetics>>) -> El {
-    scroll_page_pad(key, content, motion, 28.0)
-}
-
 pub(crate) fn scroll_page_pad(
     key: &str,
     content: El,

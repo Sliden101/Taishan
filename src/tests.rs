@@ -360,18 +360,25 @@ fn resizing_to_a_phone_switches_to_the_mobile_library() {
     rt.state.profile.token = Some("demo".into());
     rt.state.sync_state = SyncState::Local;
     rt.state.screen = Screen::Library;
+    rt.invalidate();
     rt.frame(0.0);
     assert!(
-        rt.find("library-search").is_none(),
-        "wide starts without the phone search"
+        rt.presented("desktop-sidebar").is_some(),
+        "wide uses the desktop shell"
     );
+    assert!(rt.presented("mobile-tabs").is_none());
 
     rt.set_viewport((390.0, 844.0), 2.0);
     rt.frame(1.0 / 120.0);
     rt.frame(1.0 / 120.0);
     assert!(
+        rt.presented("mobile-tabs").is_some(),
+        "phone uses the mobile shell"
+    );
+    assert!(rt.presented("desktop-sidebar").is_none());
+    assert!(
         rt.find("library-search").is_some(),
-        "phone shows the library search"
+        "both layouts share the library search"
     );
     let (scroll, _) = rt
         .presented("library-scroll")
@@ -389,9 +396,13 @@ fn resizing_to_a_phone_switches_to_the_mobile_library() {
     rt.frame(1.0 / 120.0);
     rt.frame(1.0 / 120.0);
     assert!(
-        rt.find("library-search").is_none(),
-        "wide drops the phone-only search"
+        rt.presented("desktop-sidebar").is_some(),
+        "wide returns to the desktop shell"
     );
+    let (wide, _) = rt
+        .presented("library-scroll")
+        .expect("desktop library scroll");
+    assert!(wide[2] > 900.0, "library takes the desktop width: {wide:?}");
 }
 
 #[test]
