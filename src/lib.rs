@@ -14,6 +14,7 @@ pub mod store;
 mod ui;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ use taishan_plugin_api::{
 };
 
 use crate::net::{Api, ProgressRow, SyncReply, normalize_base};
-use crate::plugins::{InstalledPlugin, PluginHost, PluginMeta};
+use crate::plugins::{InstalledPlugin, PluginHost, PluginMeta, version_is_newer};
 use crate::progress::ago;
 use crate::screens::{auth_screen, shell, source_reader};
 use crate::store::{Profile, Progress, SourceChapterRef, SourceRef, Store, now_ms};
@@ -69,6 +70,7 @@ enum Pending {
 enum PluginPending {
     Manifest,
     Install,
+    Update,
     Popular,
     Search,
     Novel,
@@ -181,8 +183,11 @@ pub struct State {
     last_tick: f64,
     plugin_host: PluginHost,
     plugin_catalog: Vec<PluginMeta>,
+    plugin_origins: BTreeMap<String, String>,
     plugin_job: Latest<PluginEvent>,
+    update_job: Latest<PluginEvent>,
     plugin_pending: Option<PluginPending>,
+    updating: Option<String>,
     discover_repo: TextEdit,
     library_query: TextEdit,
     source: SourceState,
@@ -234,8 +239,11 @@ impl State {
             last_tick: -10.0,
             plugin_host,
             plugin_catalog: Vec::new(),
+            plugin_origins: BTreeMap::new(),
             plugin_job: Latest::default(),
+            update_job: Latest::default(),
             plugin_pending: None,
+            updating: None,
             discover_repo: TextEdit::new(""),
             library_query: TextEdit::new(""),
             source: SourceState {
@@ -415,6 +423,7 @@ impl State {
     fn request_manifest(&mut self) {
         if self.profile.repositories.is_empty() {
             self.plugin_catalog.clear();
+            self.plugin_origins.clear();
             self.notice = Some("Add a source repository first.".into());
             return;
         }
@@ -433,17 +442,47 @@ impl State {
     }
 
     fn request_install(&mut self, meta: PluginMeta) {
+        self.request_install_job(meta, false);
+    }
+
+    fn request_update(&mut self, meta: PluginMeta) {
+        if self.updating.is_some() {
+            return;
+        }
+        self.updating = Some(meta.id.clone());
+        self.request_install_job(meta, true);
+    }
+
+    fn request_install_job(&mut self, meta: PluginMeta, update: bool) {
         let dir = self.plugin_host.dir().to_path_buf();
-        self.plugin_pending = Some(PluginPending::Install);
-        self.notice = Some(format!("Installing {}…", meta.name));
-        self.plugin_job.request((dir, meta), |(dir, meta)| {
+        let name = meta.name.clone();
+        let tag = if update {
+            PluginPending::Update
+        } else {
+            PluginPending::Install
+        };
+        self.plugin_pending = Some(tag);
+        self.notice = Some(if update {
+            format!("Updating {name}…")
+        } else {
+            format!("Installing {name}…")
+        });
+        let job = if update {
+            &self.update_job
+        } else {
+            &self.plugin_job
+        };
+        job.request((dir, meta, tag), move |(dir, meta, tag)| {
             let host = PluginHost::new(dir);
             PluginEvent {
-                tag: PluginPending::Install,
-                result: host.install(&meta).and_then(|plugin| {
-                    serde_json::to_value(plugin)
-                        .map_err(|e| format!("Could not encode source: {e}"))
-                }),
+                tag,
+                result: host
+                    .install(&meta)
+                    .map_err(|e| format!("{name}: {e}"))
+                    .and_then(|plugin| {
+                        serde_json::to_value(plugin)
+                            .map_err(|e| format!("Could not encode source: {e}"))
+                    }),
             }
         });
     }
@@ -565,10 +604,17 @@ impl State {
         match event.tag {
             PluginPending::Manifest => {
                 if let Ok(value) = event.result {
-                    if let Ok(plugins) =
-                        serde_json::from_value::<Vec<PluginMeta>>(value["plugins"].clone())
-                    {
-                        self.plugin_catalog = plugins;
+                    if value["fetched"].as_u64().unwrap_or(0) > 0 {
+                        if let Ok(plugins) =
+                            serde_json::from_value::<Vec<PluginMeta>>(value["plugins"].clone())
+                        {
+                            self.plugin_catalog = plugins;
+                        }
+                        if let Ok(origins) = serde_json::from_value::<BTreeMap<String, String>>(
+                            value["origins"].clone(),
+                        ) {
+                            self.plugin_origins = origins;
+                        }
                     }
                     let errors = value["errors"]
                         .as_array()
@@ -587,13 +633,21 @@ impl State {
                 }
                 true
             }
-            PluginPending::Install => {
+            PluginPending::Install | PluginPending::Update => {
+                let updated = event.tag == PluginPending::Update;
+                if updated {
+                    self.updating = None;
+                }
                 match event.result.and_then(|value| {
                     serde_json::from_value::<InstalledPlugin>(value)
                         .map_err(|e| format!("Invalid installed source: {e}"))
                 }) {
                     Ok(plugin) => {
-                        self.notice = Some(format!("{} is ready.", plugin.name));
+                        self.notice = Some(if updated {
+                            format!("{} updated to {}.", plugin.name, plugin.version)
+                        } else {
+                            format!("{} is ready.", plugin.name)
+                        });
                         self.profile.plugins.retain(|p| p.id != plugin.id);
                         self.profile.plugins.push(plugin);
                         self.persist();
@@ -885,6 +939,15 @@ impl State {
 
     fn remove_repository(&mut self, url: &str) {
         self.profile.repositories.retain(|r| r != url);
+        let removed = self
+            .plugin_origins
+            .iter()
+            .filter(|(_, origin)| origin.as_str() == url)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        self.plugin_catalog
+            .retain(|plugin| !removed.contains(&plugin.id));
+        self.plugin_origins.retain(|_, origin| origin != url);
         self.persist();
         self.request_manifest();
     }
@@ -896,6 +959,30 @@ impl State {
         }
         self.profile.plugins.retain(|p| p.id != id);
         self.persist();
+    }
+
+    fn update_candidate(&self, plugin: &InstalledPlugin) -> Option<PluginMeta> {
+        self.plugin_catalog
+            .iter()
+            .find(|meta| meta.id == plugin.id && version_is_newer(&meta.version, &plugin.version))
+            .cloned()
+    }
+
+    fn update_catalog_plugin(&mut self, id: &str) {
+        let Some(meta) = self
+            .plugin_catalog
+            .iter()
+            .find(|plugin| plugin.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(installed) = self.profile.plugins.iter().find(|plugin| plugin.id == id) else {
+            return;
+        };
+        if version_is_newer(&meta.version, &installed.version) {
+            self.request_update(meta);
+        }
     }
 
     fn install_catalog_plugin(&mut self, id: &str) {
@@ -1113,7 +1200,8 @@ pub fn init() -> State {
 
 pub fn setup(s: &mut State, waker: rune::Waker) {
     s.sync.set_waker(waker.clone());
-    s.plugin_job.set_waker(waker);
+    s.plugin_job.set_waker(waker.clone());
+    s.update_job.set_waker(waker);
     if !s.profile.repositories.is_empty() {
         s.request_manifest();
     }
@@ -1169,6 +1257,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed |= s.finish_request(result);
     }
     if let Some(event) = s.plugin_job.take() {
+        changed |= s.finish_plugin(event);
+    }
+    if let Some(event) = s.update_job.take() {
         changed |= s.finish_plugin(event);
     }
     changed

@@ -1,5 +1,78 @@
+use crate::plugins::{InstalledPlugin, PluginMeta};
 use crate::prelude::*;
 use crate::ui::*;
+
+fn installed_details(plugin: &InstalledPlugin, update: Option<&PluginMeta>, p: Paint) -> El {
+    let mut details = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(
+            text(plugin.name.clone())
+                .font(TextStyle::new(12.5, 600.0))
+                .color(p.t.text)
+                .truncate(),
+        )
+        .child(
+            text(format!(
+                "{} · {} · {}",
+                plugin.lang, plugin.version, plugin.site
+            ))
+            .font(TextStyle::new(10.5, 400.0))
+            .color(p.t.text_secondary)
+            .truncate(),
+        );
+    if let Some(meta) = update {
+        details = details.child(
+            text(format!("Update {} → {}", plugin.version, meta.version))
+                .key(format!(
+                    "source-update-status-{}-{}-{}",
+                    plugin.id, plugin.version, meta.version
+                ))
+                .font(TextStyle::new(10.5, 500.0))
+                .color(p.accent)
+                .truncate(),
+        );
+    }
+    details
+}
+
+fn installed_actions(
+    id: &str,
+    name: &str,
+    update_version: Option<&str>,
+    p: Paint,
+    browse_width: f32,
+) -> El {
+    let browse_id = id.to_string();
+    let update_id = id.to_string();
+    let remove_id = id.to_string();
+    let mut actions = row().w_full().gap(8.0).child(primary_button_sized(
+        "Browse",
+        &format!("source-browse-{id}"),
+        p,
+        browse_width,
+        move |s: &mut State| s.open_source_by_id(&browse_id),
+    ));
+    if let Some(version) = update_version {
+        actions = actions.child(
+            primary_button_sized(
+                "Update",
+                &format!("source-update-{id}"),
+                p,
+                84.0,
+                move |s: &mut State| s.update_catalog_plugin(&update_id),
+            )
+            .label(format!("Update {name} to {version}")),
+        );
+    }
+    actions.child(quiet_button(
+        "Remove",
+        &format!("source-remove-{id}"),
+        p,
+        move |s: &mut State| s.remove_plugin(&remove_id),
+    ))
+}
 
 pub(crate) fn discover(s: &State, p: Paint) -> El {
     let installed_ids = s
@@ -178,8 +251,6 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
     }
     for (i, plugin) in s.profile.plugins.iter().enumerate() {
         let id = plugin.id.clone();
-        let browse_id = id.clone();
-        let remove_id = id.clone();
         let initial = plugin
             .name
             .chars()
@@ -187,7 +258,8 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
             .unwrap_or('S')
             .to_uppercase()
             .to_string();
-        let meta = format!("{} · {} · {}", plugin.lang, plugin.version, plugin.site);
+        let update = s.update_candidate(plugin);
+        let update_version = update.as_ref().map(|meta| meta.version.as_str());
         let entry = if p.mobile {
             col()
                 .key(format!("installed-{i}"))
@@ -212,43 +284,15 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                                         .color(p.accent_text),
                                 ),
                         )
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(1.0)
-                                .child(
-                                    text(plugin.name.clone())
-                                        .font(TextStyle::new(12.5, 600.0))
-                                        .color(p.t.text)
-                                        .truncate(),
-                                )
-                                .child(
-                                    text(meta)
-                                        .font(TextStyle::new(10.5, 400.0))
-                                        .color(p.t.text_secondary)
-                                        .truncate(),
-                                ),
-                        ),
+                        .child(installed_details(plugin, update.as_ref(), p)),
                 )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(primary_button_sized(
-                            "Browse",
-                            &format!("source-browse-{id}"),
-                            p,
-                            118.0,
-                            move |s: &mut State| s.open_source_by_id(&browse_id),
-                        ))
-                        .child(quiet_button(
-                            "Remove",
-                            &format!("source-remove-{id}"),
-                            p,
-                            move |s: &mut State| s.remove_plugin(&remove_id),
-                        )),
-                )
+                .child(installed_actions(
+                    &id,
+                    &plugin.name,
+                    update_version,
+                    p,
+                    118.0,
+                ))
         } else {
             row()
                 .key(format!("installed-{i}"))
@@ -270,36 +314,13 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                                 .color(p.accent_text),
                         ),
                 )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text(plugin.name.clone())
-                                .font(TextStyle::new(12.5, 600.0))
-                                .color(p.t.text)
-                                .truncate(),
-                        )
-                        .child(
-                            text(meta)
-                                .font(TextStyle::new(10.5, 400.0))
-                                .color(p.t.text_secondary)
-                                .truncate(),
-                        ),
-                )
-                .child(primary_button_sized(
-                    "Browse",
-                    &format!("source-browse-{id}"),
+                .child(installed_details(plugin, update.as_ref(), p))
+                .child(installed_actions(
+                    &id,
+                    &plugin.name,
+                    update_version,
                     p,
                     80.0,
-                    move |s: &mut State| s.open_source_by_id(&browse_id),
-                ))
-                .child(quiet_button(
-                    "Remove",
-                    &format!("source-remove-{id}"),
-                    p,
-                    move |s: &mut State| s.remove_plugin(&remove_id),
                 ))
         };
         installed = installed.child(entry);

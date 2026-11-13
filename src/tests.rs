@@ -86,6 +86,46 @@ fn pump_until(
 }
 
 #[cfg(unix)]
+fn write_plugin_repo(dir: &std::path::Path, version: &str, title: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let binary = dir.join(format!("fixture-{version}"));
+    let script = format!(
+        r#"#!/bin/sh
+input=$(cat)
+case "$input" in
+  *'"action":"popular"'*) printf '%s' '{{"ok":true,"data":[{{"name":"{title}","path":"/n1","cover":null}}]}}' ;;
+  *'"action":"novel"'*) printf '%s' '{{"ok":true,"data":{{"name":"{title}","path":"/n1","author":"Plugin Author","chapters":[{{"name":"Chapter 1","path":"/c1"}}],"total_pages":0}}}}' ;;
+  *'"action":"chapter"'*) printf '%s' '{{"ok":true,"data":"First paragraph.\n\nSecond paragraph."}}' ;;
+esac
+"#
+    );
+    std::fs::write(&binary, script).expect("write fixture binary");
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+        .expect("make fixture executable");
+
+    write_manifest(dir, version, Some(&binary), 1)
+}
+
+#[cfg(unix)]
+fn write_manifest(
+    dir: &std::path::Path,
+    version: &str,
+    binary: Option<&std::path::Path>,
+    abi: u32,
+) -> PathBuf {
+    let binary = binary
+        .map(|path| format!(r#","binary":"file://{}""#, path.display()))
+        .unwrap_or_default();
+    let manifest = dir.join("plugins.min.json");
+    let entries = format!(
+        r#"[{{"id":"fixture","name":"Fixture Source","site":"https://example.invalid","lang":"English","version":"{version}","abi":{abi}{binary}}}]"#
+    );
+    std::fs::write(&manifest, entries).expect("write fixture manifest");
+    manifest
+}
+
+#[cfg(unix)]
 fn install_fixture_source(rt: &mut Runtime<State>) -> InstalledPlugin {
     use std::collections::BTreeMap;
 
@@ -335,6 +375,575 @@ fn wheel_scrolling_coasts_after_the_gesture() {
     rt.frame(1.0 / 60.0);
     let coasted = rt.state.scroll.borrow().offset;
     assert!(coasted > after, "the coast continues: {after} -> {coasted}");
+}
+
+#[cfg(unix)]
+#[test]
+fn installed_source_shows_available_update() {
+    let repo = TempDir::new("update-detection-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let data = TempDir::new("update-detection-app");
+    let mut rt = runtime(State::new(
+        Store::at(data.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state
+        .profile
+        .repositories
+        .push(format!("file://{}", manifest.display()));
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1400.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+    }));
+    tap(&mut rt, "source-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
+    }));
+
+    write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
+    tap(&mut rt, "repo-refresh");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert!(
+        rt.find("source-update-status-fixture-1.0.0-1.1.0")
+            .is_some(),
+        "the installed row shows both versions"
+    );
+    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn source_update_versions_compare_numerically() {
+    let repo = TempDir::new("update-version-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.9.0", "Fixture 1.9");
+    let data = TempDir::new("update-version-app");
+    let mut rt = runtime(State::new(
+        Store::at(data.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state
+        .profile
+        .repositories
+        .push(format!("file://{}", manifest.display()));
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1400.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+    }));
+    tap(&mut rt, "source-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.9.0")
+    }));
+
+    write_plugin_repo(repo.path(), "1.10.0", "Fixture 1.10");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.10.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("source-update-status-fixture-1.9.0-1.10.0")
+            .is_some(),
+        "1.10.0 is newer than 1.9.0"
+    );
+
+    write_plugin_repo(repo.path(), "1.9", "Fixture 1.9");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.9")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("source-update-status-fixture-1.9.0-1.9").is_none(),
+        "missing segments compare equal"
+    );
+
+    write_plugin_repo(repo.path(), "1.8.0", "Fixture 1.8");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.8.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("source-update-status-fixture-1.9.0-1.8.0")
+            .is_none(),
+        "an older catalog version is not an update"
+    );
+
+    write_plugin_repo(repo.path(), "not-a-version", "Fixture invalid");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "not-a-version")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("source-update-status-fixture-1.9.0-not-a-version")
+            .is_none(),
+        "a malformed catalog version is ignored"
+    );
+
+    rt.state.profile.plugins[0].version = "v1".into();
+    rt.state.persist();
+    write_plugin_repo(repo.path(), "0.0.0", "Fixture 0");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "0.0.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("source-update-status-fixture-v1-0.0.0").is_some(),
+        "a malformed installed version is older than any valid version"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn source_update_replaces_binary_and_keeps_reader_data() {
+    let repo = TempDir::new("update-apply-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let data = TempDir::new("update-apply-app");
+    let mut rt = runtime(State::new(
+        Store::at(data.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state
+        .profile
+        .repositories
+        .push(format!("file://{}", manifest.display()));
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1400.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+    }));
+    tap(&mut rt, "source-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
+    }));
+
+    let key = crate::source_key("fixture", "/n1");
+    rt.state
+        .set_source_membership(&key, "fixture", "/n1", "Fixture Story", true);
+    rt.state.set_progress(&key, 0, 0.4);
+    rt.state.persist();
+
+    write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("source-update-fixture").is_some());
+
+    rt.set_viewport((390.0, 1400.0), 2.0);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    assert!(
+        rt.find("source-update-fixture").is_some(),
+        "the update action works at phone width"
+    );
+    tap(&mut rt, "source-update-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    assert!(rt.state.profile.source_refs[&key].in_library);
+    let progress = rt.state.profile.progress.get(&key).expect("progress kept");
+    assert_eq!(progress.chapter, 0);
+    assert!((progress.offset - 0.4).abs() < 0.01);
+    assert!(
+        rt.state
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("updated to 1.1.0"))
+    );
+    assert!(rt.find("source-update-fixture").is_none());
+
+    rt.state.open_source_by_id("fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.source
+            .browse
+            .first()
+            .is_some_and(|novel| novel.name == "Fixture v2")
+    }));
+
+    drop(rt);
+    let reopened = State::new(Store::at(data.path()), None);
+    assert_eq!(reopened.profile.plugins[0].version, "1.1.0");
+    assert!(reopened.profile.source_refs[&key].in_library);
+    let progress = reopened.profile.progress.get(&key).expect("progress kept");
+    assert_eq!(progress.chapter, 0);
+    assert!((progress.offset - 0.4).abs() < 0.01);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_source_updates_keep_the_old_source() {
+    let repo = TempDir::new("update-failure-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let data = TempDir::new("update-failure-app");
+    let mut rt = runtime(State::new(
+        Store::at(data.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state
+        .profile
+        .repositories
+        .push(format!("file://{}", manifest.display()));
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1400.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+    }));
+    tap(&mut rt, "source-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
+    }));
+
+    let empty = repo.path().join("empty");
+    std::fs::write(&empty, b"").expect("write empty binary");
+    write_manifest(repo.path(), "1.1.0", Some(&empty), 1);
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "source-update-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("empty binary"))
+    }));
+    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert!(rt.find("source-update-fixture").is_some());
+
+    write_manifest(repo.path(), "1.1.5", None, 1);
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.5")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "source-update-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("has no binary"))
+    }));
+    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert!(rt.find("source-update-fixture").is_some());
+
+    let missing = repo.path().join("missing-binary");
+    write_manifest(repo.path(), "1.2.0", Some(&missing), 1);
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.2.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "source-update-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("Could not read"))
+    }));
+    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert!(rt.find("source-update-fixture").is_some());
+
+    let abi_binary = repo.path().join("fixture-1.3.0");
+    std::fs::write(
+        &abi_binary,
+        "#!/bin/sh
+input=$(cat)
+printf '%s' '{\"ok\":true,\"data\":[]}'
+",
+    )
+    .expect("write ABI fixture");
+    write_manifest(repo.path(), "1.3.0", Some(&abi_binary), 2);
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("needs ABI 2"))
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("source-update-fixture").is_none());
+    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+
+    let staged_binary = repo.path().join("fixture-1.4.0");
+    std::fs::write(
+        &staged_binary,
+        "#!/bin/sh
+input=$(cat)
+printf '%s' '{\"ok\":true,\"data\":[]}'
+",
+    )
+    .expect("write staging fixture");
+    write_manifest(repo.path(), "1.4.0", Some(&staged_binary), 1);
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.4.0")
+    }));
+    use std::os::unix::fs::PermissionsExt;
+
+    let plugin_dir = rt.state.plugin_host.dir().join("fixture");
+    let original_mode = std::fs::metadata(&plugin_dir)
+        .expect("plugin directory")
+        .permissions()
+        .mode();
+    std::fs::set_permissions(&plugin_dir, std::fs::Permissions::from_mode(0o555))
+        .expect("make plugin directory read-only");
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "source-update-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("Could not write"))
+    }));
+    std::fs::set_permissions(&plugin_dir, std::fs::Permissions::from_mode(original_mode))
+        .expect("restore plugin directory permissions");
+    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert!(rt.find("source-update-fixture").is_some());
+
+    rt.state.open_source_by_id("fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.source
+            .browse
+            .first()
+            .is_some_and(|novel| novel.name == "Fixture v1")
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_catalog_refresh_keeps_update_state_until_repository_removal() {
+    let repo = TempDir::new("catalog-refresh-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let data = TempDir::new("catalog-refresh-app");
+    let mut rt = runtime(State::new(
+        Store::at(data.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state
+        .profile
+        .repositories
+        .push(format!("file://{}", manifest.display()));
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1400.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+    }));
+    tap(&mut rt, "source-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
+    }));
+
+    write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("source-update-fixture").is_some());
+    assert!(
+        rt.find("source-install-fixture").is_none(),
+        "installed sources stay out of the available list"
+    );
+
+    std::fs::write(&manifest, b"not a manifest").expect("corrupt manifest");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("Invalid manifest"))
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("source-update-fixture").is_some(),
+        "a failed refresh keeps the last known catalog"
+    );
+    assert!(
+        rt.find("source-update-status-fixture-1.0.0-1.1.0")
+            .is_some()
+    );
+
+    rt.state.open_source_by_id("fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.source
+            .browse
+            .first()
+            .is_some_and(|novel| novel.name == "Fixture v1")
+    }));
+
+    rt.state.screen = Screen::Discover;
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "repo-remove-0");
+    assert!(rt.state.profile.repositories.is_empty());
+    assert!(rt.state.plugin_catalog.is_empty());
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("source-update-fixture").is_none(),
+        "removing the only repository drops its candidates"
+    );
+    assert!(rt.find("source-install-fixture").is_none());
+
+    rt.state.open_source_by_id("fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.source
+            .browse
+            .first()
+            .is_some_and(|novel| novel.name == "Fixture v1")
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_refresh_populates_the_update_catalog() {
+    let repo = TempDir::new("startup-refresh-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let data = TempDir::new("startup-refresh-app");
+    let mut state = State::new(Store::at(data.path()), Some("http://127.0.0.1:1".into()));
+    state
+        .profile
+        .repositories
+        .push(format!("file://{}", manifest.display()));
+    let waker: rune::Waker = std::sync::Arc::new(|| {});
+    crate::setup(&mut state, waker);
+    let mut rt = runtime(state);
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn duplicate_source_update_requests_are_ignored() {
+    let repo = TempDir::new("update-duplicate-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let data = TempDir::new("update-duplicate-app");
+    let mut rt = runtime(State::new(
+        Store::at(data.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state
+        .profile
+        .repositories
+        .push(format!("file://{}", manifest.display()));
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1400.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+    }));
+    tap(&mut rt, "source-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
+    }));
+
+    write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    rt.state.update_catalog_plugin("fixture");
+    assert_eq!(rt.state.updating.as_deref(), Some("fixture"));
+    rt.state.update_catalog_plugin("fixture");
+    assert_eq!(rt.state.updating.as_deref(), Some("fixture"));
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    assert!(rt.state.updating.is_none());
 }
 
 #[cfg(unix)]

@@ -93,10 +93,49 @@ impl InstalledPlugin {
     }
 }
 
+/// Versions are dot-separated numeric segments. A missing segment is zero, so `1.2` and
+/// `1.2.0` compare equal. A candidate that cannot be parsed is never considered newer; an
+/// installed version that cannot be parsed is treated as older than any valid candidate.
+pub(crate) fn version_is_newer(candidate: &str, installed: &str) -> bool {
+    let Some(candidate) = version_parts(candidate) else {
+        return false;
+    };
+    let installed_text = installed.trim();
+    let installed = match version_parts(installed) {
+        Some(version) => version,
+        None if installed_text.is_empty() => Vec::new(),
+        None => return true,
+    };
+    let len = candidate.len().max(installed.len());
+    for index in 0..len {
+        let left = candidate.get(index).copied().unwrap_or(0);
+        let right = installed.get(index).copied().unwrap_or(0);
+        if left != right {
+            return left > right;
+        }
+    }
+    false
+}
+
+fn version_parts(version: &str) -> Option<Vec<u64>> {
+    let version = version.trim();
+    if version.is_empty() {
+        return None;
+    }
+    version
+        .split('.')
+        .map(|part| part.trim().parse::<u64>().ok())
+        .collect()
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ManifestResult {
     pub plugins: Vec<PluginMeta>,
     pub errors: Vec<String>,
+    /// Repositories that answered with a parseable manifest, including empty ones.
+    pub fetched: usize,
+    /// The repository that supplied the winning entry for each plugin ID.
+    pub origins: BTreeMap<String, String>,
 }
 
 pub struct PluginHost {
@@ -127,8 +166,10 @@ impl PluginHost {
             match fetch_text(url) {
                 Ok(body) => match parse_manifest(&body) {
                     Ok(plugins) => {
+                        result.fetched += 1;
                         for plugin in plugins {
                             if plugin.abi == 0 || plugin.abi == ABI_VERSION {
+                                result.origins.insert(plugin.id.clone(), url.clone());
                                 seen.insert(plugin.id.clone(), plugin);
                             } else {
                                 result.errors.push(format!(
@@ -172,16 +213,28 @@ impl PluginHost {
         bytes: &[u8],
     ) -> Result<InstalledPlugin, String> {
         validate_id(&meta.id)?;
+        if bytes.is_empty() {
+            return Err(format!("{} downloaded an empty binary", meta.name));
+        }
         let dir = self.dir.join(&meta.id);
         fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
         let path = self.plugin_path(&meta.id);
-        fs::write(&path, bytes).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-                .map_err(|e| format!("Could not make {} executable: {e}", path.display()))?;
+        let staged = dir.join(format!(".plugin.{}.tmp", std::process::id()));
+        let result = (|| -> Result<(), String> {
+            fs::write(&staged, bytes)
+                .map_err(|e| format!("Could not write {}: {e}", staged.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("Could not make {} executable: {e}", staged.display()))?;
+            }
+            replace_file(&staged, &path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&staged);
         }
+        result?;
         Ok(InstalledPlugin::from_meta(meta, path))
     }
 
@@ -266,6 +319,38 @@ impl PluginHost {
                 .unwrap_or_else(|| format!("Plugin {id} failed")));
         }
         Ok(response.data)
+    }
+}
+
+fn replace_file(staged: &Path, live: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        fs::rename(staged, live).map_err(|e| format!("Could not replace {}: {e}", live.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let backup = live.with_extension("old");
+        let had_live = live.exists();
+        if had_live {
+            let _ = fs::remove_file(&backup);
+            fs::rename(live, &backup)
+                .map_err(|e| format!("Could not move {} aside: {e}", live.display()))?;
+        }
+        match fs::rename(staged, live) {
+            Ok(()) => {
+                if had_live {
+                    let _ = fs::remove_file(&backup);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if had_live {
+                    let _ = fs::remove_file(live);
+                    let _ = fs::rename(&backup, live);
+                }
+                Err(format!("Could not replace {}: {e}", live.display()))
+            }
+        }
     }
 }
 

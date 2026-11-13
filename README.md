@@ -86,6 +86,9 @@ to the plugin's stdin and reads one JSON response from stdout. The SDK and wire 
   `asurascans.com`.
 - **Add a repository:** serve a manifest with [`plugin-repo/`](plugin-repo/) and paste its
   `plugins.min.json` URL into **Discover sources → Repositories**.
+- **Update sources:** refresh the catalog from **Discover sources**. Installed sources show an
+  update when the repository has a newer version. Updating replaces only the source executable and
+  keeps the plugin ID, library membership, cached chapters, and reading progress.
 - **Write a plugin:** depend on `taishan-plugin-api`, implement `Source`, and call
   `taishan_plugin_api::serve(&MySource)` from `main`. Build one executable per platform; manifest
   keys are `linux-x86_64`, `macos-aarch64`, and `windows-x86_64` (plus `x64` and `arm64` aliases).
