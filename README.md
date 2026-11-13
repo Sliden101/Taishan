@@ -18,6 +18,10 @@ plugins. Built with [Rune](https://github.com/anomalyco/rune).
 - **Native source plugins.** Each source is a Rust executable speaking one JSON request over
   stdin/stdout. Add a repository, install a source, browse or search it, and read its chapters
   with the same progress sync as any other source.
+- **Curated discovery.** Discover can fetch a reviewed source index on demand, cache the last
+  successful list for offline browsing, and install an entry through the same source-link path.
+  The index is discovery only: manifests remain the source of truth for versions, binaries, and
+  updates.
 - **No JavaScript runtime and no WebView.**
 
 ## Requirements
@@ -81,6 +85,10 @@ Taishan's plugin ABI is a process boundary, not a shared library: Taishan writes
 to the plugin's stdin and reads one JSON response from stdout. The SDK and wire format are in
 [`plugin-api/README.md`](plugin-api/README.md).
 
+- **Curated sources:** **Discover sources → Curated sources → Browse curated sources** fetches
+  the configured index only when pressed. Install a listed entry to add its repository and
+  install the source. The last successful index is cached locally; a failed refresh keeps it
+  visible with a stale/error notice.
 - **One-link install:** paste `https://host/plugins.min.json#source-id` (or
   `https://host/plugins.min.json?source=source-id`) into **Discover sources → Add a source link**.
   Taishan adds the repository and installs the named source in one step. Reusing the link updates
@@ -109,6 +117,7 @@ to the plugin's stdin and reads one JSON response from stdout. The SDK and wire 
 | `TAISHAN_DEVICE_NAME` | `$HOSTNAME` or `This device` | device name recorded with progress |
 | `TAISHAN_SYNC_ADDR` | `127.0.0.1:8787` | `taishan-sync` listen address |
 | `TAISHAN_SYNC_DATA` | `taishan-sync.json` | `taishan-sync` account database |
+| `TAISHAN_INDEX_URL` | `https://taishan-sources.pages.dev/sources.min.json` | curated source index override |
 
 `taishan-sync` also accepts `--addr` and `--data`. To sync across machines, bind beyond loopback
 and enter `http://<host>:8787` on the client. Put it behind TLS before exposing it.
@@ -118,6 +127,10 @@ and enter `http://<host>:8787` on the client. Put it behind TLS before exposing 
 `worker/` is a protocol-compatible Cloudflare Workers + D1 implementation for a free deployment.
 It serves the same API over HTTPS and uses the same client. See
 [`worker/README.md`](worker/README.md) for setup, local development, and deployment.
+
+The curated index is a separate Cloudflare Pages project. See
+[`catalog/README.md`](catalog/README.md) for generation, validation, the production smoke check,
+and Wrangler deployment.
 
 ## Headless
 
@@ -131,7 +144,7 @@ cargo run -p taishan -- --tree /tmp/library.json --scene library
 ```
 
 Tests cover account sign-up, two-device progress sync, native plugin protocol, repository install,
-and the source-reading UI:
+curated-index discovery, and the source-reading UI:
 
 ```sh
 cargo test
@@ -163,12 +176,15 @@ using a memory-hard KDF. The verifier is password-equivalent on the wire, so TLS
 - below 760 pt: the sidebar collapses to bottom tabs and content uses phone gutters
 - `src/net.rs` — sync protocol and HTTP client
 - `src/plugins.rs` — plugin host: manifest fetch, install, process calls
+- `src/source_index.rs` — curated index schema, validation, and cache
+- `src/catalog.rs` — curated-index generator and publication validator
 - `src/server.rs` — `taishan-sync`: accounts, storage, conflict resolution
 - `src/store.rs` — local profile, source references, atomic JSON writes
 - `plugin-api/` — JSON protocol and SDK for plugin authors
 - `plugins/asurascans/` — native Asura Scans source plugin
 - `plugin-repo/` — local manifest and serving instructions
 - `worker/` — Cloudflare Workers + D1 sync server
+- `catalog/` — curated source input and generated Pages artifact
 - `src/tests.rs`, `tests/plugins.rs` — headless UI, sync, and plugin tests
 
 ## License

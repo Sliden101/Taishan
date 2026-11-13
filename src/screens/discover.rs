@@ -1,5 +1,6 @@
 use crate::plugins::{InstalledPlugin, PluginMeta};
 use crate::prelude::*;
+use crate::source_index::{IndexEntry, IndexStatus};
 use crate::ui::*;
 
 fn installed_details(plugin: &InstalledPlugin, update: Option<&PluginMeta>, p: Paint) -> El {
@@ -74,6 +75,218 @@ fn installed_actions(
     ))
 }
 
+fn curated_entry(entry: &IndexEntry, p: Paint) -> El {
+    let mut details = col().grow(1.0).min_w(0.0).gap(2.0).child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .child(
+                text(entry.name.clone())
+                    .font(TextStyle::new(13.0, 650.0))
+                    .color(p.t.text)
+                    .truncate()
+                    .grow(1.0),
+            )
+            .child(if entry.status == IndexStatus::Active {
+                text("").font(TextStyle::new(10.0, 400.0))
+            } else {
+                pill(entry.status.label(), p)
+            }),
+    );
+    let mut meta = entry.lang_label.clone();
+    if !entry.site.is_empty() {
+        if !meta.is_empty() {
+            meta.push_str(" · ");
+        }
+        meta.push_str(&entry.site);
+    }
+    if !meta.is_empty() {
+        details = details.child(
+            text(meta)
+                .font(TextStyle::new(10.5, 400.0))
+                .color(p.t.text_secondary)
+                .truncate(),
+        );
+    }
+    if !entry.description.is_empty() {
+        details = details.child(
+            text(entry.description.clone())
+                .font(TextStyle::new(11.5, 400.0).lh(17.0))
+                .color(p.t.text_secondary)
+                .wrap()
+                .w_full(),
+        );
+    }
+    if !entry.tags.is_empty() {
+        details = details.child(
+            text(entry.tags.join(" · "))
+                .font(TextStyle::new(10.5, 450.0))
+                .color(p.t.text_secondary)
+                .truncate(),
+        );
+    }
+    let mut snapshot = Vec::new();
+    if !entry.version.is_empty() {
+        snapshot.push(format!("v{}", entry.version));
+    }
+    if !entry.platforms.is_empty() {
+        snapshot.push(entry.platforms.join(", "));
+    }
+    if !snapshot.is_empty() {
+        details = details.child(
+            text(snapshot.join(" · "))
+                .font(TextStyle::new(10.0, 400.0))
+                .color(p.t.text_secondary)
+                .truncate(),
+        );
+    }
+
+    let id = entry.id.clone();
+    let name = entry.name.clone();
+    let action = if entry.status.installable() {
+        primary_button_sized(
+            "Install",
+            &format!("curated-install-{id}"),
+            p,
+            if p.mobile { 118.0 } else { 92.0 },
+            move |s: &mut State| s.install_curated_source(&id),
+        )
+        .label(format!("Install {name}"))
+    } else {
+        text("Unavailable")
+            .key(format!("curated-unavailable-{}", entry.id))
+            .font(TextStyle::new(11.0, 500.0))
+            .color(p.t.text_secondary)
+    };
+
+    if p.mobile {
+        col()
+            .key(format!("curated-entry-{}", entry.id))
+            .w_full()
+            .padding(10.0)
+            .gap(9.0)
+            .radius(radius::MD)
+            .fill(p.t.control_track)
+            .child(details)
+            .child(action)
+    } else {
+        row()
+            .key(format!("curated-entry-{}", entry.id))
+            .w_full()
+            .min_h(54.0)
+            .padding(10.0)
+            .gap(12.0)
+            .center_y()
+            .radius(radius::MD)
+            .fill(p.t.control_track)
+            .child(details)
+            .child(action)
+    }
+}
+
+fn curated_sources(s: &State, p: Paint) -> El {
+    let mut body = col().w_full().gap(8.0);
+    if let Some(index) = &s.source_index {
+        let mut heading = row().w_full().gap(8.0).center_y().child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(format!("{} curated sources", index.sources.len()))
+                        .font(TextStyle::new(12.0, 600.0))
+                        .color(p.t.text),
+                )
+                .child(
+                    text(format!(
+                        "{} · last updated {}",
+                        if s.source_index_fetched_url.is_empty() {
+                            &s.source_index_url
+                        } else {
+                            &s.source_index_fetched_url
+                        },
+                        ago(s.source_index_fetched_at)
+                    ))
+                    .font(TextStyle::new(10.0, 400.0).mono())
+                    .color(p.t.text_secondary)
+                    .truncate(),
+                ),
+        );
+        heading = heading.child(quiet_button(
+            "Refresh",
+            "curated-refresh",
+            p,
+            |s: &mut State| s.request_source_index(),
+        ));
+        body = body.child(heading);
+        if s.source_index_loading {
+            body = body.child(loading_row(p, "Refreshing curated sources…"));
+        }
+        if let Some(error) = &s.source_index_error {
+            body = body.child(error_banner(error, p).key("curated-error"));
+        }
+
+        let installed = s
+            .profile
+            .plugins
+            .iter()
+            .map(|plugin| plugin.id.as_str())
+            .collect::<Vec<_>>();
+        let entries = index
+            .sources
+            .iter()
+            .filter(|entry| !installed.contains(&entry.id.as_str()))
+            .collect::<Vec<_>>();
+        if entries.is_empty() {
+            body = body.child(
+                text(if index.sources.is_empty() {
+                    "The curated index is empty. Add a source link or repository below."
+                } else {
+                    "Everything in the curated index is installed."
+                })
+                .key("curated-empty")
+                .font(TextStyle::new(12.0, 400.0))
+                .color(p.t.text_secondary),
+            );
+        }
+        for entry in entries {
+            body = body.child(curated_entry(entry, p));
+        }
+    } else {
+        body = body.child(
+            text("Browse a reviewed list of source links. Taishan fetches it only when you ask, and keeps the last successful list for offline browsing.")
+                .font(TextStyle::new(12.0, 400.0).lh(18.0))
+                .color(p.t.text_secondary)
+                .wrap()
+                .w_full(),
+        );
+        if s.source_index_loading {
+            body = body.child(loading_row(p, "Loading curated sources…"));
+        } else {
+            body = body.child(primary_button_sized(
+                "Browse curated sources",
+                "curated-browse",
+                p,
+                190.0,
+                |s: &mut State| s.request_source_index(),
+            ));
+        }
+        if let Some(error) = &s.source_index_error {
+            body = body.child(error_banner(error, p).key("curated-error"));
+            if !s.source_index_loading {
+                body = body.child(quiet_button(
+                    "Retry",
+                    "curated-retry",
+                    p,
+                    |s: &mut State| s.request_source_index(),
+                ));
+            }
+        }
+    }
+    card_section(p, "Curated sources", body)
+}
+
 pub(crate) fn discover(s: &State, p: Paint) -> El {
     let installed_ids = s
         .profile
@@ -127,6 +340,8 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                 ),
         );
     }
+
+    content = content.child(curated_sources(s, p));
 
     let mut repositories = col().w_full().gap(6.0);
     if s.profile.repositories.is_empty() {

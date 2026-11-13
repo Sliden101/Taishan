@@ -19,7 +19,7 @@ use url::Url;
 
 pub const ABI_VERSION: u32 = 1;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginMeta {
     pub id: String,
     pub name: String,
@@ -137,7 +137,7 @@ fn version_parts(version: &str) -> Option<Vec<u64>> {
 /// - `taishan://install?url=https%3A%2F%2Fhost%2Fplugins.min.json&id=source-id`
 ///
 /// The manifest fragment and the `source`/`id`/`plugin` query key are stripped before fetching.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceLink {
     pub manifest: String,
     pub id: String,
@@ -410,7 +410,7 @@ impl PluginHost {
     }
 }
 
-fn replace_file(staged: &Path, live: &Path) -> Result<(), String> {
+pub(crate) fn replace_file(staged: &Path, live: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         fs::rename(staged, live).map_err(|e| format!("Could not replace {}: {e}", live.display()))
@@ -454,7 +454,7 @@ pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_manifest(body: &str) -> Result<Vec<PluginMeta>, String> {
+pub fn parse_manifest(body: &str) -> Result<Vec<PluginMeta>, String> {
     let value: Value = serde_json::from_str(body).map_err(|e| format!("Invalid manifest: {e}"))?;
     let list = if value.is_array() {
         value
@@ -467,7 +467,7 @@ fn parse_manifest(body: &str) -> Result<Vec<PluginMeta>, String> {
     serde_json::from_value(list).map_err(|e| format!("Invalid plugin entry: {e}"))
 }
 
-fn fetch_text(url: &str) -> Result<String, String> {
+pub fn fetch_text(url: &str) -> Result<String, String> {
     if let Some(path) = local_path(url) {
         return fs::read_to_string(&path)
             .map_err(|e| format!("Could not read {}: {e}", path.display()));

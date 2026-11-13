@@ -10,7 +10,12 @@
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --config tests/vitest.config.mts",
-    "schema": "npx chanfana"
+    "schema": "npx chanfana",
+    "catalog:build": "cargo run --manifest-path ../Cargo.toml -p taishan --bin taishan-catalog -- build --input ../catalog/curated.json --out ../catalog/public",
+    "catalog:check": "cargo run --manifest-path ../Cargo.toml -p taishan --bin taishan-catalog -- check --index ../catalog/public/sources.min.json",
+    "catalog:deploy": "pnpm run catalog:build && pnpm run catalog:check && cd ../catalog && ../worker/node_modules/.bin/wrangler pages deploy --project-name taishan-sources --branch main --commit-dirty=true && cd ../worker && pnpm run catalog:smoke",
+    "catalog:deploy:preview": "pnpm run catalog:build && pnpm run catalog:check && cd ../catalog && ../worker/node_modules/.bin/wrangler pages deploy --project-name taishan-sources --branch preview --commit-dirty=true",
+    "catalog:smoke": "cargo run --manifest-path ../Cargo.toml -p taishan --bin taishan-catalog -- smoke"
   },
   "dependencies": {
     "chanfana": "2.8.3",

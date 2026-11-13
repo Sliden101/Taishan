@@ -1624,3 +1624,575 @@ esac
         "phone reader keeps a back control"
     );
 }
+
+#[cfg(unix)]
+fn curated_entry(manifest: &std::path::Path, id: &str, status: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "name": "Fixture Source",
+        "link": format!("file://{}#{id}", manifest.display()),
+        "site": "https://example.invalid",
+        "lang": "en",
+        "lang_label": "English",
+        "description": "A fixture source for discovery.",
+        "tags": ["fixture", "test"],
+        "version": "1.0.0",
+        "platforms": ["linux-x86_64"],
+        "status": status
+    })
+}
+
+#[cfg(unix)]
+fn write_curated_index(
+    dir: &std::path::Path,
+    entries: Vec<serde_json::Value>,
+) -> std::path::PathBuf {
+    let path = dir.join("sources.json");
+    let body = serde_json::json!({
+        "schema": "taishan.sources.v1",
+        "updated_at": "2026-11-13T22:00:00Z",
+        "sources": entries
+    });
+    std::fs::write(&path, serde_json::to_vec_pretty(&body).unwrap()).expect("write curated index");
+    path
+}
+
+#[cfg(unix)]
+fn browse_index(rt: &mut Runtime<State>, index: &std::path::Path) {
+    rt.state.source_index_url = format!("file://{}", index.display());
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1400.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(rt, "curated-browse");
+    assert!(
+        pump_until(rt, Duration::from_secs(5), |s| {
+            s.source_index.is_some() && !s.source_index_loading
+        }),
+        "the curated index never loaded: {:?}",
+        rt.state.source_index_error
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_index_lists_entries_and_statuses() {
+    let repo = TempDir::new("curated-list-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let index_dir = TempDir::new("curated-list-index");
+    let index = write_curated_index(
+        index_dir.path(),
+        vec![
+            curated_entry(&manifest, "fixture", "active"),
+            curated_entry(&manifest, "deprecated-fixture", "deprecated"),
+            curated_entry(&manifest, "broken-fixture", "broken"),
+        ],
+    );
+    let data = TempDir::new("curated-list-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    browse_index(&mut rt, &index);
+
+    assert!(rt.find("curated-entry-fixture").is_some());
+    assert!(rt.find("curated-install-fixture").is_some());
+    assert!(rt.find("curated-entry-deprecated-fixture").is_some());
+    assert!(rt.find("curated-install-deprecated-fixture").is_some());
+    assert!(rt.find("curated-entry-broken-fixture").is_some());
+    assert!(
+        rt.find("curated-install-broken-fixture").is_none(),
+        "broken entries have no install action"
+    );
+    assert!(rt.find("curated-unavailable-broken-fixture").is_some());
+}
+
+#[test]
+fn curated_index_is_fetched_only_on_demand() {
+    let dir = TempDir::new("curated-on-demand");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1100.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert!(
+        rt.find("curated-browse").is_some(),
+        "Discover offers a browse action before any fetch"
+    );
+    assert!(
+        rt.state.source_index.is_none(),
+        "opening Discover never fetches the curated index"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn installing_a_curated_entry_uses_the_source_link_path() {
+    let repo = TempDir::new("curated-install-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let index_dir = TempDir::new("curated-install-index");
+    let index = write_curated_index(
+        index_dir.path(),
+        vec![curated_entry(&manifest, "fixture", "active")],
+    );
+    let data = TempDir::new("curated-install-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    browse_index(&mut rt, &index);
+
+    tap(&mut rt, "curated-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
+    }));
+    assert_eq!(
+        rt.state.profile.repositories,
+        vec![format!("file://{}", manifest.display())],
+        "the curated link adds its repository"
+    );
+    assert!(
+        rt.find("curated-entry-fixture").is_none(),
+        "the installed entry disappears from the curated list"
+    );
+
+    rt.state.open_source_by_id("fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.source
+            .browse
+            .first()
+            .is_some_and(|novel| novel.name == "Fixture v1")
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_index_survives_restart_and_refresh_failure() {
+    let repo = TempDir::new("curated-cache-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let index_dir = TempDir::new("curated-cache-index");
+    let index = write_curated_index(
+        index_dir.path(),
+        vec![curated_entry(&manifest, "fixture", "active")],
+    );
+    let data = TempDir::new("curated-cache-app");
+    {
+        let mut rt = runtime(State::new(Store::at(data.path()), None));
+        browse_index(&mut rt, &index);
+        assert!(rt.state.source_index.is_some());
+        assert_eq!(
+            rt.state.source_index_fetched_url,
+            format!("file://{}", index.display())
+        );
+    }
+    drop(index_dir);
+
+    let mut reopened = runtime(State::new(Store::at(data.path()), None));
+    assert!(
+        reopened.state.source_index.is_some(),
+        "the last successful index loads without a fetch"
+    );
+    assert_eq!(
+        reopened.state.source_index_fetched_url,
+        format!("file://{}", index.display()),
+        "the cache remembers the URL it came from"
+    );
+    reopened.state.source_index_url = format!("file://{}", index.display());
+    reopened.state.screen = Screen::Discover;
+    reopened.set_viewport((1180.0, 1400.0), 2.0);
+    reopened.invalidate();
+    reopened.frame(0.0);
+    tap(&mut reopened, "curated-refresh");
+    assert!(pump_until(&mut reopened, Duration::from_secs(5), |s| {
+        s.source_index_error.is_some() && !s.source_index_loading
+    }));
+    assert!(
+        reopened.find("curated-entry-fixture").is_some(),
+        "a failed refresh keeps the last successful list"
+    );
+    assert!(
+        reopened.find("curated-refresh").is_some(),
+        "the stale list still offers a retry"
+    );
+
+    std::fs::create_dir_all(index.parent().unwrap()).expect("recreate index directory");
+    std::fs::write(&index, b"not json").expect("write invalid index");
+    tap(&mut reopened, "curated-refresh");
+    assert!(pump_until(&mut reopened, Duration::from_secs(5), |s| {
+        s.source_index_error
+            .as_deref()
+            .is_some_and(|e| e.contains("Invalid curated index"))
+            && !s.source_index_loading
+    }));
+    assert!(
+        reopened.find("curated-entry-fixture").is_some(),
+        "an invalid refresh does not replace the cache"
+    );
+}
+
+#[cfg(unix)]
+fn rejected_curated_index(body: &str) -> String {
+    let index_dir = TempDir::new("curated-reject-index");
+    let index = index_dir.path().join("sources.json");
+    std::fs::write(&index, body).expect("write rejected index");
+    let data = TempDir::new("curated-reject-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    rt.state.source_index_url = format!("file://{}", index.display());
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1200.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "curated-browse");
+    assert!(
+        pump_until(&mut rt, Duration::from_secs(5), |s| {
+            s.source_index_error.is_some() && !s.source_index_loading
+        }),
+        "the invalid index was accepted"
+    );
+    assert!(
+        rt.state.source_index.is_none(),
+        "no partial index is shown or cached"
+    );
+    rt.state.source_index_error.clone().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_index_rejects_invalid_documents_as_a_whole() {
+    let unsupported =
+        r#"{"schema":"taishan.sources.v2","updated_at":"2026-11-13T22:00:00Z","sources":[]}"#;
+    assert!(rejected_curated_index(unsupported).contains("Unsupported"));
+
+    let duplicate_ids = r#"{
+        "schema":"taishan.sources.v1",
+        "updated_at":"2026-11-13T22:00:00Z",
+        "sources":[
+            {"id":"fixture","name":"One","link":"file:///tmp/a.json#fixture","status":"active"},
+            {"id":"fixture","name":"Two","link":"file:///tmp/b.json#fixture","status":"active"}
+        ]
+    }"#;
+    assert!(rejected_curated_index(duplicate_ids).contains("Duplicate source id"));
+
+    let unsafe_id = r#"{
+        "schema":"taishan.sources.v1",
+        "updated_at":"2026-11-13T22:00:00Z",
+        "sources":[{"id":"../evil","name":"Evil","link":"file:///tmp/a.json#../evil","status":"active"}]
+    }"#;
+    assert!(rejected_curated_index(unsafe_id).contains("Invalid plugin id"));
+
+    let missing_id = r#"{
+        "schema":"taishan.sources.v1",
+        "updated_at":"2026-11-13T22:00:00Z",
+        "sources":[{"name":"Missing","link":"file:///tmp/a.json#fixture"}]
+    }"#;
+    assert!(rejected_curated_index(missing_id).contains("Invalid plugin id"));
+
+    let bad_link = r#"{
+        "schema":"taishan.sources.v1",
+        "updated_at":"2026-11-13T22:00:00Z",
+        "sources":[{"id":"fixture","name":"Bad","link":"javascript:alert(1)"}]
+    }"#;
+    assert!(rejected_curated_index(bad_link).contains("invalid source link"));
+
+    let duplicate_links = r#"{
+        "schema":"taishan.sources.v1",
+        "updated_at":"2026-11-13T22:00:00Z",
+        "sources":[
+            {"id":"fixture","name":"One","link":"file:///tmp/a.json#fixture","status":"active"},
+            {"id":"fixture","name":"Two","link":"file:///tmp/a.json#fixture","status":"active"}
+        ]
+    }"#;
+    assert!(rejected_curated_index(duplicate_links).contains("Duplicate source link"));
+
+    let missing_status = r#"{
+        "schema":"taishan.sources.v1",
+        "updated_at":"2026-11-13T22:00:00Z",
+        "sources":[{"id":"fixture","name":"Missing status","link":"file:///tmp/a.json#fixture"}]
+    }"#;
+    assert!(rejected_curated_index(missing_status).contains("missing its status"));
+
+    let missing_name = r#"{
+        "schema":"taishan.sources.v1",
+        "updated_at":"2026-11-13T22:00:00Z",
+        "sources":[{"id":"fixture","link":"file:///tmp/a.json#fixture"}]
+    }"#;
+    assert!(rejected_curated_index(missing_name).contains("missing its name"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unknown_curated_status_is_unavailable_not_installable() {
+    let repo = TempDir::new("curated-status-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let mut entry = curated_entry(&manifest, "fixture", "unknown");
+    entry["id"] = serde_json::json!("fixture");
+    let index_dir = TempDir::new("curated-status-index");
+    let index = write_curated_index(index_dir.path(), vec![entry]);
+    let data = TempDir::new("curated-status-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    browse_index(&mut rt, &index);
+
+    assert!(rt.find("curated-entry-fixture").is_some());
+    assert!(rt.find("curated-install-fixture").is_none());
+    assert!(rt.find("curated-unavailable-fixture").is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_install_fails_cleanly_when_the_manifest_lacks_the_source() {
+    let repo = TempDir::new("curated-missing-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let index_dir = TempDir::new("curated-missing-index");
+    let index = write_curated_index(
+        index_dir.path(),
+        vec![curated_entry(&manifest, "missing", "active")],
+    );
+    let data = TempDir::new("curated-missing-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    let installed = install_fixture_source(&mut rt);
+    rt.state.profile.plugins.push(installed);
+    browse_index(&mut rt, &index);
+
+    tap(&mut rt, "curated-install-missing");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("not in that repository"))
+    }));
+    assert!(
+        rt.state
+            .profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture"),
+        "the failed curated install leaves installed sources alone"
+    );
+    rt.state.open_source_by_id("fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        !s.source.browse.is_empty()
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_install_fails_cleanly_for_an_incompatible_abi() {
+    let repo = TempDir::new("curated-abi-repo");
+    let binary = repo.path().join("fixture");
+    std::fs::write(&binary, b"#!/bin/sh\n").expect("write binary");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+            .expect("make executable");
+    }
+    let manifest = write_manifest(repo.path(), "1.0.0", Some(&binary), 2);
+    let index_dir = TempDir::new("curated-abi-index");
+    let index = write_curated_index(
+        index_dir.path(),
+        vec![curated_entry(&manifest, "fixture", "active")],
+    );
+    let data = TempDir::new("curated-abi-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    browse_index(&mut rt, &index);
+
+    tap(&mut rt, "curated-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("needs ABI 2"))
+    }));
+    assert!(rt.state.profile.plugins.is_empty());
+    assert!(rt.state.profile.repositories.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_install_failure_rolls_back_repository_and_catalog() {
+    let repo = TempDir::new("curated-rollback-repo");
+    let missing_binary = repo.path().join("missing-binary");
+    let manifest = write_manifest(repo.path(), "1.0.0", Some(&missing_binary), 1);
+    let index_dir = TempDir::new("curated-rollback-index");
+    let index = write_curated_index(
+        index_dir.path(),
+        vec![curated_entry(&manifest, "fixture", "active")],
+    );
+    let data = TempDir::new("curated-rollback-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    browse_index(&mut rt, &index);
+
+    tap(&mut rt, "curated-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("Could not read"))
+    }));
+    assert!(
+        rt.state.profile.repositories.is_empty(),
+        "a failed curated install does not leave its repository behind"
+    );
+    assert!(
+        rt.state.plugin_catalog.is_empty(),
+        "a failed curated install does not leave its catalog entry behind"
+    );
+    assert!(rt.state.plugin_origins.is_empty());
+    assert!(rt.state.profile.plugins.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_index_does_not_drive_updates_or_removal() {
+    let repo = TempDir::new("curated-update-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let index_dir = TempDir::new("curated-update-index");
+    let mut entry = curated_entry(&manifest, "fixture", "active");
+    entry["version"] = serde_json::json!("9.9.9");
+    let index = write_curated_index(index_dir.path(), vec![entry.clone()]);
+    let data = TempDir::new("curated-update-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    browse_index(&mut rt, &index);
+    tap(&mut rt, "curated-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture")
+    }));
+    assert!(
+        rt.find("source-update-fixture").is_none(),
+        "index version metadata does not create an update"
+    );
+
+    write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("source-update-status-fixture-1.0.0-1.1.0")
+            .is_some(),
+        "the manifest still drives the update candidate"
+    );
+
+    write_curated_index(index_dir.path(), vec![]);
+    tap(&mut rt, "curated-refresh");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        !s.source_index_loading && s.source_index.is_some()
+    }));
+    assert!(
+        rt.state
+            .profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture"),
+        "removing the entry never uninstalls the source"
+    );
+    assert!(
+        rt.state
+            .plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture")
+    );
+    assert!(
+        rt.find("source-update-status-fixture-1.0.0-1.1.0")
+            .is_some()
+    );
+    rt.state.open_source_by_id("fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        !s.source.browse.is_empty()
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_index_refresh_does_not_touch_the_source_catalog() {
+    let repo = TempDir::new("curated-catalog-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let index_dir = TempDir::new("curated-catalog-index");
+    let index = write_curated_index(
+        index_dir.path(),
+        vec![curated_entry(&manifest, "fixture", "active")],
+    );
+    let data = TempDir::new("curated-catalog-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    rt.state
+        .profile
+        .repositories
+        .push(format!("file://{}", manifest.display()));
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+    }));
+    let catalog = rt.state.plugin_catalog.clone();
+    let origins = rt.state.plugin_origins.clone();
+    browse_index(&mut rt, &index);
+
+    std::fs::write(&index, b"not json").expect("corrupt index");
+    tap(&mut rt, "curated-refresh");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.source_index_error.is_some() && !s.source_index_loading
+    }));
+    assert_eq!(rt.state.plugin_catalog, catalog);
+    assert_eq!(rt.state.plugin_origins, origins);
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_sources_fit_phone_and_desktop_widths() {
+    let repo = TempDir::new("curated-layout-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let index_dir = TempDir::new("curated-layout-index");
+    let index = write_curated_index(
+        index_dir.path(),
+        vec![curated_entry(&manifest, "fixture", "active")],
+    );
+    let data = TempDir::new("curated-layout-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    browse_index(&mut rt, &index);
+
+    let (wide, _) = rt
+        .presented("curated-entry-fixture")
+        .expect("desktop entry");
+    assert!(wide[2] > 500.0, "desktop entry uses the content width");
+
+    rt.set_viewport((390.0, 844.0), 2.0);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    let (phone, _) = rt.presented("curated-entry-fixture").expect("phone entry");
+    assert!(
+        phone[2] <= 358.5,
+        "phone entry fits the mobile gutter: {phone:?}"
+    );
+    assert!(rt.find("curated-install-fixture").is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn curated_first_failure_and_empty_index_are_distinct() {
+    let data = TempDir::new("curated-first-failure-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    rt.state.source_index_url = format!(
+        "file://{}",
+        data.path().join("missing-index.json").display()
+    );
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1200.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "curated-browse");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.source_index_error.is_some() && !s.source_index_loading
+    }));
+    assert!(rt.state.source_index.is_none());
+    assert!(rt.find("curated-error").is_some());
+    assert!(rt.find("curated-retry").is_some());
+
+    let index_dir = TempDir::new("curated-empty-index");
+    let index = write_curated_index(index_dir.path(), vec![]);
+    let data = TempDir::new("curated-empty-app");
+    let mut rt = runtime(State::new(Store::at(data.path()), None));
+    browse_index(&mut rt, &index);
+    assert!(rt.state.source_index.is_some());
+    assert!(rt.state.source_index_error.is_none());
+    assert!(rt.find("curated-empty").is_some());
+}

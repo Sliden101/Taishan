@@ -4,17 +4,20 @@
 //! in adds `taishan-sync` (`src/server.rs`), which merges progress rows last-write-wins, so opening
 //! a story on another device continues exactly where this one stopped.
 
+pub mod catalog;
 pub mod net;
 pub mod plugins;
 mod prelude;
 mod progress;
 mod screens;
 pub mod server;
+pub mod source_index;
 pub mod store;
 mod ui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -34,6 +37,7 @@ use crate::plugins::{
 };
 use crate::progress::ago;
 use crate::screens::{auth_screen, shell, source_reader};
+use crate::source_index::SourceIndex;
 use crate::store::{Profile, Progress, SourceChapterRef, SourceRef, Store, now_ms};
 use crate::ui::paint;
 
@@ -85,6 +89,13 @@ enum PluginPending {
 struct PluginEvent {
     tag: PluginPending,
     result: Result<Value, String>,
+}
+
+#[derive(Clone, Default)]
+struct CuratedInstallSnapshot {
+    repositories: Vec<String>,
+    plugin_catalog: Vec<PluginMeta>,
+    plugin_origins: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -191,9 +202,18 @@ pub struct State {
     plugin_job: Latest<PluginEvent>,
     update_job: Latest<PluginEvent>,
     link_job: Latest<PluginEvent>,
+    source_index: Option<SourceIndex>,
+    source_index_fetched_at: u64,
+    source_index_fetched_url: String,
+    source_index_loading: bool,
+    source_index_error: Option<String>,
+    source_index_url: String,
+    source_index_path: PathBuf,
+    source_index_job: Latest<Result<SourceIndex, String>>,
     plugin_pending: Option<PluginPending>,
     updating: Option<String>,
     pending_source_link: Option<SourceLink>,
+    curated_install: Option<CuratedInstallSnapshot>,
     discover_repo: TextEdit,
     discover_link: TextEdit,
     library_query: TextEdit,
@@ -226,6 +246,13 @@ impl State {
         if stripped {
             let _ = plugin_host.remove("demo");
         }
+        let source_index_path = store.dir().join(source_index::INDEX_FILE);
+        let (source_index, source_index_fetched_at, source_index_fetched_url) =
+            source_index::load_cache(&source_index_path).map_or_else(
+                || (None, 0, String::new()),
+                |(index, fetched_at, url)| (Some(index), fetched_at, url),
+            );
+        let source_index_url = source_index::configured_url();
         State {
             screen,
             profile,
@@ -250,9 +277,18 @@ impl State {
             plugin_job: Latest::default(),
             update_job: Latest::default(),
             link_job: Latest::default(),
+            source_index,
+            source_index_fetched_at,
+            source_index_fetched_url,
+            source_index_loading: false,
+            source_index_error: None,
+            source_index_url,
+            source_index_path,
+            source_index_job: Latest::default(),
             plugin_pending: None,
             updating: None,
             pending_source_link: None,
+            curated_install: None,
             discover_repo: TextEdit::new(""),
             discover_link: TextEdit::new(""),
             library_query: TextEdit::new(""),
@@ -428,6 +464,64 @@ impl State {
             (base, token, device, rows),
             |(base, token, device, rows)| Api::new(base, Some(token)).sync(&device, rows),
         );
+    }
+
+    fn request_source_index(&mut self) {
+        let url = self.source_index_url.clone();
+        self.source_index_loading = true;
+        self.source_index_error = None;
+        self.source_index_job
+            .request(url, |url| source_index::fetch(&url));
+    }
+
+    fn finish_source_index(&mut self, result: Result<SourceIndex, String>) -> bool {
+        self.source_index_loading = false;
+        match result {
+            Ok(index) => {
+                let url = self.source_index_url.clone();
+                let fetched_at = now_ms();
+                if let Err(e) =
+                    source_index::save_cache(&self.source_index_path, &index, fetched_at, &url)
+                {
+                    self.notice = Some(e);
+                }
+                self.source_index = Some(index);
+                self.source_index_fetched_at = fetched_at;
+                self.source_index_fetched_url = url;
+                self.source_index_error = None;
+            }
+            Err(e) => self.source_index_error = Some(e),
+        }
+        true
+    }
+
+    fn abort_curated_install(&mut self) {
+        let Some(snapshot) = self.curated_install.take() else {
+            return;
+        };
+        self.profile.repositories = snapshot.repositories;
+        self.plugin_catalog = snapshot.plugin_catalog;
+        self.plugin_origins = snapshot.plugin_origins;
+        self.persist();
+    }
+
+    fn install_curated_source(&mut self, id: &str) {
+        let Some(entry) = self
+            .source_index
+            .as_ref()
+            .and_then(|index| index.entry(id))
+            .cloned()
+        else {
+            return;
+        };
+        if entry.status.installable() {
+            self.curated_install = Some(CuratedInstallSnapshot {
+                repositories: self.profile.repositories.clone(),
+                plugin_catalog: self.plugin_catalog.clone(),
+                plugin_origins: self.plugin_origins.clone(),
+            });
+            self.request_source_link(entry.link);
+        }
     }
 
     fn request_manifest(&mut self) {
@@ -644,6 +738,7 @@ impl State {
             } else {
                 result.errors.join(" · ")
             });
+            self.abort_curated_install();
             return;
         }
         let Some(meta) = result.plugins.iter().find(|p| p.id == link.id).cloned() else {
@@ -652,6 +747,7 @@ impl State {
             } else {
                 result.errors.join(" · ")
             });
+            self.abort_curated_install();
             return;
         };
         if !self
@@ -690,9 +786,11 @@ impl State {
             .find(|plugin| plugin.id == link.id)
         {
             if version_is_newer(&meta.version, &installed.version) {
+                self.curated_install = None;
                 self.request_update(meta);
             } else {
                 self.notice = Some(format!("{} is already installed.", meta.name));
+                self.curated_install = None;
             }
         } else {
             self.request_install(meta);
@@ -708,11 +806,15 @@ impl State {
                         match serde_json::from_value::<ManifestResult>(value) {
                             Ok(result) => self.finish_source_link(result, link),
                             Err(e) => {
-                                self.notice = Some(format!("Invalid source link answer: {e}"))
+                                self.notice = Some(format!("Invalid source link answer: {e}"));
+                                self.abort_curated_install();
                             }
                         }
                     }
-                    (Err(e), _) => self.notice = Some(e),
+                    (Err(e), _) => {
+                        self.notice = Some(e);
+                        self.abort_curated_install();
+                    }
                     (Ok(_), None) => {}
                 }
                 true
@@ -765,9 +867,15 @@ impl State {
                         });
                         self.profile.plugins.retain(|p| p.id != plugin.id);
                         self.profile.plugins.push(plugin);
+                        self.curated_install = None;
                         self.persist();
                     }
-                    Err(e) => self.notice = Some(e),
+                    Err(e) => {
+                        self.notice = Some(e);
+                        if !updated {
+                            self.abort_curated_install();
+                        }
+                    }
                 }
                 true
             }
@@ -1317,7 +1425,8 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
     s.sync.set_waker(waker.clone());
     s.plugin_job.set_waker(waker.clone());
     s.update_job.set_waker(waker.clone());
-    s.link_job.set_waker(waker);
+    s.link_job.set_waker(waker.clone());
+    s.source_index_job.set_waker(waker);
     if !s.profile.repositories.is_empty() {
         s.request_manifest();
     }
@@ -1380,6 +1489,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     if let Some(event) = s.link_job.take() {
         changed |= s.finish_plugin(event);
+    }
+    if let Some(result) = s.source_index_job.take() {
+        changed |= s.finish_source_index(result);
     }
     changed
 }
