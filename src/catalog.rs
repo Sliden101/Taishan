@@ -1,5 +1,5 @@
-//! Optional bundled catalogue. Taishan ships without seeded books; source plugins provide the
-//! library. The empty constant keeps the offline reader code paths compiling for future imports.
+//! The starter shelf: original demo serials so a fresh install opens with something to read.
+//! Source plugins add live catalogues alongside these.
 
 pub struct Chapter {
     pub title: &'static str,

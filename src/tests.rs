@@ -361,6 +361,23 @@ esac
 }
 
 #[test]
+fn a_fresh_install_opens_on_a_dark_starter_shelf() {
+    let dir = TempDir::new("fresh-install");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    assert_eq!(
+        rt.state.screen,
+        Screen::Library,
+        "the shelf is the front door"
+    );
+    assert!(rt.state.profile.dark, "first run starts dark");
+    assert!(!NOVELS.is_empty(), "the starter shelf is bundled");
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("library-search").is_some());
+    assert!(rt.find("book-lantern-road").is_some());
+}
+
+#[test]
 fn resizing_to_a_phone_switches_to_the_mobile_library() {
     let dir = TempDir::new("mobile-layout");
     let mut rt = runtime(State::new(Store::at(dir.path()), None));

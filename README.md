@@ -8,8 +8,8 @@ plugins. Built with [Rune](https://github.com/anomalyco/rune).
 
 ## Features
 
-- **Local-first library and reader.** Continue where you stopped, browse chapters, change type
-  size, and switch between paper and dark themes.
+- **Local-first library and reader.** A starter shelf opens with the app; continue where you
+  stopped, browse chapters, change type size, and switch between paper and dark themes.
 - **Accounts and sync.** `taishan-sync` stores one last-write-wins progress row per story per
   account. Signing in elsewhere restores the shelf, chapter, and scroll offset.
 - **Self-hosted.** The app talks only to the sync server and source repositories you choose.
