@@ -2163,38 +2163,8 @@ fn library(s: &State, p: Paint) -> El {
     }
     if !s.profile.source_refs.is_empty() {
         content = content.child(source_shelf(s, p));
-    } else if NOVELS.is_empty() {
-        content = content.child(
-            col()
-                .w_full()
-                .padding(28.0)
-                .gap(10.0)
-                .radius(radius::LG)
-                .fill(p.t.card)
-                .border(1.0, p.t.card_border)
-                .child(
-                    text("Your shelf is empty")
-                        .font(TextStyle::new(18.0, 650.0))
-                        .color(p.t.text),
-                )
-                .child(
-                    text("Add a source, browse its catalogue, and the first story you open will appear here.")
-                        .font(TextStyle::new(13.0, 400.0))
-                        .color(p.t.text_secondary)
-                        .wrap()
-                        .w_full(),
-                )
-                .child(
-                    primary_button_sized(
-                        "Find sources",
-                        "library-discover",
-                        p,
-                        130.0,
-                        |s: &mut State| s.screen = Screen::Discover,
-                    ),
-                ),
-        );
     }
+    content = content.child(library_sources(s, p));
     content = content.child(
         row()
             .w_full()
@@ -2233,6 +2203,126 @@ fn library(s: &State, p: Paint) -> El {
             }),
     );
     scroll_page("library-scroll", content, &s.scroll)
+}
+
+fn library_sources(s: &State, p: Paint) -> El {
+    let has_plugins = !s.profile.plugins.is_empty();
+    let mut cards = row().w_full().flex_wrap().gap(12.0);
+    for plugin in &s.profile.plugins {
+        let id = plugin.id.clone();
+        let open = plugin.clone();
+        cards = cards.child(
+            col()
+                .key(format!("library-source-{id}"))
+                .role("button")
+                .label(format!("Browse {}", plugin.name))
+                .w(250.0)
+                .h(156.0)
+                .padding(16.0)
+                .gap(10.0)
+                .radius(radius::LG)
+                .fill(p.t.card)
+                .border(1.0, p.t.card_border)
+                .hover(p.t.hover)
+                .press(p.t.press)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .on_press(move |s: &mut State| s.open_source(open.clone()))
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .child(source_cover(&plugin.name, p, 40.0, 46.0))
+                        .child(
+                            el().size(26.0, 26.0)
+                                .radius(13.0)
+                                .fill(p.accent.alpha(0.14))
+                                .center()
+                                .child(text("+").font(TextStyle::new(16.0, 600.0)).color(p.accent)),
+                        ),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    text(plugin.name.clone())
+                        .font(TextStyle::new(15.0, 650.0))
+                        .color(p.t.text)
+                        .truncate()
+                        .w_full(),
+                )
+                .child(
+                    text("Browse catalogue →")
+                        .font(TextStyle::new(11.5, 600.0))
+                        .color(p.accent),
+                ),
+        );
+    }
+    cards = cards.child(
+        col()
+            .key("library-find-sources")
+            .role("button")
+            .label("Find sources")
+            .w(250.0)
+            .h(156.0)
+            .padding(16.0)
+            .gap(10.0)
+            .radius(radius::LG)
+            .fill(p.t.control_track)
+            .border(1.0, p.t.card_border)
+            .hover(p.t.hover)
+            .press(p.t.press)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .on_press(|s: &mut State| s.screen = Screen::Discover)
+            .child(
+                el().size(40.0, 46.0)
+                    .radius(8.0)
+                    .fill(p.t.card)
+                    .border(1.0, p.t.card_border)
+                    .center()
+                    .child(
+                        text("+")
+                            .font(TextStyle::new(20.0, 500.0))
+                            .color(p.t.text_secondary),
+                    ),
+            )
+            .child(el().grow(1.0))
+            .child(
+                text(if has_plugins {
+                    "Find more sources"
+                } else {
+                    "Find sources"
+                })
+                .font(TextStyle::new(15.0, 650.0))
+                .color(p.t.text)
+                .w_full(),
+            )
+            .child(
+                text(if has_plugins {
+                    "Add a repository or install a source."
+                } else {
+                    "Add a repository, then install a source."
+                })
+                .font(TextStyle::new(11.5, 450.0))
+                .color(p.t.text_secondary)
+                .wrap()
+                .w_full(),
+            ),
+    );
+
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(if has_plugins {
+                "Add from your sources"
+            } else {
+                "Add novels from a source"
+            })
+            .font(TextStyle::new(15.0, 650.0))
+            .color(p.t.text),
+        )
+        .child(cards)
 }
 
 fn kinetic_wheel(el: El, key: &str) -> El {
@@ -3196,7 +3286,7 @@ fn source_shelf(s: &State, p: Paint) -> El {
                 .justify_between()
                 .center_y()
                 .child(
-                    text("From your sources")
+                    text("Continue reading")
                         .font(TextStyle::new(15.0, 650.0))
                         .color(p.t.text),
                 )
@@ -4326,6 +4416,32 @@ fn scene_library(s: &mut State) {
     signed_in(s);
 }
 
+fn scene_library_sources(s: &mut State) {
+    scene_library(s);
+    s.profile.source_refs.clear();
+    s.profile.progress.clear();
+    s.profile.plugins = vec![
+        InstalledPlugin {
+            id: "asurascans".into(),
+            name: "Asura Scans".into(),
+            site: "asurascans.com".into(),
+            lang: "en".into(),
+            version: "1.0.0".into(),
+            abi: 1,
+            path: String::new(),
+        },
+        InstalledPlugin {
+            id: "scribblehub".into(),
+            name: "Scribble Hub".into(),
+            site: "scribblehub.com".into(),
+            lang: "en".into(),
+            version: "1.0.0".into(),
+            abi: 1,
+            path: String::new(),
+        },
+    ];
+}
+
 fn scene_account(s: &mut State) {
     scene_library(s);
     s.screen = Screen::Account;
@@ -4380,6 +4496,7 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
         ("auth-error", scene_auth_error),
         ("auth-dark", scene_auth_dark),
         ("library", scene_library),
+        ("library-sources", scene_library_sources),
         ("account", scene_account),
         ("discover", scene_discover),
         ("offline", scene_offline),

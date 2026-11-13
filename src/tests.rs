@@ -215,6 +215,28 @@ fn auth_switches_mode_reveals_the_server_and_can_skip_signing_in() {
     assert!(matches!(rt.state.sync_state, SyncState::Local));
 }
 
+#[test]
+fn library_offers_source_cards_and_find_sources() {
+    let dir = TempDir::new("library-sources");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.screen = Screen::Library;
+    rt.state.profile.plugins.push(InstalledPlugin {
+        id: "fixture-source".into(),
+        name: "Fixture Source".into(),
+        site: "example.com".into(),
+        lang: "en".into(),
+        version: "1.0.0".into(),
+        abi: 1,
+        path: String::new(),
+    });
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert!(rt.find("library-source-fixture-source").is_some());
+    tap(&mut rt, "library-find-sources");
+    assert_eq!(rt.state.screen, Screen::Discover);
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn wheel_scrolling_coasts_after_the_gesture() {
