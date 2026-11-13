@@ -2,3 +2,5 @@
 /taishan-sync.json
 /plugin-repo/taishan-source-demo
 .DS_Store
+worker/node_modules/
+worker/.wrangler/

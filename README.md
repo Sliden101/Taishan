@@ -109,6 +109,12 @@ to the plugin's stdin and reads one JSON response from stdout. The SDK and wire 
 `taishan-sync` also accepts `--addr` and `--data`. To sync across machines, bind beyond loopback
 and enter `http://<host>:8787` on the client. Put it behind TLS before exposing it.
 
+### Cloudflare Workers
+
+`worker/` is a protocol-compatible Cloudflare Workers + D1 implementation for a free deployment.
+It serves the same API over HTTPS and uses the same client. See
+[`worker/README.md`](worker/README.md) for setup, local development, and deployment.
+
 ## Headless
 
 Every screen is a named scene. The binary can render the same tree without a display:
@@ -149,8 +155,10 @@ fresh data directory signed in and rendered `proof/e2e-b.png` at the same place.
 progress rows. They return a bearer token and the merged rows. `POST /api/sync` merges more rows
 and returns the account's full set. The newest `updated_at` wins per story.
 
-Tokens are stored server-side as BLAKE3 hashes. Passwords use a salted 4,000-round BLAKE3 chain,
-which is demo-grade; use a memory-hard KDF for a public deployment.
+The Rust server stores passwords with a salted 4,000-round BLAKE3 chain and token hashes with
+BLAKE3. The Cloudflare Worker uses PBKDF2-HMAC-SHA256 (50,000 iterations) and SHA-256 token hashes
+to fit the free-plan CPU budget. Both are demo-grade; use a memory-hard KDF for a public
+deployment.
 
 ## Project layout
 
@@ -163,6 +171,7 @@ which is demo-grade; use a memory-hard KDF for a public deployment.
 - `src/bin/taishan-source-demo.rs` — demo native source and plugin test fixture
 - `plugin-api/` — JSON protocol and SDK for plugin authors
 - `plugin-repo/` — local manifest and serving instructions
+- `worker/` — Cloudflare Workers + D1 sync server
 - `src/tests.rs`, `tests/plugins.rs` — headless UI, sync, and plugin tests
 
 ## License

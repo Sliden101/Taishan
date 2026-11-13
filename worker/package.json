@@ -1,0 +1,28 @@
+{
+  "name": "taishan-sync-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --config tests/vitest.config.mts",
+    "schema": "npx chanfana"
+  },
+  "dependencies": {
+    "chanfana": "2.8.3",
+    "hono": "4.11.1",
+    "zod": "3.25.67"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.21.3",
+    "@cloudflare/workers-types": "5.20261113.1",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.10",
+    "wrangler": "4.161.0"
+  }
+}

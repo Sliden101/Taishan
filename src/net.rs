@@ -1,9 +1,8 @@
-//! The sync protocol and its tiny HTTP client. Taishan talks to `taishan-sync`, a self-hosted server
-//! that keeps one progress row per novel per account. The client is deliberately dependency-free
-//! (std TCP) so the reader still builds anywhere a Rune window does.
+//! The sync protocol and its HTTP client. Taishan talks to `taishan-sync`, a self-hosted server
+//! that keeps one progress row per novel per account. `ureq` handles both local HTTP servers and
+//! HTTPS deployments such as Cloudflare Workers.
 
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::Read;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -147,28 +146,6 @@ pub fn normalize_base(base: &str) -> String {
     }
 }
 
-fn split_base(base: &str) -> Result<(String, u16, String), String> {
-    let rest = base
-        .strip_prefix("http://")
-        .ok_or("Taishan syncs over plain HTTP; use an http:// address")?;
-    let (authority, prefix) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, ""),
-    };
-    if authority.is_empty() {
-        return Err("The sync server address has no host".into());
-    }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && !p.contains(']') => (
-            h.to_string(),
-            p.parse::<u16>()
-                .map_err(|_| "The sync server port is not a number")?,
-        ),
-        _ => (authority.to_string(), 80),
-    };
-    Ok((host, port, prefix.to_string()))
-}
-
 /// A blocking POST. Runs on a `Latest` worker, never the UI thread.
 fn http_post(
     base: &str,
@@ -176,103 +153,36 @@ fn http_post(
     body: &[u8],
     token: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
-    let (host, port, prefix) = split_base(base)?;
-    let addr = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| format!("Could not resolve {host}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("Could not resolve {host}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4))
-        .map_err(|e| format!("Could not reach {host}:{port}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(6)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
-
-    let mut head = format!(
-        "POST {prefix}{path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
+    let url = format!("{base}{path}");
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .user_agent("Taishan/0.1")
+        .build();
+    let mut request = agent.post(&url).set("Content-Type", "application/json");
     if let Some(token) = token {
-        head.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        request = request.set("Authorization", &format!("Bearer {token}"));
     }
-    head.push_str("\r\n");
-
-    stream
-        .write_all(head.as_bytes())
-        .map_err(|e| format!("Could not send the request: {e}"))?;
-    stream
-        .write_all(body)
-        .map_err(|e| format!("Could not send the request: {e}"))?;
-
-    let mut response = Vec::with_capacity(1024);
-    stream
-        .read_to_end(&mut response)
+    let response = match request.send_bytes(body) {
+        Ok(response) => response,
+        Err(ureq::Error::Status(status, response)) => {
+            let mut bytes = Vec::new();
+            response
+                .into_reader()
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("Could not read the answer: {e}"))?;
+            return Ok((status, bytes));
+        }
+        Err(ureq::Error::Transport(error)) => {
+            return Err(format!("Could not reach {url}: {error}"));
+        }
+    };
+    let status = response.status();
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("Could not read the answer: {e}"))?;
-    parse_response(&response)
-}
-
-fn parse_response(response: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    let split = response
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("The sync server sent no complete HTTP answer")?;
-    let head = std::str::from_utf8(&response[..split])
-        .map_err(|_| "The sync server sent invalid headers")?;
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .ok_or("The sync server sent no status")?;
-    let mut body = response[split + 4..].to_vec();
-    let mut length = None;
-    let mut chunked = false;
-    for line in head.lines().skip(1) {
-        if let Some((name, value)) = line.split_once(':') {
-            let name = name.trim();
-            let value = value.trim();
-            if name.eq_ignore_ascii_case("content-length") {
-                length = value.parse::<usize>().ok();
-            } else if name.eq_ignore_ascii_case("transfer-encoding")
-                && value.eq_ignore_ascii_case("chunked")
-            {
-                chunked = true;
-            }
-        }
-    }
-    if chunked {
-        body = decode_chunked(&body)?;
-    } else if let Some(length) = length {
-        if body.len() >= length {
-            body.truncate(length);
-        }
-    }
-    Ok((status, body))
-}
-
-fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    loop {
-        let line_end = body
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .ok_or("Truncated chunked answer")?;
-        let size = std::str::from_utf8(&body[..line_end])
-            .map_err(|_| "Invalid chunk size")?
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let size = usize::from_str_radix(size, 16).map_err(|_| "Invalid chunk size")?;
-        body = &body[line_end + 2..];
-        if size == 0 {
-            return Ok(out);
-        }
-        if body.len() < size + 2 {
-            return Err("Truncated chunked answer".into());
-        }
-        out.extend_from_slice(&body[..size]);
-        body = &body[size + 2..];
-    }
+    Ok((status, bytes))
 }
 
 #[cfg(test)]
@@ -287,20 +197,8 @@ mod tests {
             "https://example.com"
         );
         assert_eq!(
-            split_base("http://localhost:9000/api").unwrap(),
-            ("localhost".into(), 9000, "/api".into())
+            normalize_base("https://taishan-sync.example.workers.dev"),
+            "https://taishan-sync.example.workers.dev"
         );
-    }
-
-    #[test]
-    fn parses_content_length_and_chunked_answers() {
-        let (status, body) =
-            parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
-        assert_eq!((status, body.as_slice()), (200, b"{}".as_slice()));
-        let (status, body) = parse_response(
-            b"HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
-        )
-        .unwrap();
-        assert_eq!((status, body), (401, b"{}".to_vec()));
     }
 }
