@@ -1,0 +1,257 @@
+//! Local-first persistence. Everything Taishan knows lives in one JSON file in the app's data
+//! folder, so the reader keeps working with the sync server down and picks up where it left off.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::net::DEFAULT_SYNC_URL;
+use crate::plugins::InstalledPlugin;
+
+pub const APP_ID: &str = "dev.taishan.reader";
+pub const PROFILE_FILE: &str = "profile.json";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Progress {
+    #[serde(default)]
+    pub chapter: usize,
+    #[serde(default)]
+    pub offset: f32,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SourceChapterRef {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub page: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SourceRef {
+    pub key: String,
+    pub plugin_id: String,
+    pub path: String,
+    pub title: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub chapters: Vec<SourceChapterRef>,
+    #[serde(default)]
+    pub page: String,
+    #[serde(default)]
+    pub total_pages: u32,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Profile {
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default = "default_server")]
+    pub server: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub dark: bool,
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f32,
+    #[serde(default)]
+    pub progress: BTreeMap<String, Progress>,
+    #[serde(default)]
+    pub last_sync_at: Option<u64>,
+    #[serde(default)]
+    pub last_sync_device: Option<String>,
+    #[serde(default)]
+    pub repositories: Vec<String>,
+    #[serde(default)]
+    pub plugins: Vec<InstalledPlugin>,
+    #[serde(default)]
+    pub source_refs: BTreeMap<String, SourceRef>,
+}
+
+fn default_server() -> String {
+    std::env::var("TAISHAN_SYNC_URL").unwrap_or_else(|_| DEFAULT_SYNC_URL.to_string())
+}
+
+fn default_font_scale() -> f32 {
+    1.0
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            username: None,
+            token: None,
+            server: default_server(),
+            device_id: String::new(),
+            device_name: String::new(),
+            dark: false,
+            font_scale: 1.0,
+            progress: BTreeMap::new(),
+            last_sync_at: None,
+            last_sync_device: None,
+            repositories: Vec::new(),
+            plugins: Vec::new(),
+            source_refs: BTreeMap::new(),
+        }
+    }
+}
+
+impl Profile {
+    pub fn ensure_identity(&mut self) {
+        if self.device_id.is_empty() {
+            self.device_id = random_hex(8);
+        }
+        if self.device_name.is_empty() {
+            self.device_name = device_name();
+        }
+        if self.font_scale <= 0.5 || self.font_scale > 2.5 {
+            self.font_scale = 1.0;
+        }
+        if self.server.trim().is_empty() {
+            self.server = DEFAULT_SYNC_URL.to_string();
+        }
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.username.is_some() && self.token.is_some()
+    }
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    /// `TAISHAN_DATA_DIR` wins, so tests and screenshots never touch a real profile.
+    pub fn from_env() -> Store {
+        let dir = std::env::var_os("TAISHAN_DATA_DIR")
+            .map(PathBuf::from)
+            .or_else(|| rune::dirs::AppDirs::new(APP_ID).map(|d| d.data().to_path_buf()))
+            .unwrap_or_else(|| std::env::temp_dir().join(APP_ID));
+        Self { dir }
+    }
+
+    pub fn at(dir: impl AsRef<Path>) -> Store {
+        Self {
+            dir: dir.as_ref().to_path_buf(),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.dir.join(PROFILE_FILE)
+    }
+
+    /// Reads the profile. A missing file is a fresh device; an unreadable one is moved aside
+    /// rather than overwritten, so a bad write never silently eats someone's reading history.
+    pub fn load(&self) -> (Profile, Option<String>) {
+        let path = self.path();
+        match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Profile>(&bytes) {
+                Ok(mut profile) => {
+                    profile.ensure_identity();
+                    (profile, None)
+                }
+                Err(e) => {
+                    let aside = path.with_extension(format!("corrupt-{}", now_ms()));
+                    let _ = fs::rename(&path, &aside);
+                    (
+                        Profile::default(),
+                        Some(format!(
+                            "Stored settings were unreadable ({e}); keeping a copy at {}",
+                            aside.display()
+                        )),
+                    )
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Profile::default(), None),
+            Err(e) => (
+                Profile::default(),
+                Some(format!("Could not read {}: {e}", path.display())),
+            ),
+        }
+    }
+
+    pub fn save(&self, profile: &Profile) -> Result<(), String> {
+        fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("Could not create {}: {e}", self.dir.display()))?;
+        let path = self.path();
+        let tmp = path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec_pretty(profile)
+            .map_err(|e| format!("Could not encode settings: {e}"))?;
+        fs::write(&tmp, bytes).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&path);
+            fs::rename(&tmp, &path)
+                .map_err(|_| format!("Could not replace {}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    if getrandom::fill(&mut buf).is_ok() {
+        return hex(&buf);
+    }
+    // A machine without an entropy source can still get a stable-enough id for local files.
+    let mut seed = format!(
+        "{}-{}-{}",
+        now_ms(),
+        std::process::id(),
+        std::thread::current().name().unwrap_or("main")
+    );
+    for _ in 0..bytes {
+        seed = blake3::hash(seed.as_bytes()).to_hex().to_string();
+    }
+    seed[..bytes * 2].to_string()
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(DIGITS[(b >> 4) as usize] as char);
+        out.push(DIGITS[(b & 0xf) as usize] as char);
+    }
+    out
+}
+
+fn device_name() -> String {
+    std::env::var("TAISHAN_DEVICE_NAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("HOSTNAME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            std::env::var("COMPUTERNAME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "This device".to_string())
+}

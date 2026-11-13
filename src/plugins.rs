@@ -1,0 +1,409 @@
+//! Native source plugins: a repository manifest points at one executable per platform. Taishan
+//! downloads it, marks it executable, and talks to it with one JSON request per process.
+//!
+//! A plugin is ordinary Rust (or any language) as long as it implements the stdin/stdout protocol
+//! in `taishan-plugin-api`. The process boundary keeps a bad source from taking down the reader and
+//! means there is no Rust ABI to stabilize.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use taishan_plugin_api::{Request, Response};
+
+pub const ABI_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PluginMeta {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub site: String,
+    #[serde(default)]
+    pub lang: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub abi: u32,
+    #[serde(default)]
+    pub binary: Option<String>,
+    #[serde(default)]
+    pub binaries: BTreeMap<String, String>,
+}
+
+impl PluginMeta {
+    pub fn binary_url(&self) -> Option<&str> {
+        if let Some(binary) = self.binary.as_deref().filter(|b| !b.is_empty()) {
+            return Some(binary);
+        }
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        let arch_short = match arch {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        for key in [
+            format!("{os}-{arch}"),
+            format!("{os}-{arch_short}"),
+            format!("{os}/{arch}"),
+            format!("{os}/{arch_short}"),
+        ] {
+            if let Some(url) = self.binaries.get(&key) {
+                return Some(url);
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct InstalledPlugin {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub site: String,
+    #[serde(default)]
+    pub lang: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub abi: u32,
+    /// Kept for diagnostics; the host can always derive the executable path from the ID.
+    #[serde(default)]
+    pub path: String,
+}
+
+impl InstalledPlugin {
+    pub fn from_meta(meta: &PluginMeta, path: PathBuf) -> InstalledPlugin {
+        InstalledPlugin {
+            id: meta.id.clone(),
+            name: meta.name.clone(),
+            site: meta.site.clone(),
+            lang: meta.lang.clone(),
+            version: meta.version.clone(),
+            abi: meta.abi,
+            path: path.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ManifestResult {
+    pub plugins: Vec<PluginMeta>,
+    pub errors: Vec<String>,
+}
+
+pub struct PluginHost {
+    dir: PathBuf,
+}
+
+impl PluginHost {
+    pub fn new(dir: impl Into<PathBuf>) -> PluginHost {
+        PluginHost { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn plugin_path(&self, id: &str) -> PathBuf {
+        self.dir
+            .join(id)
+            .join(format!("plugin{}", std::env::consts::EXE_SUFFIX))
+    }
+
+    /// Downloads the manifest from one or more repository URLs. `file://` and plain paths are
+    /// accepted too, which keeps the tests and local plugin development offline.
+    pub fn fetch_manifests(&self, urls: &[String]) -> ManifestResult {
+        let mut result = ManifestResult::default();
+        let mut seen = BTreeMap::<String, PluginMeta>::new();
+        for url in urls {
+            match fetch_text(url) {
+                Ok(body) => match parse_manifest(&body) {
+                    Ok(plugins) => {
+                        for plugin in plugins {
+                            if plugin.abi == 0 || plugin.abi == ABI_VERSION {
+                                seen.insert(plugin.id.clone(), plugin);
+                            } else {
+                                result.errors.push(format!(
+                                    "{}: plugin {} needs ABI {}, Taishan speaks {ABI_VERSION}",
+                                    plugin.name, plugin.id, plugin.abi
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => result.errors.push(format!("{url}: {e}")),
+                },
+                Err(e) => result.errors.push(format!("{url}: {e}")),
+            }
+        }
+        result.plugins = seen.into_values().collect();
+        result
+    }
+
+    /// Downloads a plugin executable and installs it under `<data>/plugins/<id>/plugin`.
+    pub fn install(&self, meta: &PluginMeta) -> Result<InstalledPlugin, String> {
+        validate_id(&meta.id)?;
+        if meta.abi != 0 && meta.abi != ABI_VERSION {
+            return Err(format!(
+                "{} needs plugin ABI {}, Taishan speaks {ABI_VERSION}",
+                meta.name, meta.abi
+            ));
+        }
+        let url = meta
+            .binary_url()
+            .ok_or_else(|| format!("{} has no binary for this platform", meta.name))?;
+        let bytes = fetch_bytes(url)?;
+        if bytes.is_empty() {
+            return Err(format!("{} downloaded an empty binary", meta.name));
+        }
+        self.install_bytes(meta, &bytes)
+    }
+
+    pub fn install_bytes(
+        &self,
+        meta: &PluginMeta,
+        bytes: &[u8],
+    ) -> Result<InstalledPlugin, String> {
+        validate_id(&meta.id)?;
+        let dir = self.dir.join(&meta.id);
+        fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+        let path = self.plugin_path(&meta.id);
+        fs::write(&path, bytes).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("Could not make {} executable: {e}", path.display()))?;
+        }
+        Ok(InstalledPlugin::from_meta(meta, path))
+    }
+
+    /// Installs the demo source that ships beside the Taishan executable.
+    pub fn install_demo(&self) -> Result<InstalledPlugin, String> {
+        let source = demo_binary_path().ok_or(
+            "The demo source binary is not next to Taishan. Build it with `cargo build -p taishan`.",
+        )?;
+        let bytes =
+            fs::read(&source).map_err(|e| format!("Could not read {}: {e}", source.display()))?;
+        let meta = PluginMeta {
+            id: "demo".into(),
+            name: "Taishan Demo Source".into(),
+            site: "https://example.invalid".into(),
+            lang: "English".into(),
+            version: "1.0.0".into(),
+            abi: ABI_VERSION,
+            binary: None,
+            binaries: BTreeMap::new(),
+        };
+        self.install_bytes(&meta, &bytes)
+    }
+
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        validate_id(id)?;
+        let dir = self.dir.join(id);
+        if dir.exists() {
+            fs::remove_dir_all(&dir)
+                .map_err(|e| format!("Could not remove {}: {e}", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Runs one request in a fresh plugin process. Plugins are trusted code; the process boundary
+    /// is for isolation and a clean ABI, not a sandbox.
+    pub fn call(&self, id: &str, request: &Request) -> Result<Value, String> {
+        validate_id(id)?;
+        let path = self.plugin_path(id);
+        if !path.is_file() {
+            return Err(format!("Source {id} is not installed"));
+        }
+        let payload = serde_json::to_vec(request)
+            .map_err(|e| format!("Could not encode plugin request: {e}"))?;
+        let mut child = Command::new(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Could not start {}: {e}", path.display()))?;
+        if let Some(stdin) = child.stdin.as_mut() {
+            stdin
+                .write_all(&payload)
+                .map_err(|e| format!("Could not send the plugin request: {e}"))?;
+        }
+        drop(child.stdin.take());
+        // Drain both pipes while the plugin runs: a long chapter can exceed the pipe buffer.
+        let mut stdout_pipe = child.stdout.take();
+        let mut stderr_pipe = child.stderr.take();
+        let stdout_thread = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(pipe) = stdout_pipe.as_mut() {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        });
+        let stderr_thread = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(pipe) = stderr_pipe.as_mut() {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        });
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if started.elapsed() > Duration::from_secs(25) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("Plugin {id} timed out"));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) => return Err(format!("Plugin {id} did not finish: {e}")),
+            }
+        }
+        let _ = child.wait();
+        let stdout =
+            String::from_utf8_lossy(&stdout_thread.join().unwrap_or_default()).into_owned();
+        let stderr =
+            String::from_utf8_lossy(&stderr_thread.join().unwrap_or_default()).into_owned();
+        let response: Response = serde_json::from_str(stdout.trim()).map_err(|e| {
+            let detail = stderr.trim();
+            if detail.is_empty() {
+                format!("Plugin {id} returned an invalid response: {e}")
+            } else {
+                format!("Plugin {id} returned an invalid response: {e} ({detail})")
+            }
+        })?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| format!("Plugin {id} failed")));
+        }
+        Ok(response.data)
+    }
+}
+
+pub fn demo_binary_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let name = format!("taishan-source-demo{}", std::env::consts::EXE_SUFFIX);
+    let path = dir.join(name);
+    path.is_file().then_some(path)
+}
+
+fn validate_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!("Invalid plugin id {id:?}"));
+    }
+    Ok(())
+}
+
+fn parse_manifest(body: &str) -> Result<Vec<PluginMeta>, String> {
+    let value: Value = serde_json::from_str(body).map_err(|e| format!("Invalid manifest: {e}"))?;
+    let list = if value.is_array() {
+        value
+    } else {
+        value
+            .get("plugins")
+            .cloned()
+            .ok_or("Manifest has no plugin list")?
+    };
+    serde_json::from_value(list).map_err(|e| format!("Invalid plugin entry: {e}"))
+}
+
+fn fetch_text(url: &str) -> Result<String, String> {
+    if let Some(path) = local_path(url) {
+        return fs::read_to_string(&path)
+            .map_err(|e| format!("Could not read {}: {e}", path.display()));
+    }
+    let response = agent()
+        .get(url)
+        .call()
+        .map_err(|e| format!("Could not fetch {url}: {e}"))?;
+    response
+        .into_string()
+        .map_err(|e| format!("Could not read {url}: {e}"))
+}
+
+fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    if let Some(path) = local_path(url) {
+        return fs::read(&path).map_err(|e| format!("Could not read {}: {e}", path.display()));
+    }
+    let response = agent()
+        .get(url)
+        .call()
+        .map_err(|e| format!("Could not fetch {url}: {e}"))?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Could not read {url}: {e}"))?;
+    Ok(bytes)
+}
+
+fn local_path(url: &str) -> Option<PathBuf> {
+    if let Some(path) = url.strip_prefix("file://") {
+        return Some(PathBuf::from(path));
+    }
+    if !url.contains("://") && Path::new(url).is_file() {
+        return Some(PathBuf::from(url));
+    }
+    None
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(20))
+        .user_agent("Taishan/0.1 (+native source plugins)")
+        .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_accepts_an_array_or_a_plugins_object() {
+        let array = r#"[{"id":"a","name":"A","abi":1,"binary":"file:///tmp/a"}]"#;
+        assert_eq!(parse_manifest(array).unwrap()[0].id, "a");
+        let object = r#"{"plugins":[{"id":"b","name":"B","abi":1}]}"#;
+        assert_eq!(parse_manifest(object).unwrap()[0].id, "b");
+    }
+
+    #[test]
+    fn platform_binary_selection_handles_short_arch_names() {
+        let meta = PluginMeta {
+            id: "x".into(),
+            name: "X".into(),
+            site: String::new(),
+            lang: String::new(),
+            version: String::new(),
+            abi: 1,
+            binary: None,
+            binaries: BTreeMap::from([(
+                format!("{}-x64", std::env::consts::OS),
+                "https://example.com/x".into(),
+            )]),
+        };
+        if std::env::consts::ARCH == "x86_64" {
+            assert_eq!(meta.binary_url(), Some("https://example.com/x"));
+        }
+    }
+
+    #[test]
+    fn plugin_ids_cannot_escape_the_plugins_folder() {
+        assert!(validate_id("../evil").is_err());
+        assert!(validate_id("good_source").is_ok());
+    }
+}

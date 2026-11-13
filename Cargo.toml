@@ -1,0 +1,40 @@
+[workspace]
+members = ["plugin-api"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[package]
+name = "taishan"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "A web serial reader with accounts, cross-device sync, and native source plugins"
+default-run = "taishan"
+
+[lib]
+name = "taishan"
+path = "src/lib.rs"
+
+[[bin]]
+name = "taishan"
+path = "src/main.rs"
+
+[[bin]]
+name = "taishan-sync"
+path = "src/bin/taishan-sync.rs"
+
+[[bin]]
+name = "taishan-source-demo"
+path = "src/bin/taishan-source-demo.rs"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b" }
+taishan-plugin-api = { path = "plugin-api" }
+ureq = { version = "2.12", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+blake3 = "1"
+getrandom = "0.3"

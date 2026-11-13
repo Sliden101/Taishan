@@ -1,0 +1,584 @@
+//! `taishan-sync`: the small self-hosted server behind Taishan's cross-device progress. Accounts,
+//! bearer sessions and last-write-wins progress rows, stored in one JSON file.
+//!
+//! It is intentionally a demo server: plain HTTP, no TLS (put it behind a reverse proxy), and a
+//! salted, stretched BLAKE3 password hash rather than a memory-hard KDF. It is small enough to
+//! read in one sitting, which is the point.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::net::{AuthRequest, ProgressRow, SyncReply, SyncRequest};
+use crate::store::{hex, now_ms, random_hex};
+
+const MAX_BODY: usize = 512 * 1024;
+const HASH_ROUNDS: u32 = 4_000;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct User {
+    salt: String,
+    hash: String,
+    #[serde(default)]
+    progress: BTreeMap<String, ProgressRow>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Db {
+    #[serde(default)]
+    users: BTreeMap<String, User>,
+    /// Hash of the bearer token -> username. Tokens themselves are never stored.
+    #[serde(default)]
+    sessions: BTreeMap<String, String>,
+}
+
+pub struct SyncServer {
+    pub addr: SocketAddr,
+    shutdown: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl SyncServer {
+    /// Binds first, so `127.0.0.1:0` gives a ready address for tests.
+    pub fn start(addr: &str, data_path: impl Into<PathBuf>) -> Result<SyncServer, String> {
+        let listener =
+            TcpListener::bind(addr).map_err(|e| format!("Could not bind {addr}: {e}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| format!("Could not read the bound address: {e}"))?;
+        let path: PathBuf = data_path.into();
+        let db = Arc::new(Mutex::new(load_db(&path)?));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("Could not make the listener non-blocking: {e}"))?;
+
+        let flag = shutdown.clone();
+        let join = thread::Builder::new()
+            .name("taishan-sync".into())
+            .spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let db = db.clone();
+                            let path = path.clone();
+                            let _ = thread::Builder::new()
+                                .name("taishan-sync-conn".into())
+                                .spawn(move || handle_connection(stream, db, path));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(15))
+                        }
+                        Err(e) => {
+                            eprintln!("taishan-sync: accept failed: {e}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("Could not start the sync thread: {e}"))?;
+
+        Ok(SyncServer {
+            addr,
+            shutdown,
+            join: Some(join),
+        })
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn stop(mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for SyncServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn load_db(path: &PathBuf) -> Result<Db, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{} is not valid sync data: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Db::default()),
+        Err(e) => Err(format!("Could not read {}: {e}", path.display())),
+    }
+}
+
+fn save_db(path: &PathBuf, db: &Db) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let bytes =
+        serde_json::to_vec_pretty(db).map_err(|e| format!("Could not encode sync data: {e}"))?;
+    fs::write(&tmp, bytes).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(path);
+        fs::rename(&tmp, path).map_err(|_| format!("Could not replace {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn password_hash(password: &str, salt: &str) -> String {
+    let mut state = blake3::derive_key(
+        "dev.taishan.reader sync password v1",
+        format!("{salt}:{password}").as_bytes(),
+    );
+    for _ in 0..HASH_ROUNDS {
+        state = *blake3::keyed_hash(&state, b"taishan-sync").as_bytes();
+    }
+    hex(&state)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn token_hash(token: &str) -> String {
+    blake3::hash(format!("taishan-sync-token:{token}").as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+struct Request {
+    method: String,
+    path: String,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = stream.read(&mut chunk).map_err(|e| format!("read: {e}"))?;
+        if n == 0 {
+            return Err("empty request".into());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > MAX_BODY + 64 * 1024 {
+            return Err("request too large".into());
+        }
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = i;
+            break;
+        }
+    }
+    let head = std::str::from_utf8(&buf[..header_end]).map_err(|_| "headers are not UTF-8")?;
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().ok_or("no request line")?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().ok_or("no method")?.to_string();
+    let target = parts.next().ok_or("no path")?.to_string();
+    let path = target.split('?').next().unwrap_or(&target).to_string();
+    let mut headers = BTreeMap::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+    let length = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if length > MAX_BODY {
+        return Err("request body too large".into());
+    }
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < length {
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| format!("read body: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+        if body.len() > MAX_BODY {
+            return Err("request body too large".into());
+        }
+    }
+    body.truncate(length);
+    Ok(Request {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
+    let reason = match status {
+        200 => "OK",
+        201 => "Created",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        _ => "Internal Server Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn json_response(stream: &mut TcpStream, status: u16, value: &impl Serialize) {
+    let body =
+        serde_json::to_vec(value).unwrap_or_else(|_| br#"{"error":"encoding failed"}"#.to_vec());
+    respond(stream, status, &body);
+}
+
+fn error(stream: &mut TcpStream, status: u16, message: impl Into<String>) {
+    json_response(
+        stream,
+        status,
+        &serde_json::json!({ "error": message.into() }),
+    );
+}
+
+fn bearer(req: &Request) -> Option<&str> {
+    req.headers.get("authorization")?.strip_prefix("Bearer ")
+}
+
+fn clean_rows(rows: Vec<ProgressRow>) -> Vec<ProgressRow> {
+    rows.into_iter()
+        .filter(|r| {
+            !r.novel_id.is_empty()
+                && r.novel_id.len() <= 80
+                && r.chapter <= 100_000
+                && r.offset.is_finite()
+        })
+        .map(|mut r| {
+            r.offset = r.offset.clamp(0.0, 1.0);
+            if r.updated_at == 0 {
+                r.updated_at = now_ms();
+            }
+            r
+        })
+        .take(1_000)
+        .collect()
+}
+
+fn merge(user: &mut User, rows: Vec<ProgressRow>, device: &str) {
+    for mut row in clean_rows(rows) {
+        let newer = user
+            .progress
+            .get(&row.novel_id)
+            .is_none_or(|old| row.updated_at > old.updated_at);
+        if newer {
+            row.device = device.chars().take(80).collect();
+            user.progress.insert(row.novel_id.clone(), row);
+        }
+    }
+}
+
+fn rows(user: &User) -> Vec<ProgressRow> {
+    user.progress.values().cloned().collect()
+}
+
+fn reply(user: &User, token: Option<String>) -> SyncReply {
+    SyncReply {
+        username: String::new(),
+        token,
+        progress: rows(user),
+        synced_at: now_ms(),
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
+    let req = match read_request(&mut stream) {
+        Ok(req) => req,
+        Err(e) => {
+            error(&mut stream, 400, e);
+            return;
+        }
+    };
+
+    if req.method == "GET" && req.path == "/api/health" {
+        json_response(
+            &mut stream,
+            200,
+            &serde_json::json!({ "ok": true, "service": "taishan-sync" }),
+        );
+        return;
+    }
+
+    let body = match req.method.as_str() {
+        "POST" => req.body.clone(),
+        _ => {
+            error(&mut stream, 405, "Use POST for this endpoint");
+            return;
+        }
+    };
+
+    match req.path.as_str() {
+        "/api/register" => {
+            let auth: AuthRequest = match serde_json::from_slice(&body) {
+                Ok(a) => a,
+                Err(e) => return error(&mut stream, 400, format!("Invalid request: {e}")),
+            };
+            let username = auth.username.trim().to_ascii_lowercase();
+            if !(3..=32).contains(&username.len())
+                || !username
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return error(
+                    &mut stream,
+                    400,
+                    "Username must be 3–32 letters, digits, _ or -",
+                );
+            }
+            if auth.password.chars().count() < 8 {
+                return error(&mut stream, 400, "Password must be at least 8 characters");
+            }
+            let mut guard = match db.lock() {
+                Ok(g) => g,
+                Err(_) => return error(&mut stream, 500, "Sync storage is unavailable"),
+            };
+            if guard.users.contains_key(&username) {
+                return error(&mut stream, 409, "That username is taken");
+            }
+            let salt = random_hex(16);
+            let hash = password_hash(&auth.password, &salt);
+            let mut user = User {
+                salt,
+                hash,
+                progress: BTreeMap::new(),
+            };
+            merge(&mut user, auth.progress, &auth.device);
+            let token = random_hex(32);
+            guard.users.insert(username.clone(), user);
+            guard.sessions.insert(token_hash(&token), username.clone());
+            let user = guard.users.get(&username).cloned().unwrap_or_default();
+            if let Err(e) = save_db(&path, &guard) {
+                eprintln!("taishan-sync: {e}");
+                return error(&mut stream, 500, "Could not save the new account");
+            }
+            let mut reply = reply(&user, Some(token));
+            reply.username = username;
+            json_response(&mut stream, 201, &reply);
+        }
+        "/api/login" => {
+            let auth: AuthRequest = match serde_json::from_slice(&body) {
+                Ok(a) => a,
+                Err(e) => return error(&mut stream, 400, format!("Invalid request: {e}")),
+            };
+            let username = auth.username.trim().to_ascii_lowercase();
+            let mut guard = match db.lock() {
+                Ok(g) => g,
+                Err(_) => return error(&mut stream, 500, "Sync storage is unavailable"),
+            };
+            let Some(existing) = guard.users.get(&username).cloned() else {
+                return error(&mut stream, 401, "Incorrect username or password");
+            };
+            let candidate = password_hash(&auth.password, &existing.salt);
+            if !same(&candidate, &existing.hash) {
+                return error(&mut stream, 401, "Incorrect username or password");
+            }
+            let token = random_hex(32);
+            let Some(user) = guard.users.get_mut(&username) else {
+                return error(&mut stream, 500, "Account disappeared");
+            };
+            merge(user, auth.progress, &auth.device);
+            let user = user.clone();
+            guard.sessions.insert(token_hash(&token), username.clone());
+            if let Err(e) = save_db(&path, &guard) {
+                eprintln!("taishan-sync: {e}");
+                return error(&mut stream, 500, "Could not save the session");
+            }
+            let mut reply = reply(&user, Some(token));
+            reply.username = username;
+            json_response(&mut stream, 200, &reply);
+        }
+        "/api/sync" => {
+            let Some(token) = bearer(&req).map(str::to_string) else {
+                return error(&mut stream, 401, "Sign in to sync");
+            };
+            let sync: SyncRequest = match serde_json::from_slice(&body) {
+                Ok(s) => s,
+                Err(e) => return error(&mut stream, 400, format!("Invalid request: {e}")),
+            };
+            let mut guard = match db.lock() {
+                Ok(g) => g,
+                Err(_) => return error(&mut stream, 500, "Sync storage is unavailable"),
+            };
+            let Some(username) = guard.sessions.get(&token_hash(&token)).cloned() else {
+                return error(&mut stream, 401, "This session has expired; sign in again");
+            };
+            let Some(user) = guard.users.get_mut(&username) else {
+                return error(&mut stream, 401, "This account no longer exists");
+            };
+            merge(user, sync.progress, &sync.device);
+            let user = user.clone();
+            if let Err(e) = save_db(&path, &guard) {
+                eprintln!("taishan-sync: {e}");
+                return error(&mut stream, 500, "Progress was not saved");
+            }
+            let mut reply = reply(&user, None);
+            reply.username = username;
+            json_response(&mut stream, 200, &reply);
+        }
+        _ => error(&mut stream, 404, "No such endpoint"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Api;
+
+    fn temp_path(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("taishan-sync-test-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&dir);
+        dir.join("sync.json")
+    }
+
+    #[test]
+    fn accounts_sync_both_ways_and_last_write_wins() {
+        let path = temp_path("roundtrip");
+        let server = SyncServer::start("127.0.0.1:0", path.clone()).expect("server");
+        let base = server.url();
+
+        let alice = Api::new(&base, None);
+        let first = alice
+            .register(
+                "alice",
+                "correct horse",
+                "laptop",
+                vec![ProgressRow {
+                    novel_id: "lantern".into(),
+                    chapter: 2,
+                    offset: 0.4,
+                    updated_at: 1000,
+                    device: String::new(),
+                }],
+            )
+            .expect("register");
+        assert_eq!(first.progress.len(), 1);
+        let token = first.token.expect("token");
+        let laptop = Api::new(&base, Some(token.clone()));
+
+        let second = laptop
+            .sync(
+                "laptop",
+                vec![ProgressRow {
+                    novel_id: "lantern".into(),
+                    chapter: 3,
+                    offset: 0.1,
+                    updated_at: 3000,
+                    device: String::new(),
+                }],
+            )
+            .expect("sync");
+        assert_eq!(second.progress[0].chapter, 3);
+        assert_eq!(second.progress[0].device, "laptop");
+
+        // A second device's older row loses; its newer row for another novel lands.
+        let phone = Api::new(&base, Some(token.clone()));
+        let phone_reply = phone
+            .login(
+                "alice",
+                "correct horse",
+                "phone",
+                vec![
+                    ProgressRow {
+                        novel_id: "lantern".into(),
+                        chapter: 1,
+                        offset: 0.0,
+                        updated_at: 500,
+                        device: String::new(),
+                    },
+                    ProgressRow {
+                        novel_id: "signal".into(),
+                        chapter: 1,
+                        offset: 0.25,
+                        updated_at: 4000,
+                        device: String::new(),
+                    },
+                ],
+            )
+            .expect("login");
+        let lantern = phone_reply
+            .progress
+            .iter()
+            .find(|r| r.novel_id == "lantern")
+            .expect("lantern");
+        assert_eq!(
+            lantern.chapter, 3,
+            "the older position never overwrites the newer one"
+        );
+        assert_eq!(lantern.device, "laptop");
+        let signal = phone_reply
+            .progress
+            .iter()
+            .find(|r| r.novel_id == "signal")
+            .expect("signal");
+        assert_eq!(signal.device, "phone");
+
+        assert_eq!(
+            phone
+                .login("alice", "wrong password", "x", vec![])
+                .unwrap_err(),
+            "Incorrect username or password"
+        );
+        let anonymous = Api::new(&base, None);
+        assert_eq!(anonymous.sync("x", vec![]).unwrap_err(), "Not signed in");
+
+        let persisted: Db = serde_json::from_slice(&fs::read(&path).expect("saved")).expect("json");
+        assert!(persisted.users.contains_key("alice"));
+        assert_eq!(persisted.users["alice"].progress.len(), 2);
+        drop(server);
+
+        // Accounts and sessions survive a restart.
+        let server = SyncServer::start("127.0.0.1:0", path.clone()).expect("restart");
+        let resumed = Api::new(server.url(), Some(token));
+        let again = resumed
+            .sync("laptop", vec![])
+            .expect("old token still valid");
+        assert_eq!(again.username, "alice");
+        assert_eq!(again.progress.len(), 2);
+        drop(resumed);
+        drop(server);
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}

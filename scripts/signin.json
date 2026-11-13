@@ -1,0 +1,9 @@
+{"events": [
+  {"t": 0.20, "type": "tap", "key": "mode-create", "hold": 0.03},
+  {"t": 0.45, "type": "tap", "key": "auth-username", "hold": 0.03},
+  {"t": 0.55, "type": "type", "text": "wren"},
+  {"t": 1.00, "type": "tap", "key": "auth-password", "hold": 0.03},
+  {"t": 1.10, "type": "type", "text": "lanternlight"},
+  {"t": 2.10, "type": "tap", "key": "auth-submit", "hold": 0.03},
+  {"t": 3.00, "type": "mark", "name": "end"}
+]}

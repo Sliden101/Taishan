@@ -1,0 +1,8 @@
+{ pkgs ? import <nixpkgs> { } }:
+let
+  libs = with pkgs; [ libxkbcommon wayland vulkan-loader ];
+in
+pkgs.mkShell {
+  packages = libs;
+  LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath libs;
+}
