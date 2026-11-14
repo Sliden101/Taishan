@@ -242,7 +242,15 @@ fn source_book_tile(s: &State, p: Paint, reference: &SourceRef, width: f32) -> E
     });
     let cover_h = width * 1.42;
     let small = width < 130.0;
-    let mut cover = source_cover(&reference.title, p, width, cover_h);
+    let mut cover = book_cover(
+        &reference.title,
+        reference.cover.as_deref(),
+        &reference.plugin_id,
+        s,
+        p,
+        width,
+        cover_h,
+    );
     if unread > 0 {
         let badge = if unread > 99 {
             "99+".to_string()

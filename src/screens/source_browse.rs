@@ -99,7 +99,15 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                 .source_refs
                 .get(&key)
                 .is_some_and(|r| r.in_library);
-            let mut cover = source_cover(&novel.name, p, 48.0, 58.0);
+            let mut cover = book_cover(
+                &novel.name,
+                novel.cover.as_deref(),
+                &plugin.id,
+                s,
+                p,
+                48.0,
+                58.0,
+            );
             if in_library {
                 cover = cover.opacity(0.55).child(
                     el().key(format!("source-in-library-{index}"))
@@ -160,6 +168,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                         let plugin_id = plugin.id.clone();
                         let path = novel.path.clone();
                         let title = novel.name.clone();
+                        let cover = novel.cover.clone();
                         el().key(format!("source-library-toggle-{index}"))
                             .role("switch")
                             .label("In library")
@@ -177,7 +186,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                             .cursor(Cursor::Pointer)
                             .focusable(true)
                             .on_press(move |s: &mut State| {
-                                s.toggle_source_library(&plugin_id, &path, &title)
+                                s.toggle_source_library(&plugin_id, &path, &title, cover.as_deref())
                             })
                             .child(
                                 text(if in_library { "✓" } else { "+" })

@@ -2,6 +2,7 @@ import { ApiException, fromHono } from "chanfana";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { Health } from "./endpoints/health";
+import { coverProxy } from "./endpoints/cover";
 import { fetchProxy } from "./endpoints/fetch";
 import { Login } from "./endpoints/login";
 import { Register } from "./endpoints/register";
@@ -65,5 +66,6 @@ openapi.post("/api/register", Register);
 openapi.post("/api/login", Login);
 openapi.post("/api/sync", Sync);
 app.post("/api/fetch", fetchProxy);
+app.get("/api/cover", coverProxy);
 
 export default app;

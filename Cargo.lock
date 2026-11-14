@@ -3611,6 +3611,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "taishan-source-asianhobbyist"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+ "urlencoding",
+]
+
+[[package]]
 name = "taishan-source-asurascans"
 version = "0.1.0"
 dependencies = [
@@ -3622,9 +3633,123 @@ dependencies = [
 ]
 
 [[package]]
+name = "taishan-source-chrysanthemumgarden"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+]
+
+[[package]]
 name = "taishan-source-fixture"
 version = "0.1.0"
 dependencies = [
+ "taishan-plugin-api",
+]
+
+[[package]]
+name = "taishan-source-lightnovelworld"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+ "urlencoding",
+]
+
+[[package]]
+name = "taishan-source-novelbin"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+]
+
+[[package]]
+name = "taishan-source-novelbuddy"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+ "urlencoding",
+]
+
+[[package]]
+name = "taishan-source-novelhall"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+ "urlencoding",
+]
+
+[[package]]
+name = "taishan-source-novelhi"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+ "urlencoding",
+]
+
+[[package]]
+name = "taishan-source-royalroad"
+version = "0.1.0"
+dependencies = [
+ "ego-tree",
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+ "urlencoding",
+]
+
+[[package]]
+name = "taishan-source-scribblehub"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+ "urlencoding",
+]
+
+[[package]]
+name = "taishan-source-skythewood"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "taishan-plugin-api",
+]
+
+[[package]]
+name = "taishan-source-tensurafan"
+version = "0.1.0"
+dependencies = [
+ "scraper",
+ "serde",
+ "serde_json",
+ "taishan-plugin-api",
+ "urlencoding",
+]
+
+[[package]]
+name = "taishan-source-wanderinginn"
+version = "0.1.0"
+dependencies = [
+ "scraper",
  "taishan-plugin-api",
 ]
 

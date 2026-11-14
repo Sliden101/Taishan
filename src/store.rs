@@ -43,6 +43,8 @@ pub struct SourceRef {
     #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
     pub chapters: Vec<SourceChapterRef>,
     #[serde(default)]
     pub page: String,

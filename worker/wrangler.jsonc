@@ -5,7 +5,7 @@
 	"upload_source_maps": true,
 	"vars": {
 		"WEB_ORIGINS": "http://localhost:8000,http://127.0.0.1:8000,https://taishan-ckw.pages.dev",
-		"SOURCE_HOSTS": "{\"asurascans\":[\"api.asurascans.com\",\"asurascans.com\"]}",
+		"SOURCE_HOSTS": "{\"asurascans\":[\"api.asurascans.com\",\"asurascans.com\",\"cdn.asurascans.com\"]}",
 		"SOURCE_HEADERS": "{\"asurascans\":{\"Referer\":\"https://asurascans.com/\",\"Origin\":\"https://asurascans.com\"}}"
 	},
 	"observability": {

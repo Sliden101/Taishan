@@ -1,5 +1,6 @@
 use crate::prelude::*;
 use crate::ui::theme::*;
+use rune::SurfaceFit;
 
 pub(crate) fn card_section(p: Paint, title: &str, body: El) -> El {
     col()
@@ -51,4 +52,31 @@ pub(crate) fn source_cover(name: &str, p: Paint, width: f32, height: f32) -> El 
                 .font(TextStyle::new(width * 0.34, 800.0))
                 .color(p.cover_ink),
         )
+}
+
+/// A source cover with the generated gradient underneath. The gradient stays visible while the
+/// image downloads or when it fails, so a card never collapses to an empty rectangle.
+pub(crate) fn book_cover(
+    name: &str,
+    cover: Option<&str>,
+    source: &str,
+    s: &State,
+    p: Paint,
+    width: f32,
+    height: f32,
+) -> El {
+    let fallback = source_cover(name, p, width, height);
+    let Some(image) = s.cover_image(source, cover, width, p.scale) else {
+        return fallback;
+    };
+    // Keep the pending pixel handle in the scene: it paints nothing until decoded, then the
+    // live pixel source repaints the card without another view build. The gradient stays
+    // visible underneath for a missing, failed, or still-loading image.
+    let radius = width * 0.1;
+    fallback.child(
+        el().absolute(0.0, 0.0)
+            .size(width, height)
+            .clip_rounded(radius)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill),
+    )
 }

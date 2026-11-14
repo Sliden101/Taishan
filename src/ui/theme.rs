@@ -9,6 +9,8 @@ pub(crate) struct Paint {
     pub(crate) dark: bool,
     /// The window's width in points, used for responsive gutters and grids.
     pub(crate) width: f32,
+    /// Device pixels per point, used when an image is rasterized.
+    pub(crate) scale: f32,
     /// Single-column, bottom-tab phone layout.
     pub(crate) mobile: bool,
     pub(crate) accent: Color,
@@ -18,7 +20,7 @@ pub(crate) struct Paint {
     pub(crate) cover_ink: Color,
 }
 
-pub(crate) fn paint(dark: bool, width: f32) -> Paint {
+pub(crate) fn paint(dark: bool, width: f32, scale: f32) -> Paint {
     let t = tok::theme(dark);
     let accent = if dark {
         oklch(0.78, 0.125, ACCENT_HUE)
@@ -44,6 +46,7 @@ pub(crate) fn paint(dark: bool, width: f32) -> Paint {
         t,
         dark,
         width,
+        scale,
         mobile: width < 760.0,
         accent,
         accent_text,

@@ -24,3 +24,16 @@ pub fn sync_url() -> Option<String> {
 pub fn index_url() -> Option<String> {
     value("indexUrl")
 }
+
+/// A same-origin Worker URL that fetches a cover with the source's headers and returns it with
+/// CORS. Rune's browser image loader cannot attach an Authorization header or bypass a source
+/// host's CORS policy, so remote covers go through the proxy.
+pub fn cover_proxy_url(source: &str, url: &str) -> Option<String> {
+    let base = sync_url()?;
+    let mut proxy = url::Url::parse(&format!("{}/api/cover", base.trim_end_matches('/'))).ok()?;
+    proxy
+        .query_pairs_mut()
+        .append_pair("source", source)
+        .append_pair("url", url);
+    Some(proxy.to_string())
+}

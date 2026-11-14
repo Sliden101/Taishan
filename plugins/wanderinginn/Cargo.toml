@@ -1,0 +1,17 @@
+[package]
+name = "taishan-source-wanderinginn"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The Wandering Inn source plugin for Taishan"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "taishan-source-wanderinginn"
+path = "src/main.rs"
+
+[dependencies]
+scraper = "0.22"
+taishan-plugin-api = { path = "../../plugin-api" }

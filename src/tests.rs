@@ -620,7 +620,7 @@ fn source_update_replaces_binary_and_keeps_reader_data() {
 
     let key = crate::source_key("fixture", "/n1");
     rt.state
-        .set_source_membership(&key, "fixture", "/n1", "Fixture Story", true);
+        .set_source_membership(&key, "fixture", "/n1", "Fixture Story", None, true);
     rt.state.set_progress(&key, 0, 0.4);
     rt.state.persist();
 
@@ -2207,4 +2207,33 @@ fn curated_first_failure_and_empty_index_are_distinct() {
     assert!(rt.state.source_index.is_some());
     assert!(rt.state.source_index_error.is_none());
     assert!(rt.find("curated-empty").is_some());
+}
+
+#[test]
+fn a_source_cover_survives_a_profile_roundtrip() {
+    let dir = TempDir::new("cover-roundtrip");
+    let mut state = State::new(Store::at(dir.path()), None);
+    state.profile.source_refs.insert(
+        "cover-key".into(),
+        SourceRef {
+            key: "cover-key".into(),
+            plugin_id: "fixture".into(),
+            path: "/cover".into(),
+            title: "Cover Story".into(),
+            cover: Some("https://cdn.example.com/cover.webp".into()),
+            in_library: true,
+            added_at: 1,
+            ..SourceRef::default()
+        },
+    );
+    state.persist();
+    let reopened = State::new(Store::at(dir.path()), None);
+    assert_eq!(
+        reopened
+            .profile
+            .source_refs
+            .get("cover-key")
+            .and_then(|reference| reference.cover.as_deref()),
+        Some("https://cdn.example.com/cover.webp")
+    );
 }

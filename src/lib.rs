@@ -6,6 +6,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod catalog;
+mod covers;
 pub mod net;
 pub mod plugins;
 mod prelude;
@@ -36,6 +37,7 @@ use taishan_plugin_api::{
     ChapterItem, NovelItem, Request as PluginRequest, SourceNovel, SourcePage,
 };
 
+use crate::covers::CoverCache;
 use crate::net::{Api, ProgressRow, SyncReply, normalize_base};
 use crate::plugins::{
     InstalledPlugin, ManifestResult, PluginHost, PluginMeta, PluginTarget, SourceLink,
@@ -223,6 +225,7 @@ pub struct State {
     discover_repo: TextEdit,
     discover_link: TextEdit,
     library_query: TextEdit,
+    covers: RefCell<CoverCache>,
     source: SourceState,
 }
 
@@ -298,6 +301,7 @@ impl State {
             discover_repo: TextEdit::new(""),
             discover_link: TextEdit::new(""),
             library_query: TextEdit::new(""),
+            covers: RefCell::new(CoverCache::default()),
             source: SourceState {
                 page: 1,
                 ..SourceState::default()
@@ -1007,6 +1011,17 @@ impl State {
         }
     }
 
+    pub(crate) fn cover_image(
+        &self,
+        source: &str,
+        url: Option<&str>,
+        width: f32,
+        scale: f32,
+    ) -> Option<rune::Image> {
+        let url = url?;
+        self.covers.borrow_mut().image(source, url, width, scale)
+    }
+
     fn remember_source_ref(&mut self) {
         let Some(novel) = self.source.novel.as_ref() else {
             return;
@@ -1034,6 +1049,7 @@ impl State {
             path: novel.meta.path.clone(),
             title: novel.meta.name.clone(),
             author: novel.meta.author.clone(),
+            cover: novel.meta.cover.clone(),
             chapters,
             page: novel.page.to_string(),
             total_pages: novel.total_pages,
@@ -1061,6 +1077,7 @@ impl State {
         plugin_id: &str,
         path: &str,
         title: &str,
+        cover: Option<&str>,
         in_library: bool,
     ) {
         if in_library {
@@ -1068,6 +1085,9 @@ impl State {
             match self.profile.source_refs.get_mut(key) {
                 Some(reference) => {
                     reference.in_library = true;
+                    if reference.cover.is_none() {
+                        reference.cover = cover.map(str::to_string);
+                    }
                     if reference.added_at == 0 {
                         reference.added_at = stamp;
                     }
@@ -1080,6 +1100,7 @@ impl State {
                             plugin_id: plugin_id.to_string(),
                             path: path.to_string(),
                             title: title.to_string(),
+                            cover: cover.map(str::to_string),
                             in_library: true,
                             added_at: stamp,
                             updated_at: stamp,
@@ -1107,17 +1128,24 @@ impl State {
             .map_or_else(|| "source".to_string(), |p| p.id.clone());
         let path = novel.meta.path.clone();
         let title = novel.meta.name.clone();
-        self.set_source_membership(key, &plugin_id, &path, &title, in_library);
+        let cover = novel.meta.cover.clone();
+        self.set_source_membership(key, &plugin_id, &path, &title, cover.as_deref(), in_library);
     }
 
-    fn toggle_source_library(&mut self, plugin_id: &str, path: &str, title: &str) {
+    fn toggle_source_library(
+        &mut self,
+        plugin_id: &str,
+        path: &str,
+        title: &str,
+        cover: Option<&str>,
+    ) {
         let key = source_key(plugin_id, path);
         let next = !self
             .profile
             .source_refs
             .get(&key)
             .is_some_and(|r| r.in_library);
-        self.set_source_membership(&key, plugin_id, path, title, next);
+        self.set_source_membership(&key, plugin_id, path, title, cover, next);
     }
 
     fn open_source(&mut self, plugin: InstalledPlugin) {
@@ -1458,6 +1486,7 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
         }
         callback.forget();
     }
+    s.covers.borrow_mut().init(waker.clone());
     s.sync.set_waker(waker.clone());
     s.plugin_job.set_waker(waker.clone());
     s.update_job.set_waker(waker.clone());
@@ -1529,6 +1558,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(result) = s.source_index_job.take() {
         changed |= s.finish_source_index(result);
     }
+    changed |= s.covers.borrow_mut().poll();
     changed
 }
 
@@ -1603,7 +1633,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // truth. Crossing 760 pt re-runs the view, so resizing the window lands on the phone
     // layout and back again without restarting.
     let width = cx.layout_size("app").map_or(1180.0, |[width, _]| width);
-    let p = paint(s.profile.dark, width);
+    let p = paint(s.profile.dark, width, cx.env().scale);
     cx.reduced_motion(false);
     let body = match s.screen {
         Screen::Auth => auth_screen(s, p),

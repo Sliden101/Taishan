@@ -58,7 +58,15 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                         .w_full()
                         .gap(14.0)
                         .center_y()
-                        .child(source_cover(&novel.meta.name, p, 88.0, 122.0))
+                        .child(book_cover(
+                            &novel.meta.name,
+                            novel.meta.cover.as_deref(),
+                            s.source.plugin.as_ref().map_or("source", |p| &p.id),
+                            s,
+                            p,
+                            88.0,
+                            122.0,
+                        ))
                         .child(
                             col()
                                 .grow(1.0)
@@ -144,7 +152,15 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                 .radius(16.0)
                 .fill(p.t.card)
                 .border(1.0, p.t.card_border)
-                .child(source_cover(&novel.meta.name, p, 96.0, 132.0))
+                .child(book_cover(
+                    &novel.meta.name,
+                    novel.meta.cover.as_deref(),
+                    s.source.plugin.as_ref().map_or("source", |p| &p.id),
+                    s,
+                    p,
+                    96.0,
+                    132.0,
+                ))
                 .child(
                     col()
                         .grow(1.0)
