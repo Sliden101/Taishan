@@ -4,16 +4,22 @@
 //! in adds `taishan-sync` (`src/server.rs`), which merges progress rows last-write-wins, so opening
 //! a story on another device continues exactly where this one stopped.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod catalog;
 pub mod net;
 pub mod plugins;
 mod prelude;
 mod progress;
 mod screens;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod server;
 pub mod source_index;
 pub mod store;
 mod ui;
+#[cfg(target_arch = "wasm32")]
+mod web_config;
+#[cfg(target_arch = "wasm32")]
+mod web_plugins;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -32,8 +38,8 @@ use taishan_plugin_api::{
 
 use crate::net::{Api, ProgressRow, SyncReply, normalize_base};
 use crate::plugins::{
-    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, SourceLink, parse_source_link,
-    version_is_newer,
+    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, PluginTarget, SourceLink,
+    parse_source_link, version_is_newer,
 };
 use crate::progress::ago;
 use crate::screens::{auth_screen, shell, source_reader};
@@ -253,7 +259,7 @@ impl State {
                 |(index, fetched_at, url)| (Some(index), fetched_at, url),
             );
         let source_index_url = source_index::configured_url();
-        State {
+        let state = State {
             screen,
             profile,
             auth_mode: AuthMode::SignIn,
@@ -296,7 +302,12 @@ impl State {
                 page: 1,
                 ..SourceState::default()
             },
-        }
+        };
+        state.plugin_host.set_installed(&state.profile.plugins);
+        state
+            .plugin_host
+            .set_session(&state.profile.server, state.profile.token.as_deref());
+        state
     }
 
     /// Wheel scrolling with a short native-feeling coast after the wheel stops. Rune already
@@ -372,6 +383,9 @@ impl State {
         if let Err(e) = self.store.save(&self.profile) {
             self.notice = Some(e);
         }
+        self.plugin_host.set_installed(&self.profile.plugins);
+        self.plugin_host
+            .set_session(&self.profile.server, self.profile.token.as_deref());
     }
 
     fn outgoing_rows(&self) -> Vec<ProgressRow> {
@@ -1408,6 +1422,13 @@ impl State {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn task_wait(promise: &js_sys::Promise) -> Result<wasm_bindgen::JsValue, String> {
+    rune::task::wait(promise)
+        .ok_or_else(|| "Browser task runners are unavailable".to_string())?
+        .map_err(|e| format!("Browser request failed: {e:?}"))
+}
+
 fn store_plugins_dir(store: &Store) -> std::path::PathBuf {
     store.dir().join("plugins")
 }
@@ -1422,6 +1443,21 @@ pub fn init() -> State {
 }
 
 pub fn setup(s: &mut State, waker: rune::Waker) {
+    // Rune's wasm Latest currently lands answers without invoking the waker. Poll on a short
+    // timer so browser sync, index, and plugin results reach the UI promptly.
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        let poll_waker = waker.clone();
+        let callback = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || poll_waker());
+        if let Some(window) = web_sys::window() {
+            let _ = window.set_interval_with_callback_and_timeout_and_arguments_0(
+                callback.as_ref().unchecked_ref(),
+                100,
+            );
+        }
+        callback.forget();
+    }
     s.sync.set_waker(waker.clone());
     s.plugin_job.set_waker(waker.clone());
     s.update_job.set_waker(waker.clone());
@@ -1609,6 +1645,9 @@ fn scene_library_sources(s: &mut State) {
             version: "1.0.0".into(),
             abi: 1,
             path: String::new(),
+            target: PluginTarget::Native,
+            wasm: None,
+            hosts: Vec::new(),
         },
         InstalledPlugin {
             id: "scribblehub".into(),
@@ -1618,6 +1657,9 @@ fn scene_library_sources(s: &mut State) {
             version: "1.0.0".into(),
             abi: 1,
             path: String::new(),
+            target: PluginTarget::Native,
+            wasm: None,
+            hosts: Vec::new(),
         },
     ];
 }
@@ -1672,6 +1714,9 @@ fn fixture_plugin() -> InstalledPlugin {
         version: "1.0.0".into(),
         abi: 1,
         path: String::new(),
+        target: PluginTarget::Native,
+        wasm: None,
+        hosts: Vec::new(),
     }
 }
 
@@ -1861,6 +1906,15 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
     ]
 }
 
+#[cfg(target_arch = "wasm32")]
+#[allow(deprecated)]
+#[wasm_bindgen::prelude::wasm_bindgen(jspi)]
+pub fn start_web() {
+    console_error_panic_hook::set_once();
+    rune::task::start_runners();
+    rune::run(spec());
+}
+
 pub fn spec() -> AppSpec<State> {
     AppSpec {
         min_size: Some((360.0, 560.0)),
@@ -1872,5 +1926,5 @@ pub fn spec() -> AppSpec<State> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

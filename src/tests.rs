@@ -151,6 +151,9 @@ esac
         abi: 1,
         binary: None,
         binaries: BTreeMap::new(),
+        wasm_abi: 0,
+        wasm: None,
+        hosts: Vec::new(),
     };
     rt.state
         .plugin_host
@@ -321,6 +324,9 @@ fn library_offers_source_cards_and_find_sources() {
         version: "1.0.0".into(),
         abi: 1,
         path: String::new(),
+        target: PluginTarget::Native,
+        wasm: None,
+        hosts: Vec::new(),
     });
     rt.set_viewport((1180.0, 1500.0), 2.0);
     rt.invalidate();
@@ -1021,6 +1027,9 @@ esac
         abi: 1,
         binary: None,
         binaries: BTreeMap::new(),
+        wasm_abi: 0,
+        wasm: None,
+        hosts: Vec::new(),
     };
     let installed = rt
         .state
@@ -1582,6 +1591,9 @@ esac
         abi: 1,
         binary: None,
         binaries: BTreeMap::new(),
+        wasm_abi: 0,
+        wasm: None,
+        hosts: Vec::new(),
     };
     let installed = rt
         .state

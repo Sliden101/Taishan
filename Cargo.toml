@@ -1,5 +1,5 @@
 [workspace]
-members = ["plugin-api", "plugins/asurascans"]
+members = ["plugin-api", "plugins/asurascans", "plugins/fixture"]
 resolver = "3"
 
 [workspace.package]
@@ -17,6 +17,7 @@ default-run = "taishan"
 [lib]
 name = "taishan"
 path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "taishan"
@@ -33,7 +34,6 @@ path = "src/bin/taishan-catalog.rs"
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b" }
 taishan-plugin-api = { path = "plugin-api" }
-ureq = { version = "2.12", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
@@ -41,3 +41,15 @@ argon2 = "0.5"
 blake3 = "1"
 sha2 = "0.10"
 getrandom = "0.3"
+base64 = "0.22"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = { version = "2.12", features = ["json"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+getrandom = { version = "0.3", features = ["wasm_js"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Storage", "Worker", "MessageEvent", "ErrorEvent", "AbortController", "AbortSignal", "Blob", "Url", "Request", "RequestInit", "Response", "Headers", "console"] }

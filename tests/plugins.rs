@@ -36,6 +36,9 @@ fn meta() -> PluginMeta {
         abi: 1,
         binary: None,
         binaries: BTreeMap::new(),
+        wasm_abi: 0,
+        wasm: None,
+        hosts: Vec::new(),
     }
 }
 
@@ -149,5 +152,40 @@ fn an_http_repository_installs_and_runs_a_plugin() {
         .unwrap();
     assert_eq!(popular.as_array().unwrap().len(), 1);
     server.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn native_install_ignores_web_target_fields() {
+    let dir = temp_dir("dual-target");
+    let host = PluginHost::new(dir.join("plugins"));
+    let binary = dir.join("fixture");
+    write_fixture(&binary);
+    let manifest = format!(
+        r#"[{{"id":"fixture","name":"Fixture","site":"https://example.invalid","lang":"English","version":"1.0.0","abi":1,"binary":"file://{}","wasm_abi":1,"wasm":"https://example.invalid/fixture.wasm","hosts":["example.invalid"]}}]"#,
+        binary.display()
+    );
+    let manifest_path = dir.join("plugins.min.json");
+    fs::write(&manifest_path, manifest).unwrap();
+
+    let result = host.fetch_manifests(&[format!("file://{}", manifest_path.display())]);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.plugins[0].wasm_abi, 1);
+    assert_eq!(
+        result.plugins[0].wasm.as_deref(),
+        Some("https://example.invalid/fixture.wasm")
+    );
+    let installed = host.install(&result.plugins[0]).unwrap();
+    assert_eq!(installed.target, taishan::plugins::PluginTarget::Native);
+    let popular = host
+        .call(
+            "fixture",
+            &Request::Popular {
+                page: 1,
+                latest: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(popular.as_array().unwrap().len(), 1);
     let _ = fs::remove_dir_all(&dir);
 }

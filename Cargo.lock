@@ -1208,9 +1208,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3582,8 +3584,11 @@ name = "taishan"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "base64",
  "blake3",
+ "console_error_panic_hook",
  "getrandom 0.3.4",
+ "js-sys",
  "rune",
  "serde",
  "serde_json",
@@ -3591,6 +3596,9 @@ dependencies = [
  "taishan-plugin-api",
  "ureq",
  "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -3599,6 +3607,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -3609,8 +3618,14 @@ dependencies = [
  "serde",
  "serde_json",
  "taishan-plugin-api",
- "ureq",
  "urlencoding",
+]
+
+[[package]]
+name = "taishan-source-fixture"
+version = "0.1.0"
+dependencies = [
+ "taishan-plugin-api",
 ]
 
 [[package]]

@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::plugins::{
-    ABI_VERSION, PluginMeta, fetch_text, parse_manifest, parse_source_link, validate_id,
+    ABI_VERSION, PluginMeta, fetch_bytes, fetch_text, parse_manifest, parse_source_link,
+    validate_hosts, validate_id,
 };
 use crate::source_index::{DEFAULT_INDEX_URL, SCHEMA, SourceIndex};
 
@@ -76,6 +77,7 @@ struct OutputEntry {
     tags: Vec<String>,
     version: String,
     platforms: Vec<String>,
+    targets: Vec<String>,
     status: String,
 }
 
@@ -144,6 +146,14 @@ fn build_entry(source: CuratedSource) -> Result<OutputEntry, String> {
         .find(|plugin| plugin.id == source.id)
         .ok_or_else(|| format!("Source {} is not in its manifest.", source.id))?;
     let platforms = validate_meta(&source.id, &meta)?;
+    let web = validate_wasm_meta(&source.id, &meta)?;
+    if web {
+        validate_wasm_artifact(&source.id, &meta)?;
+    }
+    let mut targets = vec!["native".to_string()];
+    if web {
+        targets.push("web".to_string());
+    }
     let status = normalize_status(&source.status)?;
 
     let name = choose(source.name, &meta.name);
@@ -176,6 +186,7 @@ fn build_entry(source: CuratedSource) -> Result<OutputEntry, String> {
         tags,
         version: meta.version,
         platforms,
+        targets,
         status,
     })
 }
@@ -197,6 +208,36 @@ fn normalize_status(status: &str) -> Result<String, String> {
         "broken" => Ok("broken".into()),
         other => Err(format!("Unknown source status {other:?}.")),
     }
+}
+
+fn validate_wasm_meta(id: &str, meta: &PluginMeta) -> Result<bool, String> {
+    let Some(url) = meta.wasm.as_deref().filter(|url| !url.trim().is_empty()) else {
+        return Ok(false);
+    };
+    if meta.wasm_abi != taishan_plugin_api::WASM_ABI_VERSION {
+        return Err(format!(
+            "Source {id} needs browser ABI {}, expected 1.",
+            meta.wasm_abi
+        ));
+    }
+    validate_official_manifest_url(url)?;
+    validate_hosts(&meta.hosts).map_err(|error| format!("Source {id}: {error}"))?;
+    Ok(true)
+}
+
+fn validate_wasm_artifact(id: &str, meta: &PluginMeta) -> Result<(), String> {
+    let url = meta
+        .wasm
+        .as_deref()
+        .ok_or_else(|| format!("Source {id} has no web artifact."))?;
+    let bytes = fetch_bytes(url).map_err(|error| format!("Source {id}: {error}"))?;
+    if bytes.len() < 8 || &bytes[..4] != b"\0asm" {
+        return Err(format!("Source {id} has an invalid web artifact."));
+    }
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err(format!("Source {id} web artifact is too large."));
+    }
+    Ok(())
 }
 
 fn validate_meta(id: &str, meta: &PluginMeta) -> Result<Vec<String>, String> {
@@ -310,6 +351,16 @@ fn check_body(body: &str) -> Result<Summary, String> {
             .find(|plugin| plugin.id == entry.id)
             .ok_or_else(|| format!("Source {} is not in its manifest.", entry.id))?;
         let platforms = validate_meta(&entry.id, &meta)?;
+        let web = validate_wasm_meta(&entry.id, &meta)?;
+        if web {
+            validate_wasm_artifact(&entry.id, &meta)?;
+        }
+        if entry.targets.iter().any(|target| target == "web") && !web {
+            return Err(format!(
+                "Source {} is marked web but its manifest has no web build.",
+                entry.id
+            ));
+        }
         if !entry.version.is_empty() && entry.version != meta.version {
             return Err(format!(
                 "Source {} has version {}, but its manifest has {}.",
@@ -372,6 +423,9 @@ mod tests {
                     "https://example.com/windows".into(),
                 ),
             ]),
+            wasm_abi: 0,
+            wasm: None,
+            hosts: Vec::new(),
         }
     }
 
@@ -382,6 +436,27 @@ mod tests {
         assert!(validate_official_manifest_url("file:///tmp/plugins.min.json").is_err());
         assert!(validate_official_manifest_url("https://localhost/plugins.min.json").is_err());
         assert!(validate_official_manifest_url("https://127.0.0.1/plugins.min.json").is_err());
+    }
+
+    #[test]
+    fn web_target_requires_abi_hosts_and_https() {
+        let mut meta = meta();
+        meta.wasm_abi = 1;
+        meta.wasm = Some("https://example.com/source.wasm".into());
+        meta.hosts = vec!["example.com".into(), "*.example.com".into()];
+        assert!(validate_wasm_meta("fixture", &meta).unwrap());
+
+        let mut bad = meta.clone();
+        bad.wasm_abi = 2;
+        assert!(validate_wasm_meta("fixture", &bad).is_err());
+
+        let mut local = meta.clone();
+        local.wasm = Some("https://localhost/source.wasm".into());
+        assert!(validate_wasm_meta("fixture", &local).is_err());
+
+        let mut no_hosts = meta;
+        no_hosts.hosts.clear();
+        assert!(validate_wasm_meta("fixture", &no_hosts).is_err());
     }
 
     #[test]

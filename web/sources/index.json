@@ -1,0 +1,20 @@
+{
+  "schema": "taishan.sources.v1",
+  "updated_at": "2026-11-14T00:00:00Z",
+  "sources": [
+    {
+      "id": "asurascans",
+      "name": "Asura Scans",
+      "link": "https://taishan-ckw.pages.dev/sources/plugins.min.json#asurascans",
+      "site": "https://asurascans.com",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "Manga and manhwa chapters from Asura Scans.",
+      "tags": ["manga", "manhwa"],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": ["web"],
+      "status": "active"
+    }
+  ]
+}

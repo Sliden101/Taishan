@@ -2,7 +2,9 @@
 //! that keeps one progress row per novel per account. `ureq` handles both local HTTP servers and
 //! HTTPS deployments such as Cloudflare Workers.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -11,6 +13,18 @@ use serde::{Deserialize, Serialize};
 use crate::store::{hex, unhex};
 
 pub const DEFAULT_SYNC_URL: &str = "http://127.0.0.1:8787";
+
+pub fn default_sync_url() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web_config::sync_url().unwrap_or_else(|| DEFAULT_SYNC_URL.to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var("TAISHAN_SYNC_URL").unwrap_or_else(|_| DEFAULT_SYNC_URL.to_string())
+    }
+}
+
 pub const KDF_ID: &str = "argon2id-v1";
 const KDF_MEMORY_KIB: u32 = 64 * 1024;
 const KDF_ITERATIONS: u32 = 3;
@@ -199,7 +213,7 @@ fn derive_verifier(password: &str, salt_hex: &str) -> Result<String, String> {
 pub fn normalize_base(base: &str) -> String {
     let base = base.trim().trim_end_matches('/');
     if base.is_empty() {
-        DEFAULT_SYNC_URL.to_string()
+        default_sync_url()
     } else if base.starts_with("http://") || base.starts_with("https://") {
         base.to_string()
     } else {
@@ -208,6 +222,7 @@ pub fn normalize_base(base: &str) -> String {
 }
 
 /// A blocking POST. Runs on a `Latest` worker, never the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
 fn http_post(
     base: &str,
     path: &str,
@@ -243,6 +258,46 @@ fn http_post(
         .into_reader()
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Could not read the answer: {e}"))?;
+    Ok((status, bytes))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn http_post(
+    base: &str,
+    path: &str,
+    body: &[u8],
+    token: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+    use wasm_bindgen::{JsCast, JsValue};
+
+    let url = format!("{base}{path}");
+    let window = web_sys::window().ok_or("Browser window is unavailable")?;
+    let headers = web_sys::Headers::new().map_err(|_| "Could not create request headers")?;
+    headers
+        .set("Content-Type", "application/json")
+        .map_err(|_| "Could not set the request content type")?;
+    if let Some(token) = token {
+        headers
+            .set("Authorization", &format!("Bearer {token}"))
+            .map_err(|_| "Could not set the session header")?;
+    }
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    init.set_headers(&headers);
+    init.set_body(&JsValue::from_str(
+        std::str::from_utf8(body).map_err(|e| format!("Could not encode the request: {e}"))?,
+    ));
+    let promise = window.fetch_with_str_and_init(&url, &init);
+    let response_value = crate::task_wait(&promise)?;
+    let response: web_sys::Response = response_value
+        .dyn_into()
+        .map_err(|_| "The sync server returned an invalid response".to_string())?;
+    let status = response.status();
+    let buffer_promise = response
+        .array_buffer()
+        .map_err(|_| "Could not read the sync answer".to_string())?;
+    let buffer = crate::task_wait(&buffer_promise)?;
+    let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
     Ok((status, bytes))
 }
 

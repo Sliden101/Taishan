@@ -6,14 +6,21 @@
 //! means there is no Rust ABI to stabilize.
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::{Command, Stdio};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
 use taishan_plugin_api::{Request, Response};
 use url::Url;
 
@@ -35,6 +42,15 @@ pub struct PluginMeta {
     pub binary: Option<String>,
     #[serde(default)]
     pub binaries: BTreeMap<String, String>,
+    /// Browser target ABI. Native ignores it.
+    #[serde(default)]
+    pub wasm_abi: u32,
+    /// Browser artifact URL. Native ignores it.
+    #[serde(default)]
+    pub wasm: Option<String>,
+    /// Hosts a browser plugin may request through the fetch proxy.
+    #[serde(default)]
+    pub hosts: Vec<String>,
 }
 
 impl PluginMeta {
@@ -63,6 +79,14 @@ impl PluginMeta {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginTarget {
+    #[default]
+    Native,
+    Web,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct InstalledPlugin {
     pub id: String,
@@ -78,6 +102,12 @@ pub struct InstalledPlugin {
     /// Kept for diagnostics; the host can always derive the executable path from the ID.
     #[serde(default)]
     pub path: String,
+    #[serde(default)]
+    pub target: PluginTarget,
+    #[serde(default)]
+    pub wasm: Option<String>,
+    #[serde(default)]
+    pub hosts: Vec<String>,
 }
 
 impl InstalledPlugin {
@@ -90,6 +120,9 @@ impl InstalledPlugin {
             version: meta.version.clone(),
             abi: meta.abi,
             path: path.to_string_lossy().into_owned(),
+            target: PluginTarget::Native,
+            wasm: None,
+            hosts: Vec::new(),
         }
     }
 }
@@ -226,10 +259,12 @@ pub struct ManifestResult {
     pub origins: BTreeMap<String, String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct PluginHost {
     dir: PathBuf,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PluginHost {
     pub fn new(dir: impl Into<PathBuf>) -> PluginHost {
         PluginHost { dir: dir.into() }
@@ -238,6 +273,10 @@ impl PluginHost {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+
+    pub fn set_session(&self, _base: &str, _token: Option<&str>) {}
+
+    pub fn set_installed(&self, _plugins: &[InstalledPlugin]) {}
 
     pub fn plugin_path(&self, id: &str) -> PathBuf {
         self.dir
@@ -295,6 +334,7 @@ impl PluginHost {
         self.install_bytes(meta, &bytes)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn install_bytes(
         &self,
         meta: &PluginMeta,
@@ -410,6 +450,7 @@ impl PluginHost {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn replace_file(staged: &Path, live: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -442,6 +483,34 @@ pub(crate) fn replace_file(staged: &Path, live: &Path) -> Result<(), String> {
     }
 }
 
+pub fn validate_hosts(hosts: &[String]) -> Result<(), String> {
+    if hosts.is_empty() {
+        return Err("A web source needs at least one declared host".into());
+    }
+    for host in hosts {
+        let host = host.trim();
+        if host.is_empty()
+            || host.contains("://")
+            || host.contains('/')
+            || host.contains(':')
+            || host == "*"
+            || host.parse::<std::net::IpAddr>().is_ok()
+            || host == "localhost"
+            || host.ends_with(".localhost")
+        {
+            return Err(format!("Invalid source host {host:?}"));
+        }
+        if let Some(suffix) = host.strip_prefix("*.") {
+            if suffix.is_empty() || suffix.contains('*') {
+                return Err(format!("Invalid source host {host:?}"));
+            }
+        } else if host.contains('*') {
+            return Err(format!("Invalid source host {host:?}"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     if id.is_empty()
         || id.len() > 64
@@ -467,6 +536,7 @@ pub fn parse_manifest(body: &str) -> Result<Vec<PluginMeta>, String> {
     serde_json::from_value(list).map_err(|e| format!("Invalid plugin entry: {e}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_text(url: &str) -> Result<String, String> {
     if let Some(path) = local_path(url) {
         return fs::read_to_string(&path)
@@ -481,7 +551,8 @@ pub fn fetch_text(url: &str) -> Result<String, String> {
         .map_err(|e| format!("Could not read {url}: {e}"))
 }
 
-fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
     if let Some(path) = local_path(url) {
         return fs::read(&path).map_err(|e| format!("Could not read {}: {e}", path.display()));
     }
@@ -497,6 +568,7 @@ fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn local_path(url: &str) -> Option<PathBuf> {
     if let Some(path) = url.strip_prefix("file://") {
         return Some(PathBuf::from(path));
@@ -507,6 +579,7 @@ fn local_path(url: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(20))
@@ -540,6 +613,9 @@ mod tests {
                 format!("{}-x64", std::env::consts::OS),
                 "https://example.com/x".into(),
             )]),
+            wasm_abi: 0,
+            wasm: None,
+            hosts: Vec::new(),
         };
         if std::env::consts::ARCH == "x86_64" {
             assert_eq!(meta.binary_url(), Some("https://example.com/x"));
@@ -594,3 +670,6 @@ mod tests {
         assert!(validate_id("good_source").is_ok());
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub use crate::web_plugins::{PluginHost, fetch_bytes, fetch_text};

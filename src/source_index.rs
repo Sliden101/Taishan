@@ -6,6 +6,7 @@
 //! participates in update decisions.
 
 use std::collections::BTreeSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::Path;
 
@@ -67,6 +68,8 @@ pub struct IndexEntry {
     pub version: String,
     #[serde(default)]
     pub platforms: Vec<String>,
+    #[serde(default)]
+    pub targets: Vec<String>,
     pub status: IndexStatus,
 }
 
@@ -103,6 +106,8 @@ struct RawEntry {
     version: String,
     #[serde(default)]
     platforms: Vec<String>,
+    #[serde(default)]
+    targets: Vec<String>,
     #[serde(default)]
     status: Option<String>,
 }
@@ -199,6 +204,12 @@ fn parse_entry(raw: RawEntry, index: usize) -> Result<IndexEntry, String> {
         .map(|platform| platform.trim().to_string())
         .filter(|platform| !platform.is_empty())
         .collect();
+    let targets = raw
+        .targets
+        .into_iter()
+        .map(|target| target.trim().to_ascii_lowercase())
+        .filter(|target| !target.is_empty())
+        .collect();
     let status = raw
         .status
         .as_deref()
@@ -215,16 +226,24 @@ fn parse_entry(raw: RawEntry, index: usize) -> Result<IndexEntry, String> {
         tags,
         version: raw.version.trim().to_string(),
         platforms,
+        targets,
         status,
     })
 }
 
 pub fn configured_url() -> String {
-    std::env::var("TAISHAN_INDEX_URL")
-        .ok()
-        .map(|url| url.trim().to_string())
-        .filter(|url| !url.is_empty())
-        .unwrap_or_else(|| DEFAULT_INDEX_URL.to_string())
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web_config::index_url().unwrap_or_else(|| DEFAULT_INDEX_URL.to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var("TAISHAN_INDEX_URL")
+            .ok()
+            .map(|url| url.trim().to_string())
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| DEFAULT_INDEX_URL.to_string())
+    }
 }
 
 pub fn fetch(url: &str) -> Result<SourceIndex, String> {
@@ -234,11 +253,15 @@ pub fn fetch(url: &str) -> Result<SourceIndex, String> {
 }
 
 fn validate_url(url: &str) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
     if url.starts_with("file://") || (!url.contains("://") && Path::new(url).is_file()) {
         return Ok(());
     }
     let parsed = Url::parse(url).map_err(|_| "The curated index URL is invalid.".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
+        #[cfg(target_arch = "wasm32")]
+        return Err("The curated index URL must use http:// or https://.".into());
+        #[cfg(not(target_arch = "wasm32"))]
         return Err("The curated index URL must use http://, https:// or file://.".into());
     }
     Ok(())
@@ -252,12 +275,22 @@ struct StoredIndex {
     index: SourceIndex,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_cache(path: &Path) -> Option<(SourceIndex, u64, String)> {
     let bytes = fs::read(path).ok()?;
     let stored: StoredIndex = serde_json::from_slice(&bytes).ok()?;
     Some((stored.index, stored.fetched_at, stored.url))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn load_cache(_path: &Path) -> Option<(SourceIndex, u64, String)> {
+    let storage = browser_storage()?;
+    let text = storage.get_item(INDEX_CACHE_KEY).ok().flatten()?;
+    let stored: StoredIndex = serde_json::from_str(&text).ok()?;
+    Some((stored.index, stored.fetched_at, stored.url))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_cache(
     path: &Path,
     index: &SourceIndex,
@@ -276,9 +309,32 @@ pub fn save_cache(
     .map_err(|e| format!("Could not encode the curated index cache: {e}"))?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, bytes).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp, path).map_err(|_| format!("Could not replace {}: {e}", path.display()))?;
-    }
-    Ok(())
+    crate::plugins::replace_file(&tmp, path)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn save_cache(
+    _path: &Path,
+    index: &SourceIndex,
+    fetched_at: u64,
+    url: &str,
+) -> Result<(), String> {
+    let storage = browser_storage().ok_or("Browser storage is unavailable")?;
+    let text = serde_json::to_string(&StoredIndex {
+        fetched_at,
+        url: url.to_string(),
+        index: index.clone(),
+    })
+    .map_err(|e| format!("Could not encode the curated index cache: {e}"))?;
+    storage
+        .set_item(INDEX_CACHE_KEY, &text)
+        .map_err(|_| "Could not write the curated index cache".to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+const INDEX_CACHE_KEY: &str = "taishan.index.v1";
+
+#[cfg(target_arch = "wasm32")]
+fn browser_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
 }

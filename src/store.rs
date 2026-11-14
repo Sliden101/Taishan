@@ -2,8 +2,10 @@
 //! folder, so the reader keeps working with the sync server down and picks up where it left off.
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -90,7 +92,7 @@ pub struct Profile {
 }
 
 fn default_server() -> String {
-    std::env::var("TAISHAN_SYNC_URL").unwrap_or_else(|_| DEFAULT_SYNC_URL.to_string())
+    crate::net::default_sync_url()
 }
 
 fn default_font_scale() -> f32 {
@@ -182,20 +184,30 @@ impl Store {
     /// `TAISHAN_DATA_DIR` wins. Headless renders get a throwaway profile so a screenshot or
     /// script can never overwrite a real account, token or reading position.
     pub fn from_env() -> Store {
-        if let Some(dir) = std::env::var_os("TAISHAN_DATA_DIR") {
+        #[cfg(target_arch = "wasm32")]
+        {
             return Self {
-                dir: PathBuf::from(dir),
+                dir: PathBuf::from("browser"),
             };
         }
-        if headless() {
-            return Self {
-                dir: std::env::temp_dir().join(format!("{APP_ID}-headless-{}", std::process::id())),
-            };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(dir) = std::env::var_os("TAISHAN_DATA_DIR") {
+                return Self {
+                    dir: PathBuf::from(dir),
+                };
+            }
+            if headless() {
+                return Self {
+                    dir: std::env::temp_dir()
+                        .join(format!("{APP_ID}-headless-{}", std::process::id())),
+                };
+            }
+            let dir = rune::dirs::AppDirs::new(APP_ID)
+                .map(|d| d.data().to_path_buf())
+                .unwrap_or_else(|| std::env::temp_dir().join(APP_ID));
+            Self { dir }
         }
-        let dir = rune::dirs::AppDirs::new(APP_ID)
-            .map(|d| d.data().to_path_buf())
-            .unwrap_or_else(|| std::env::temp_dir().join(APP_ID));
-        Self { dir }
     }
 
     pub fn at(dir: impl AsRef<Path>) -> Store {
@@ -215,54 +227,112 @@ impl Store {
     /// Reads the profile. A missing file is a fresh device; an unreadable one is moved aside
     /// rather than overwritten, so a bad write never silently eats someone's reading history.
     pub fn load(&self) -> (Profile, Option<String>) {
-        let path = self.path();
-        match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Profile>(&bytes) {
-                Ok(mut profile) => {
-                    profile.ensure_identity();
-                    (profile, None)
-                }
-                Err(e) => {
-                    let aside = path.with_extension(format!("corrupt-{}", now_ms()));
-                    let _ = fs::rename(&path, &aside);
-                    (
-                        Profile::default(),
-                        Some(format!(
-                            "Stored settings were unreadable ({e}); keeping a copy at {}",
-                            aside.display()
-                        )),
-                    )
-                }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Profile::default(), None),
-            Err(e) => (
-                Profile::default(),
-                Some(format!("Could not read {}: {e}", path.display())),
-            ),
+        #[cfg(target_arch = "wasm32")]
+        {
+            let Some(storage) = browser_storage() else {
+                return (
+                    Profile::default(),
+                    Some("Browser storage is unavailable".into()),
+                );
+            };
+            return match storage.get_item(PROFILE_KEY) {
+                Ok(Some(text)) => match serde_json::from_str::<Profile>(&text) {
+                    Ok(mut profile) => {
+                        profile.ensure_identity();
+                        (profile, None)
+                    }
+                    Err(e) => {
+                        let aside = format!("{PROFILE_KEY}.corrupt.{}", now_ms());
+                        let _ = storage.set_item(&aside, &text);
+                        (
+                            Profile::default(),
+                            Some(format!(
+                                "Stored settings were unreadable ({e}); keeping a copy in {aside}"
+                            )),
+                        )
+                    }
+                },
+                Ok(None) => (Profile::default(), None),
+                Err(_) => (
+                    Profile::default(),
+                    Some("Could not read browser settings".into()),
+                ),
+            };
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = self.path();
+            match fs::read(&path) {
+                Ok(bytes) => match serde_json::from_slice::<Profile>(&bytes) {
+                    Ok(mut profile) => {
+                        profile.ensure_identity();
+                        (profile, None)
+                    }
+                    Err(e) => {
+                        let aside = path.with_extension(format!("corrupt-{}", now_ms()));
+                        let _ = fs::rename(&path, &aside);
+                        (
+                            Profile::default(),
+                            Some(format!(
+                                "Stored settings were unreadable ({e}); keeping a copy at {}",
+                                aside.display()
+                            )),
+                        )
+                    }
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Profile::default(), None),
+                Err(e) => (
+                    Profile::default(),
+                    Some(format!("Could not read {}: {e}", path.display())),
+                ),
+            }
         }
     }
 
     pub fn save(&self, profile: &Profile) -> Result<(), String> {
-        fs::create_dir_all(&self.dir)
-            .map_err(|e| format!("Could not create {}: {e}", self.dir.display()))?;
-        let path = self.path();
-        let tmp = path.with_extension("json.tmp");
         let bytes = serde_json::to_vec_pretty(profile)
             .map_err(|e| format!("Could not encode settings: {e}"))?;
-        fs::write(&tmp, bytes).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
-        if let Err(e) = fs::rename(&tmp, &path) {
-            let _ = fs::remove_file(&path);
-            fs::rename(&tmp, &path)
-                .map_err(|_| format!("Could not replace {}: {e}", path.display()))?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let Some(storage) = browser_storage() else {
+                return Err("Browser storage is unavailable".into());
+            };
+            let text =
+                String::from_utf8(bytes).map_err(|e| format!("Could not encode settings: {e}"))?;
+            storage
+                .set_item(PROFILE_KEY, &text)
+                .map_err(|_| "Could not write browser settings".to_string())?;
+            return Ok(());
         }
-        Ok(())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fs::create_dir_all(&self.dir)
+                .map_err(|e| format!("Could not create {}: {e}", self.dir.display()))?;
+            let path = self.path();
+            let tmp = path.with_extension("json.tmp");
+            fs::write(&tmp, bytes)
+                .map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+            if let Err(e) = fs::rename(&tmp, &path) {
+                let _ = fs::remove_file(&path);
+                fs::rename(&tmp, &path)
+                    .map_err(|_| format!("Could not replace {}: {e}", path.display()))?;
+            }
+            Ok(())
+        }
     }
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64)
+    }
 }
 
 pub fn random_hex(bytes: usize) -> String {
@@ -304,6 +374,7 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn headless() -> bool {
     std::env::args().skip(1).any(|arg| {
         matches!(
@@ -314,19 +385,34 @@ fn headless() -> bool {
 }
 
 fn device_name() -> String {
-    std::env::var("TAISHAN_DEVICE_NAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::env::var("HOSTNAME")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        })
-        .or_else(|| {
-            std::env::var("COMPUTERNAME")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        })
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "This device".to_string())
+    #[cfg(target_arch = "wasm32")]
+    {
+        return "This device".to_string();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var("TAISHAN_DEVICE_NAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("HOSTNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                std::env::var("COMPUTERNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "This device".to_string())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+const PROFILE_KEY: &str = "taishan.profile.v1";
+
+#[cfg(target_arch = "wasm32")]
+fn browser_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
 }

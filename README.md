@@ -47,6 +47,32 @@ On NixOS, build inside the development shell:
 nix-shell shell.nix --run 'cargo build --release -p taishan'
 ```
 
+## Web
+
+The Rune web reader is deployed at:
+
+```text
+https://taishan-ckw.pages.dev
+```
+
+It uses the Cloudflare Worker for accounts and sync, and the authenticated fetch proxy for
+browser sources. A WebGPU-capable browser is required.
+
+Install the deployed Asura Scans web source from **Discover sources → Add a source link**:
+
+```text
+https://taishan-ckw.pages.dev/sources/plugins.min.json#asurascans
+```
+
+Build the web target locally with:
+
+```sh
+nix-shell --run 'PATH="$HOME/.cargo/bin:$PATH" scripts/web-build-taishan.sh --dev'
+python3 -m http.server 8000 -d target/web
+```
+
+See [`web/README.md`](web/README.md) for runtime configuration and deployment.
+
 ## Run
 
 Start the sync server in one terminal:
@@ -183,8 +209,10 @@ using a memory-hard KDF. The verifier is password-equivalent on the wire, so TLS
 - `plugin-api/` — JSON protocol and SDK for plugin authors
 - `plugins/asurascans/` — native Asura Scans source plugin
 - `plugin-repo/` — local manifest and serving instructions
-- `worker/` — Cloudflare Workers + D1 sync server
+- `worker/` — Cloudflare Workers + D1 sync server and fetch proxy
 - `catalog/` — curated source input and generated Pages artifact
+- `web/` — browser shell, runtime config, and deployed wasm source assets
+- `plugins/fixture/` — browser fixture source used by the web harness
 - `src/tests.rs`, `tests/plugins.rs` — headless UI, sync, and plugin tests
 
 ## License

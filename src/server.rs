@@ -266,6 +266,7 @@ fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
     let reason = match status {
         200 => "OK",
         201 => "Created",
+        204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
@@ -275,7 +276,7 @@ fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
         _ => "Internal Server Error",
     };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -354,6 +355,11 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
             return;
         }
     };
+
+    if req.method == "OPTIONS" {
+        respond(&mut stream, 204, &[]);
+        return;
+    }
 
     if req.method == "GET" && req.path == "/api/health" {
         json_response(

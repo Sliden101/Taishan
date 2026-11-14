@@ -75,6 +75,25 @@ fn installed_actions(
     ))
 }
 
+fn target_supported(entry: &IndexEntry) -> bool {
+    if entry.targets.is_empty() {
+        return true;
+    }
+    if cfg!(target_arch = "wasm32") {
+        entry.targets.iter().any(|target| target == "web")
+    } else {
+        entry.targets.iter().any(|target| target == "native")
+    }
+}
+
+fn target_mismatch_label() -> &'static str {
+    if cfg!(target_arch = "wasm32") {
+        "Desktop only"
+    } else {
+        "Web only"
+    }
+}
+
 fn curated_entry(entry: &IndexEntry, p: Paint) -> El {
     let mut details = col().grow(1.0).min_w(0.0).gap(2.0).child(
         row()
@@ -144,7 +163,17 @@ fn curated_entry(entry: &IndexEntry, p: Paint) -> El {
 
     let id = entry.id.clone();
     let name = entry.name.clone();
-    let action = if entry.status.installable() {
+    let action = if !entry.status.installable() {
+        text("Unavailable")
+            .key(format!("curated-unavailable-{}", entry.id))
+            .font(TextStyle::new(11.0, 500.0))
+            .color(p.t.text_secondary)
+    } else if !target_supported(entry) {
+        text(target_mismatch_label())
+            .key(format!("curated-target-mismatch-{}", entry.id))
+            .font(TextStyle::new(11.0, 500.0))
+            .color(p.t.text_secondary)
+    } else {
         primary_button_sized(
             "Install",
             &format!("curated-install-{id}"),
@@ -153,11 +182,6 @@ fn curated_entry(entry: &IndexEntry, p: Paint) -> El {
             move |s: &mut State| s.install_curated_source(&id),
         )
         .label(format!("Install {name}"))
-    } else {
-        text("Unavailable")
-            .key(format!("curated-unavailable-{}", entry.id))
-            .font(TextStyle::new(11.0, 500.0))
-            .color(p.t.text_secondary)
     };
 
     if p.mobile {
@@ -634,12 +658,33 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                             .truncate(),
                         ),
                 )
-                .child(quiet_button(
-                    "Install",
-                    &format!("source-install-{id}"),
-                    p,
-                    move |s: &mut State| s.install_catalog_plugin(&id),
-                )),
+                .child(if cfg!(target_arch = "wasm32") {
+                    if plugin.wasm.is_some() {
+                        quiet_button(
+                            "Install",
+                            &format!("source-install-{id}"),
+                            p,
+                            move |s: &mut State| s.install_catalog_plugin(&id),
+                        )
+                    } else {
+                        text("Desktop only")
+                            .key(format!("source-desktop-only-{id}"))
+                            .font(TextStyle::new(11.0, 500.0))
+                            .color(p.t.text_secondary)
+                    }
+                } else if plugin.binary_url().is_some() {
+                    quiet_button(
+                        "Install",
+                        &format!("source-install-{id}"),
+                        p,
+                        move |s: &mut State| s.install_catalog_plugin(&id),
+                    )
+                } else {
+                    text("Web only")
+                        .key(format!("source-web-only-{id}"))
+                        .font(TextStyle::new(11.0, 500.0))
+                        .color(p.t.text_secondary)
+                }),
         );
     }
     content = content.child(card_section(p, "Available sources", available_list));

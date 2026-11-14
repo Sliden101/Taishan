@@ -5,10 +5,13 @@
 //! [`Source`]. Keeping the boundary to JSON means plugins are ordinary Rust programs: no unstable
 //! Rust ABI, no shared library loading, and a crash or hang is isolated to the plugin process.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub const WASM_ABI_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NovelItem {
@@ -136,6 +139,7 @@ pub trait Source {
 }
 
 /// Read one request, dispatch it to `source`, write one response. Call this from `main`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn serve(source: &impl Source) -> ! {
     let response = match read_request() {
         Ok(request) => dispatch(source, request),
@@ -150,6 +154,7 @@ pub fn serve(source: &impl Source) -> ! {
     std::process::exit(if response.ok { 0 } else { 1 });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_request() -> Result<Request, String> {
     let mut input = String::new();
     std::io::stdin()
@@ -158,7 +163,7 @@ fn read_request() -> Result<Request, String> {
     serde_json::from_str(&input).map_err(|e| format!("Invalid plugin request: {e}"))
 }
 
-fn dispatch(source: &impl Source, request: Request) -> Response {
+pub fn dispatch(source: &dyn Source, request: Request) -> Response {
     let result = match request {
         Request::Popular { page, latest } => source
             .popular(page.max(1), latest)
@@ -181,5 +186,45 @@ fn dispatch(source: &impl Source, request: Request) -> Response {
             error: None,
         },
         Err(e) => Response::error(e),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+#[cfg(target_arch = "wasm32")]
+pub use wasm::*;
+
+pub mod http {
+    /// Fetch one URL as text. Native uses its own HTTP client; the browser host routes through
+    /// the Taishan fetch proxy. Browser headers are deployment-configured in the proxy.
+    pub fn get(url: &str) -> Result<String, String> {
+        get_with_headers(url, &[])
+    }
+
+    pub fn get_with_headers(url: &str, headers: &[(&str, &str)]) -> Result<String, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let agent = ureq::AgentBuilder::new()
+                .timeout(std::time::Duration::from_secs(20))
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .build();
+            let mut request = agent
+                .get(url)
+                .set("Accept", "application/json, text/plain, */*");
+            for (key, value) in headers {
+                request = request.set(key, value);
+            }
+            let response = request
+                .call()
+                .map_err(|e| format!("Source request failed: {e}"))?;
+            response
+                .into_string()
+                .map_err(|e| format!("Source returned an unreadable answer: {e}"))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = headers;
+            crate::wasm::http_get(url)
+        }
     }
 }
