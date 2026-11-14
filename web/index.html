@@ -24,7 +24,7 @@
     <div class="boot-card">
       <h1 id="boot-title">Taishan</h1>
       <p id="boot-copy">Opening your library…</p>
-      <p id="unsupported">This browser does not expose WebGPU. Taishan needs WebGPU to draw the reader.</p>
+      <p id="unsupported">This browser did not provide a WebGPU adapter. Enable hardware acceleration and WebGPU, or use a browser that supports WebGPU.</p>
     </div>
   </div>
   <script type="module">
@@ -32,9 +32,17 @@
     const copy = document.getElementById('boot-copy');
     const unsupported = document.getElementById('unsupported');
     const title = document.getElementById('boot-title');
-    if (!navigator.gpu) {
-      title.textContent = 'WebGPU required';
-      copy.textContent = 'The reader cannot start in this browser.';
+    async function hasAdapter() {
+      if (!navigator.gpu) return false;
+      try {
+        return !!(await navigator.gpu.requestAdapter());
+      } catch (_) {
+        return false;
+      }
+    }
+    if (!(await hasAdapter())) {
+      title.textContent = 'WebGPU adapter unavailable';
+      copy.textContent = 'Enable hardware acceleration and WebGPU, then reload. Chrome/Edge users can check chrome://gpu and try chrome://flags/#enable-unsafe-webgpu.';
       unsupported.style.display = 'block';
     } else {
       document.addEventListener('runepresent', () => { boot.hidden = true; }, { once: true });

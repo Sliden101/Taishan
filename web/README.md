@@ -52,7 +52,13 @@ native binaries are an external prerequisite. The deployed site uses the web-tar
 
 ## Browser requirements
 
-WebGPU is required. The page shows an unsupported-browser message when it is unavailable.
+WebGPU is required. The page probes for an adapter and shows an actionable unsupported message
+instead of starting Rune into a renderer error. Rune's pinned revision has a WebGL2 fallback
+feature, but it does not compile because its static `wgpu::Instance` cache requires `Send + Sync`
+and the WebGL backend's instance is not. Browser users without a WebGPU adapter need enabled
+hardware acceleration/WebGPU; Chrome and Edge expose diagnostics at `chrome://gpu` and the
+experimental flag at `chrome://flags/#enable-unsafe-webgpu`.
+
 JSPI is used for network-backed source calls; current Chromium and other current browsers
 support it. The app polls pending browser jobs on a short timer because Rune's wasm `Latest`
 currently lands answers without invoking its waker.
