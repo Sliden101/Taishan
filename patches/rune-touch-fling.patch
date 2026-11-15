@@ -1,0 +1,206 @@
+diff --git a/crates/rune/README.md b/crates/rune/README.md
+index e401c127..4d72e34e 100644
+--- a/crates/rune/README.md
++++ b/crates/rune/README.md
+@@ -352,7 +352,8 @@ policy changes are applied in the same mutation phase.
+   of the window building the view (`theme::blends_srgb`, `theme::for_blend`, `Theme::alpha`). An app's own theme lives
+   in the app; core ships only the format.
+ - **Scrolling** (`.scroll(ScrollSpec { stick_bottom })`): a runtime-owned fractional offset, wheel 1:1,
+-  fling decay, and follow-the-end. A new viewport opens at its end on its first frame.
++  fling decay, and follow-the-end. A new viewport opens at its end on its first frame. A touch
++  fling measures the last 100 ms, ignores a slow lift, and settles faster than wheel momentum.
+ - **Virtual rows** (`.virtualize(estimated_row_height)` on a growth stack directly inside a scroll
+   viewport): only an overscanned window has Taffy, shaped text and scene nodes. Rows need unique
+   keys and internal vertical padding rather than margins or stack gaps. Unvisited heights are
+diff --git a/crates/rune/src/runtime/input/touch.rs b/crates/rune/src/runtime/input/touch.rs
+index 503c3cf1..f9c21f02 100644
+--- a/crates/rune/src/runtime/input/touch.rs
++++ b/crates/rune/src/runtime/input/touch.rs
+@@ -9,6 +9,15 @@ use super::*;
+ const TOUCH_SLOP: f32 = 8.0;
+ /// A finger held this long (seconds) before lifting throws nothing.
+ const FLING_HOLD: f64 = 0.1;
++/// The window a browser samples to decide how fast a lifted finger was moving. The last event
++/// alone spikes on a short frame; a hundred milliseconds is what makes a flick feel like one.
++const VELOCITY_WINDOW: f64 = 0.1;
++/// The samples kept inside that window. A touch host normally reports 60-120 Hz.
++const VELOCITY_SAMPLES: usize = 12;
++/// Below this (points a second) a lift is a slow drag, not a flick.
++pub(super) const MIN_FLING: f32 = 80.0;
++/// The fastest a finger fling may carry the content, before `scroll_touch`'s own clamp.
++pub(super) const MAX_FLING: f32 = 5_000.0;
+ 
+ /// A host's touch phase, as winit reports it.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -30,15 +39,53 @@ pub(super) struct Touch {
+ struct Finger {
+     id: u64,
+     origin: (f32, f32),
+-    /// Travel along the pan's axis (vertical until a pan picks horizontal) at the last event,
+-    /// and that event's time.
+-    last: f32,
++    /// The time of the last move, for the hold-before-lift check.
+     at: f64,
+-    /// Points per second along the pan's axis.
+-    velocity: f32,
++    /// Recent positions along both axes, oldest first. The velocity at lift is measured across
++    /// this window instead of from the last event's frame, so a short final frame cannot turn a
++    /// normal swipe into a fling.
++    samples: [Sample; VELOCITY_SAMPLES],
++    sample_count: usize,
+     mode: Mode,
+ }
+ 
++#[derive(Clone, Copy, Default)]
++struct Sample {
++    at: f64,
++    x: f32,
++    y: f32,
++}
++
++impl Finger {
++    fn new(id: u64, origin: (f32, f32), at: f64, mode: Mode) -> Self {
++        let mut finger = Self { id, origin, at, samples: [Sample::default(); VELOCITY_SAMPLES], sample_count: 0, mode };
++        finger.sample(at, origin.0, origin.1);
++        finger
++    }
++
++    fn sample(&mut self, at: f64, x: f32, y: f32) {
++        if self.sample_count < VELOCITY_SAMPLES {
++            self.samples[self.sample_count] = Sample { at, x, y };
++            self.sample_count += 1;
++        } else {
++            self.samples.rotate_left(1);
++            self.samples[VELOCITY_SAMPLES - 1] = Sample { at, x, y };
++        }
++    }
++
++    /// Points a second along `horizontal` across the recent window, or 0 for a slow drag.
++    fn velocity(&self, horizontal: bool) -> f32 {
++        let samples = &self.samples[..self.sample_count];
++        let Some(last) = samples.last() else { return 0.0 };
++        let first = samples.iter().find(|s| s.at >= last.at - VELOCITY_WINDOW).unwrap_or(last);
++        let dt = last.at - first.at;
++        if dt < 0.008 { return 0.0; }
++        let distance = if horizontal { last.x - first.x } else { last.y - first.y };
++        let velocity = distance / dt as f32;
++        if velocity.abs() < MIN_FLING { 0.0 } else { velocity.clamp(-MAX_FLING, MAX_FLING) }
++    }
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum Mode {
+     /// Still within the slop: lifting it here is a tap. `scroll` is the vertical viewport
+@@ -84,7 +131,7 @@ impl<S: 'static> Runtime<S> {
+         let scroll = self.touch_scroll_start(x, y);
+         self.pointer_move(x, y);
+         self.pointer_down(x, y);
+-        self.touch.finger = Some(Finger { id, origin: (x, y), last: 0.0, at: time, velocity: 0.0, mode: Mode::Pending { scroll } });
++        self.touch.finger = Some(Finger::new(id, (x, y), time, Mode::Pending { scroll }));
+     }
+ 
+     fn touch_move(&mut self, id: u64, x: f32, y: f32, time: f64) {
+@@ -100,9 +147,8 @@ impl<S: 'static> Runtime<S> {
+         }
+         let f = self.touch.finger.as_mut().unwrap();
+         let along = if f.mode.horizontal() { dx } else { dy };
+-        let dt = time - f.at;
+-        if dt > 0.0 { f.velocity = (along - f.last) / dt as f32; }
+-        (f.last, f.at) = (along, time);
++        f.at = time;
++        f.sample(time, x, y);
+         match f.mode {
+             Mode::Pan { scroll, .. } => self.touch_scroll_move(scroll, along),
+             Mode::Drag => self.pointer_move(x, y),
+@@ -113,7 +159,7 @@ impl<S: 'static> Runtime<S> {
+     fn touch_up(&mut self, id: u64, x: f32, y: f32, time: f64, cancelled: bool) {
+         let Some(f) = self.touch.finger.take_if(|f| f.id == id) else { return };
+         let pan = matches!(f.mode, Mode::Pan { .. });
+-        let velocity = if pan && !cancelled && time - f.at < FLING_HOLD { f.velocity } else { 0.0 };
++        let velocity = if pan && !cancelled && time - f.at < FLING_HOLD { f.velocity(f.mode.horizontal()) } else { 0.0 };
+         self.touch_scroll_end(f.mode.scroll(), velocity);
+         if cancelled {
+             self.cancel_pointer();
+@@ -239,4 +285,33 @@ mod tests {
+         rt.touch(2, TouchPhase::Moved, 60.0, 20.0, 1.01);
+         assert_eq!(rt.touch.finger.as_ref().map(|f| f.mode), Some(Mode::Drag), "on an element that drags it holds no viewport");
+     }
++
++    #[test]
++    fn a_slow_lift_does_not_fling() {
++        let mut rt = rig();
++        rt.touch(1, TouchPhase::Started, 100.0, 200.0, 0.0);
++        for i in 1..=20 {
++            rt.touch(1, TouchPhase::Moved, 100.0, 200.0 - i as f32 * 2.0, i as f64 * 0.1);
++        }
++        rt.touch(1, TouchPhase::Ended, 100.0, 160.0, 2.05);
++        let lifted = offset(&rt);
++        assert!((lifted - 40.0).abs() < 0.01, "the list followed the finger: {lifted}");
++        for _ in 0..30 { rt.frame(1.0 / 60.0); }
++        assert_eq!(offset(&rt), lifted, "a slow drag stops where the finger lifted");
++    }
++
++    #[test]
++    fn a_short_final_frame_does_not_spike_the_velocity() {
++        let mut finger = Finger::new(1, (100.0, 200.0), 0.0, Mode::Pan { scroll: NodeId(1), horizontal: false });
++        for i in 1..=5 {
++            finger.sample(i as f64 * 0.02, 100.0, 200.0 - i as f32 * 20.0);
++        }
++        // A host can report the last few points in a sub-millisecond frame. Alone, that frame
++        // reads as 40,000 points a second; across the recent window it is an ordinary flick.
++        finger.sample(0.1005, 100.0, 80.0);
++        let velocity = finger.velocity(false);
++        assert!(velocity.abs() <= MAX_FLING, "the window clamps the spike: {velocity}");
++        assert!(velocity.abs() < 3_000.0, "and does not treat one short frame as the gesture: {velocity}");
++    }
++
+ }
+diff --git a/crates/rune/src/runtime/scroll/touch.rs b/crates/rune/src/runtime/scroll/touch.rs
+index 009a38bd..80976d0e 100644
+--- a/crates/rune/src/runtime/scroll/touch.rs
++++ b/crates/rune/src/runtime/scroll/touch.rs
+@@ -1,10 +1,16 @@
+ //! Touch scrolling: a finger pans the scroll viewport under it, rubber-bands past its ends,
+ //! and flings it on with momentum, on every platform that reports touches (`runtime/input/touch.rs`
+ //! turns touches into presses, drags and these pans).
++use super::touch_input::{MAX_FLING, MIN_FLING};
+ use super::*;
+ use crate::machine::Effects;
+ use crate::runtime::scroll_mode::{self as mode, Event as ModeEvent};
+ 
++/// Touch flings settle faster than wheel momentum. A browser's WebView scroll is the reference:
++/// the upstream reader reads chapters in one, so the hand-off has to feel like that, not like a long
++/// trackpad coast.
++pub(super) const TOUCH_DECAY: f32 = 4.0;
++
+ /// What a touch holds: the viewport its finger went down on, one it pans, or one it let go
+ /// that is still settling.
+ #[derive(Clone, Copy, Debug, PartialEq)]
+@@ -220,8 +226,14 @@ impl<S: 'static> Runtime<S> {
+                 }
+                 TouchEffect::Fling { id, horizontal, velocity } => {
+                     let Some(st) = self.scrolls.get_mut(&id) else { continue };
+-                    let v = f64::from(velocity.clamp(-8000.0, 8000.0));
+-                    if horizontal { st.x.v = st.x.toward(v) as f32 } else { st.mode = st.mode.to_momentum(-v as f32) }
++                    let v = if velocity.abs() < MIN_FLING { 0.0 } else { f64::from(velocity.clamp(-MAX_FLING, MAX_FLING)) };
++                    if v == 0.0 {
++                        st.halt();
++                    } else if horizontal {
++                        st.x.v = st.x.toward(v) as f32;
++                    } else {
++                        st.mode = st.mode.to_momentum(-v as f32);
++                    }
+                 }
+                 TouchEffect::Pan { id, origin, horizontal, d } => {
+                     let Some(st) = self.scrolls.get_mut(&id) else { continue };
+@@ -253,8 +265,8 @@ impl<S: 'static> Runtime<S> {
+                             (*offset, v) = rebound(*offset, v, edge, dt);
+                             if (*offset - edge).abs() < 0.1 && v.abs() < 1.0 { *offset = edge; v = 0.0; }
+                         } else {
+-                            let decay = (-SCROLL_DECAY * dt).exp();
+-                            *offset += f64::from(v * (1.0 - decay) / SCROLL_DECAY);
++                            let decay = (-TOUCH_DECAY * dt).exp();
++                            *offset += f64::from(v * (1.0 - decay) / TOUCH_DECAY);
+                             v *= decay;
+                         }
+                         let moving = v.abs() > 1.0 || *offset < 0.0 || *offset > max;

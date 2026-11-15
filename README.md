@@ -73,6 +73,27 @@ python3 -m http.server 8000 -d target/web
 
 See [`web/README.md`](web/README.md) for runtime configuration and deployment.
 
+### Deploy from GitHub
+
+`.github/workflows/ci.yml` runs the Rust and Worker checks on every push and pull request. On
+`main`, and on manual dispatch, it also deploys both production services:
+
+- applies the D1 migrations and deploys the `taishan-sync` Worker;
+- builds the wasm reader against upstream Rune plus `patches/rune-touch-fling.patch`, then
+  deploys the `taishan` Pages project.
+
+Add these repository secrets under **Settings → Secrets and variables → Actions**:
+
+| Secret | Value |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token with Pages, Workers Scripts, and D1 edit permissions for the account |
+| `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account ID |
+
+The custom domains are one-time Cloudflare configuration, not part of the build:
+`taishan.barei.cc` is a Pages custom domain on project `taishan`, and
+`taishan-sync.barei.cc` is a Workers custom domain on `taishan-sync`. Deploying from CI preserves
+both domains.
+
 ## Run
 
 Start the sync server in one terminal:

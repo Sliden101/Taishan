@@ -82,6 +82,10 @@ Deployment (`pnpm deploy`) does not launch `workerd`.
 
 The Rust client supports HTTPS, so no proxy is needed.
 
+GitHub Actions runs the Worker typecheck and tests on every push, then applies the remote D1
+migrations and deploys this Worker on `main`. Set `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` in the repository secrets; see the root README for the token permissions.
+
 ## Tests
 
 ```sh
@@ -97,6 +101,7 @@ invalid-row filtering.
 
 - Accounts created on the Worker and on the Rust `taishan-sync` server are separate. There is no
   database migration between them; both implementations only share the wire protocol.
-- `wrangler.jsonc` contains a placeholder `database_id`. Replace it before deploying.
+- `wrangler.jsonc` contains the production D1 `database_id`. Replace it only when deploying a
+  separate database.
 - Put a custom domain or workers.dev URL behind Cloudflare's TLS; the Worker only accepts HTTPS in
   production.
