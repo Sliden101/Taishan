@@ -7,3 +7,4 @@ worker/.wrangler/
 
 /.scratch/
 /AGENTS.md
+/web-dist/.wrangler/
