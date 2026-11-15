@@ -1,6 +1,6 @@
 //! The sync protocol and its HTTP client. Taishan talks to `taishan-sync`, a self-hosted server
-//! that keeps one progress row per novel per account. `ureq` handles both local HTTP servers and
-//! HTTPS deployments such as Cloudflare Workers.
+//! that keeps one progress row and one shelf row per novel per account. `ureq` handles both local
+//! HTTP servers and HTTPS deployments such as Cloudflare Workers.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
@@ -42,6 +42,31 @@ pub struct ProgressRow {
     pub device: String,
 }
 
+/// One shelf entry. Metadata and membership carry separate timestamps so a device that removes a
+/// story does not also roll back a newer title or cover from another device.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LibraryRow {
+    pub key: String,
+    pub plugin_id: String,
+    pub path: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub chapter_count: usize,
+    #[serde(default)]
+    pub added_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub in_library: bool,
+    /// Timestamp of the last add or remove. Zero means the row predates shelf sync.
+    #[serde(default)]
+    pub library_updated_at: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthRequest {
     pub username: String,
@@ -51,6 +76,8 @@ pub struct AuthRequest {
     pub device: String,
     #[serde(default)]
     pub progress: Vec<ProgressRow>,
+    #[serde(default)]
+    pub library: Vec<LibraryRow>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,6 +96,8 @@ pub struct SyncRequest {
     pub device: String,
     #[serde(default)]
     pub progress: Vec<ProgressRow>,
+    #[serde(default)]
+    pub library: Vec<LibraryRow>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -78,6 +107,8 @@ pub struct SyncReply {
     pub token: Option<String>,
     #[serde(default)]
     pub progress: Vec<ProgressRow>,
+    #[serde(default)]
+    pub library: Vec<LibraryRow>,
     #[serde(default)]
     pub synced_at: u64,
 }
@@ -108,6 +139,7 @@ impl Api {
         password: &str,
         device: &str,
         progress: Vec<ProgressRow>,
+        library: Vec<LibraryRow>,
     ) -> Result<SyncReply, String> {
         let salt = self.salt(username)?;
         let verifier = derive_verifier(password, &salt.salt)?;
@@ -118,6 +150,7 @@ impl Api {
             Some(&salt.salt),
             device,
             progress,
+            library,
         )
     }
 
@@ -127,10 +160,19 @@ impl Api {
         password: &str,
         device: &str,
         progress: Vec<ProgressRow>,
+        library: Vec<LibraryRow>,
     ) -> Result<SyncReply, String> {
         let salt = self.salt(username)?;
         let verifier = derive_verifier(password, &salt.salt)?;
-        self.auth("/api/login", username, &verifier, None, device, progress)
+        self.auth(
+            "/api/login",
+            username,
+            &verifier,
+            None,
+            device,
+            progress,
+            library,
+        )
     }
 
     fn salt(&self, username: &str) -> Result<SaltReply, String> {
@@ -155,6 +197,7 @@ impl Api {
         salt: Option<&str>,
         device: &str,
         progress: Vec<ProgressRow>,
+        library: Vec<LibraryRow>,
     ) -> Result<SyncReply, String> {
         let body = AuthRequest {
             username: username.trim().to_string(),
@@ -162,15 +205,22 @@ impl Api {
             salt: salt.map(str::to_string),
             device: device.to_string(),
             progress,
+            library,
         };
         self.post(path, &body, None)
     }
 
-    pub fn sync(&self, device: &str, progress: Vec<ProgressRow>) -> Result<SyncReply, String> {
+    pub fn sync(
+        &self,
+        device: &str,
+        progress: Vec<ProgressRow>,
+        library: Vec<LibraryRow>,
+    ) -> Result<SyncReply, String> {
         let token = self.token.as_deref().ok_or("Not signed in")?;
         let body = SyncRequest {
             device: device.to_string(),
             progress,
+            library,
         };
         self.post("/api/sync", &body, Some(token))
     }

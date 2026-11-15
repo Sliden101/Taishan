@@ -2,7 +2,7 @@ import { contentJson, OpenAPIRoute } from "chanfana";
 import { z } from "zod";
 import { errorSchema, replySchema, syncSchema } from "../schemas";
 import { hashToken } from "../auth";
-import { mergeRows, rowsFor } from "../db";
+import { libraryFor, mergeLibraryRows, mergeRows, rowsFor } from "../db";
 import { fail } from "../responses";
 import type { AppContext } from "../types";
 
@@ -49,10 +49,12 @@ export class Sync extends OpenAPIRoute {
       body.device ?? "",
       body.progress ?? [],
     );
+    await mergeLibraryRows(c.env.DB, session.username, body.library ?? []);
 
     return c.json({
       username: session.username,
       progress: await rowsFor(c.env.DB, session.username),
+      library: await libraryFor(c.env.DB, session.username),
       synced_at: Date.now(),
     });
   }

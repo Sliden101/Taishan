@@ -1,8 +1,9 @@
 # Taishan Sync on Cloudflare Workers
 
 A protocol-compatible implementation of `taishan-sync` for a free Cloudflare Workers + D1
-deployment. The Rust client can point at either the local server or this Worker; both speak the
-same `/api/salt`, `/api/register`, `/api/login`, and `/api/sync` JSON protocol.
+deployment. It stores reading progress and the shelf: membership plus lightweight story metadata.
+The Rust client can point at either the local server or this Worker; both speak the same
+`/api/salt`, `/api/register`, `/api/login`, and `/api/sync` JSON protocol.
 
 ## Free-plan fit
 
@@ -94,8 +95,8 @@ pnpm test
 ```
 
 The integration tests run the Worker in `workerd` with a real local D1 database and cover health,
-registration, login, bearer sync, duplicate accounts, last-write-wins merging, offset clamping, and
-invalid-row filtering.
+registration, login, bearer sync, duplicate accounts, last-write-wins progress and shelf merging,
+offset clamping, and invalid-row filtering.
 
 ## Notes
 

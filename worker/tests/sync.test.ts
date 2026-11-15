@@ -163,6 +163,104 @@ describe("taishan-sync worker", () => {
     expect(fixtureB).toMatchObject({ chapter: 1, device: "phone" });
   });
 
+  it("syncs shelf membership without rolling back newer metadata", async () => {
+    const account = await register("shelf");
+    const first = await post(
+      "/api/sync",
+      {
+        device: "laptop",
+        library: [
+          {
+            key: "fixture@one",
+            plugin_id: "fixture",
+            path: "/one",
+            title: "Old title",
+            chapter_count: 10,
+            added_at: 1_000,
+            updated_at: 1_000,
+            in_library: true,
+            library_updated_at: 1_000,
+          },
+        ],
+      },
+      account.token,
+    );
+    expect(first.status).toBe(200);
+
+    const phone = await post("/api/login", {
+      username: "shelf",
+      verifier: VERIFIER,
+      device: "phone",
+      library: [
+        {
+          key: "fixture@one",
+          plugin_id: "fixture",
+          path: "/one",
+          title: "New title",
+          author: "Ada",
+          cover: "https://cdn.example.com/one.webp",
+          chapter_count: 12,
+          added_at: 1_000,
+          updated_at: 2_000,
+          in_library: false,
+          library_updated_at: 500,
+        },
+        {
+          key: "fixture@two",
+          plugin_id: "fixture",
+          path: "/two",
+          title: "Second",
+          chapter_count: 2,
+          added_at: 3_000,
+          updated_at: 3_000,
+          in_library: true,
+          library_updated_at: 3_000,
+        },
+      ],
+    });
+    expect(phone.status).toBe(200);
+    const phoneReply = (await phone.json()) as {
+      library: Array<Record<string, unknown>>;
+    };
+    const one = phoneReply.library.find((row) => row.key === "fixture@one");
+    expect(one).toMatchObject({
+      title: "New title",
+      chapter_count: 12,
+      in_library: true,
+    });
+    expect(phoneReply.library).toHaveLength(2);
+
+    const remove = await post(
+      "/api/sync",
+      {
+        device: "laptop",
+        library: [
+          {
+            key: "fixture@one",
+            plugin_id: "fixture",
+            path: "/one",
+            title: "Old title",
+            chapter_count: 10,
+            added_at: 1_000,
+            updated_at: 1_000,
+            in_library: false,
+            library_updated_at: 4_000,
+          },
+        ],
+      },
+      account.token,
+    );
+    expect(remove.status).toBe(200);
+    const removed = (await remove.json()) as {
+      library: Array<Record<string, unknown>>;
+    };
+    const removedOne = removed.library.find((row) => row.key === "fixture@one");
+    expect(removedOne).toMatchObject({
+      title: "New title",
+      in_library: false,
+    });
+  });
+
   it("clamps offsets and drops invalid rows", async () => {
     const account = await register("grace");
     const response = await post(

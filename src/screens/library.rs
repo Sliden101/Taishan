@@ -235,7 +235,7 @@ fn shelf(s: &State, p: Paint, refs: &[&SourceRef]) -> El {
 
 fn source_book_tile(s: &State, p: Paint, reference: &SourceRef, width: f32) -> El {
     let key = reference.key.clone();
-    let chapters = reference.chapters.len();
+    let chapters = reference.chapters.len().max(reference.chapter_count);
     let read = s.profile.progress.get(&key);
     let unread = read.map_or(chapters, |progress| {
         chapters.saturating_sub(progress.chapter.min(chapters.saturating_sub(1)))

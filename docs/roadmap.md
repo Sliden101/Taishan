@@ -2,7 +2,7 @@
 
 ## Current baseline
 
-- Local-first library, reader, progress, accounts, and last-write-wins sync.
+- Local-first library, reader, progress, accounts, and last-write-wins shelf and progress sync.
 - Native Rust source plugins plus browser wasm source plugins.
 - Curated source index and one-link source installs.
 - One production web source: Asura Scans. The browser build requires WebGPU.
@@ -10,6 +10,8 @@
 
 ## Shipped in this slice
 
+- Synced shelf membership and lightweight story metadata across devices, with independent
+  timestamps for metadata and add/remove.
 - Persisted source covers and rendered them on the shelf, browse rows, and story header.
 - Added native cover fetching with a decode cache and the generated-gradient fallback.
 - Added a source-aware Worker cover proxy for browser builds, including CORS and host checks.
@@ -66,7 +68,6 @@ criteria; do not copy features that do not fit a local-first, self-hosted reader
 
 ## Later
 
-- Library membership sync, not only progress.
 - Offline chapter downloads and a download queue.
 - Reading statistics, history, and export/import.
 - Notifications for new chapters.

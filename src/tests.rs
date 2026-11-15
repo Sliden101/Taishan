@@ -259,6 +259,106 @@ fn one_account_syncs_reading_progress() {
 }
 
 #[test]
+fn one_account_syncs_the_library() {
+    let server_dir = TempDir::new("library-server");
+    let server =
+        SyncServer::start("127.0.0.1:0", server_dir.path().join("sync.json")).expect("sync server");
+    let server_url = server.url();
+
+    let laptop_dir = TempDir::new("library-laptop");
+    let mut laptop = runtime(State::new(
+        Store::at(laptop_dir.path()),
+        Some(server_url.clone()),
+    ));
+    laptop.state.profile.device_name = "laptop".into();
+    sign_in(&mut laptop, "shelf", "lanternlight", true);
+    let key = source_key("fixture", "/one");
+    laptop.state.set_source_membership(
+        &key,
+        "fixture",
+        "/one",
+        "The Long Road",
+        Some("https://cdn.example.com/one.webp"),
+        12,
+        true,
+    );
+    assert!(
+        pump_until(&mut laptop, Duration::from_secs(15), |s| matches!(
+            s.sync_state,
+            SyncState::Synced { .. }
+        )),
+        "laptop never synced the shelf: {:?}",
+        laptop.state.sync_state
+    );
+
+    let phone_dir = TempDir::new("library-phone");
+    let mut phone = runtime(State::new(Store::at(phone_dir.path()), Some(server_url)));
+    phone.state.profile.device_name = "phone".into();
+    sign_in(&mut phone, "shelf", "lanternlight", false);
+    let reference = phone
+        .state
+        .profile
+        .source_refs
+        .get(&key)
+        .expect("the shelf arrived on the phone");
+    assert!(reference.in_library);
+    assert_eq!(reference.title, "The Long Road");
+    assert_eq!(reference.chapter_count, 12);
+    assert_eq!(
+        reference.cover.as_deref(),
+        Some("https://cdn.example.com/one.webp")
+    );
+    phone.invalidate();
+    phone.frame(0.0);
+    assert!(
+        phone.find(&format!("library-book-{key}")).is_some(),
+        "the synced shelf renders a card"
+    );
+    assert!(
+        phone.find(&format!("library-unread-{key}-12")).is_some(),
+        "the synced chapter count drives the unread badge"
+    );
+
+    phone
+        .state
+        .set_source_membership(&key, "fixture", "/one", "The Long Road", None, 12, false);
+    assert!(
+        pump_until(&mut phone, Duration::from_secs(15), |s| matches!(
+            s.sync_state,
+            SyncState::Synced { .. }
+        )),
+        "phone never synced the removal: {:?}",
+        phone.state.sync_state
+    );
+
+    laptop.state.request_sync();
+    assert!(
+        pump_until(&mut laptop, Duration::from_secs(15), |s| {
+            s.profile
+                .source_refs
+                .get(&key)
+                .is_some_and(|reference| !reference.in_library)
+        }),
+        "the removal reached the laptop: {:?}",
+        laptop.state.sync_state
+    );
+
+    // The shelf is local-first: the removal is still there with the server down.
+    drop(phone);
+    let reopened = State::new(
+        Store::at(phone_dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    );
+    let reference = reopened
+        .profile
+        .source_refs
+        .get(&key)
+        .expect("tombstone survives restart");
+    assert!(!reference.in_library);
+    assert_eq!(reference.title, "The Long Road");
+}
+
+#[test]
 fn a_bad_password_keeps_you_on_the_form_with_an_explanation() {
     let server_dir = TempDir::new("bad-pass-server");
     let server =
@@ -337,7 +437,6 @@ fn library_offers_source_cards_and_find_sources() {
     assert_eq!(rt.state.screen, Screen::Discover);
 }
 
-
 #[test]
 fn phone_touch_scroll_settles_like_a_browser() {
     let dir = TempDir::new("touch-momentum");
@@ -366,12 +465,21 @@ fn phone_touch_scroll_settles_like_a_browser() {
 
     rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
     for i in 1..=5 {
-        rt.touch(1, rune::TouchPhase::Moved, x, y - i as f32 * 24.0, i as f64 * 0.01);
+        rt.touch(
+            1,
+            rune::TouchPhase::Moved,
+            x,
+            y - i as f32 * 24.0,
+            i as f64 * 0.01,
+        );
     }
     rt.touch(1, rune::TouchPhase::Ended, x, y - 120.0, 0.055);
     rt.frame(1.0 / 60.0);
     let lifted = rt.state.scroll.borrow().offset;
-    assert!(lifted > before + 100.0, "the finger moved the list: {before} -> {lifted}");
+    assert!(
+        lifted > before + 100.0,
+        "the finger moved the list: {before} -> {lifted}"
+    );
 
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
@@ -667,7 +775,7 @@ fn source_update_replaces_binary_and_keeps_reader_data() {
 
     let key = crate::source_key("fixture", "/n1");
     rt.state
-        .set_source_membership(&key, "fixture", "/n1", "Fixture Story", None, true);
+        .set_source_membership(&key, "fixture", "/n1", "Fixture Story", None, 0, true);
     rt.state.set_progress(&key, 0, 0.4);
     rt.state.persist();
 

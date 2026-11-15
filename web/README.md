@@ -1,7 +1,7 @@
 # Taishan web reader
 
 The web reader is the same Rune UI compiled to WebAssembly. It uses the Cloudflare Worker for
-accounts, progress sync, and the authenticated source fetch proxy. Native plugins are not
+accounts, shelf and progress sync, and the authenticated source fetch proxy. Native plugins are not
 executed in the browser; browser sources are WebAssembly modules running in a Web Worker.
 
 ## Build

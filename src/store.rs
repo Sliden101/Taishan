@@ -52,12 +52,19 @@ pub struct SourceRef {
     pub total_pages: u32,
     #[serde(default)]
     pub updated_at: u64,
+    /// Number of chapters the source last reported. The chapter list itself stays local; this is
+    /// enough to render the shelf badge and to sync a useful card before the source is refreshed.
+    #[serde(default)]
+    pub chapter_count: usize,
     /// Explicit shelf membership. Older profiles omit this field, so cached source refs from
     /// before this build load as not in the library.
     #[serde(default)]
     pub in_library: bool,
     #[serde(default)]
     pub added_at: u64,
+    /// Last explicit add or remove. Zero on profiles written before shelf sync existed.
+    #[serde(default)]
+    pub library_updated_at: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

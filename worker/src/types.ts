@@ -25,9 +25,38 @@ export interface ProgressRow {
   device: string;
 }
 
+export interface IncomingLibraryRow {
+  key: string;
+  plugin_id: string;
+  path: string;
+  title: string;
+  author?: string | null;
+  cover?: string | null;
+  chapter_count?: number;
+  added_at?: number;
+  updated_at?: number;
+  in_library?: boolean;
+  library_updated_at?: number;
+}
+
+export interface LibraryRow {
+  key: string;
+  plugin_id: string;
+  path: string;
+  title: string;
+  author: string | null;
+  cover: string | null;
+  chapter_count: number;
+  added_at: number;
+  updated_at: number;
+  in_library: boolean;
+  library_updated_at: number;
+}
+
 export interface SyncReply {
   username: string;
   token?: string;
   progress: ProgressRow[];
+  library: LibraryRow[];
   synced_at: number;
 }

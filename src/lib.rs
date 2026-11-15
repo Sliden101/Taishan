@@ -1,8 +1,9 @@
-//! Taishan: a web-serial reader with accounts and cross-device progress, drawn with Rune.
+//! Taishan: a web-serial reader with accounts and cross-device shelf and progress, drawn with
+//! Rune.
 //!
-//! Local-first: reading position and preferences live in one JSON file and work offline. Signing
-//! in adds `taishan-sync` (`src/server.rs`), which merges progress rows last-write-wins, so opening
-//! a story on another device continues exactly where this one stopped.
+//! Local-first: reading position, shelf, and preferences live in one JSON file and work offline.
+//! Signing in adds `taishan-sync` (`src/server.rs`), which merges progress rows and shelf rows
+//! last-write-wins, so another device has the same stories and the same place in them.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod catalog;
@@ -38,7 +39,7 @@ use taishan_plugin_api::{
 };
 
 use crate::covers::CoverCache;
-use crate::net::{Api, ProgressRow, SyncReply, normalize_base};
+use crate::net::{Api, LibraryRow, ProgressRow, SyncReply, normalize_base};
 use crate::plugins::{
     InstalledPlugin, ManifestResult, PluginHost, PluginMeta, PluginTarget, SourceLink,
     parse_source_link, version_is_newer,
@@ -236,8 +237,22 @@ impl State {
     pub fn new(store: Store, server: Option<String>) -> State {
         let (mut profile, warning) = store.load();
         profile.ensure_identity();
-        let stripped = profile.remove_seeded_data();
-        if stripped {
+        let removed_seeded = profile.remove_seeded_data();
+        let mut dirty = removed_seeded;
+        // Older profiles predate shelf sync and the cached chapter count. Give existing members a
+        // stable membership timestamp (old enough to lose to a later remote removal) and derive
+        // the count from whatever chapter list is already cached.
+        for reference in profile.source_refs.values_mut() {
+            if reference.chapter_count == 0 && !reference.chapters.is_empty() {
+                reference.chapter_count = reference.chapters.len();
+                dirty = true;
+            }
+            if reference.in_library && reference.library_updated_at == 0 {
+                reference.library_updated_at = reference.added_at.max(reference.updated_at).max(1);
+                dirty = true;
+            }
+        }
+        if dirty {
             let _ = store.save(&profile);
         }
         if let Some(server) = server {
@@ -260,7 +275,7 @@ impl State {
         // The shelf is the front door. Signing in is an upgrade, not a gate.
         let screen = Screen::Library;
         let plugin_host = PluginHost::new(store_plugins_dir(&store));
-        if stripped {
+        if removed_seeded {
             let _ = plugin_host.remove("demo");
         }
         let source_index_path = store.dir().join(source_index::INDEX_FILE);
@@ -414,6 +429,27 @@ impl State {
             .collect()
     }
 
+    fn outgoing_library(&self) -> Vec<LibraryRow> {
+        self.profile
+            .source_refs
+            .values()
+            .filter(|reference| reference.in_library || reference.library_updated_at > 0)
+            .map(|reference| LibraryRow {
+                key: reference.key.clone(),
+                plugin_id: reference.plugin_id.clone(),
+                path: reference.path.clone(),
+                title: reference.title.clone(),
+                author: reference.author.clone(),
+                cover: reference.cover.clone(),
+                chapter_count: reference.chapter_count.max(reference.chapters.len()),
+                added_at: reference.added_at,
+                updated_at: reference.updated_at,
+                in_library: reference.in_library,
+                library_updated_at: reference.library_updated_at,
+            })
+            .collect()
+    }
+
     fn set_progress(&mut self, novel: &str, chapter: usize, offset: f32) {
         let stamp = now_ms().max(self.profile.progress.get(novel).map_or(0, |p| p.updated_at) + 1);
         self.profile.progress.insert(
@@ -451,6 +487,59 @@ impl State {
         }
     }
 
+    fn merge_remote_library(&mut self, rows: Vec<LibraryRow>) {
+        for row in rows {
+            if row.key.is_empty()
+                || row.plugin_id.is_empty()
+                || row.path.len() > 2_048
+                || row.title.chars().count() > 300
+                || row.updated_at == 0
+            {
+                continue;
+            }
+            let incoming = SourceRef {
+                key: row.key.clone(),
+                plugin_id: row.plugin_id,
+                path: row.path,
+                title: row.title,
+                author: row.author,
+                cover: crate::covers::sanitize_cover(row.cover.as_deref()),
+                chapters: Vec::new(),
+                page: "1".into(),
+                total_pages: 1,
+                updated_at: row.updated_at,
+                chapter_count: row.chapter_count.min(100_000),
+                in_library: row.in_library,
+                added_at: row.added_at,
+                library_updated_at: row.library_updated_at,
+            };
+            match self.profile.source_refs.get_mut(&incoming.key) {
+                Some(local) => {
+                    if incoming.updated_at > local.updated_at {
+                        local.plugin_id = incoming.plugin_id;
+                        local.path = incoming.path;
+                        local.title = incoming.title;
+                        local.author = incoming.author;
+                        local.cover = incoming.cover;
+                        local.updated_at = incoming.updated_at;
+                        local.chapter_count = incoming.chapter_count;
+                    }
+                    if incoming.library_updated_at > local.library_updated_at {
+                        local.in_library = incoming.in_library;
+                        local.added_at = incoming.added_at;
+                        local.library_updated_at = incoming.library_updated_at;
+                    }
+                    local.chapter_count = local.chapter_count.max(local.chapters.len());
+                }
+                None => {
+                    self.profile
+                        .source_refs
+                        .insert(incoming.key.clone(), incoming);
+                }
+            }
+        }
+    }
+
     fn save_reading_place(&mut self) {
         let (key, chapter) = match self.screen {
             Screen::SourceReader => {
@@ -483,12 +572,15 @@ impl State {
         };
         let base = normalize_base(&self.profile.server);
         let rows = self.outgoing_rows();
+        let library = self.outgoing_library();
         let device = self.profile.device_name.clone();
         self.pending = Some(Pending::Sync);
         self.sync_state = SyncState::Syncing;
         self.sync.request(
-            (base, token, device, rows),
-            |(base, token, device, rows)| Api::new(base, Some(token)).sync(&device, rows),
+            (base, token, device, rows, library),
+            |(base, token, device, rows, library)| {
+                Api::new(base, Some(token)).sync(&device, rows, library)
+            },
         );
     }
 
@@ -1051,6 +1143,7 @@ impl State {
         let Some(plugin) = self.source.plugin.as_ref() else {
             return;
         };
+        let existing = self.profile.source_refs.get(&novel.key).cloned();
         let mut chapters = novel
             .chapters
             .iter()
@@ -1061,16 +1154,14 @@ impl State {
             })
             .collect::<Vec<_>>();
         if chapters.is_empty() {
-            if let Some(existing) = self.profile.source_refs.get(&novel.key) {
+            if let Some(existing) = existing.as_ref() {
                 chapters = existing.chapters.clone();
             }
         }
         // A story page can omit the cover its listing already carried. Keep the stored one instead
         // of dropping a good cover just because this call had nothing to add.
-        let stored_cover = self
-            .profile
-            .source_refs
-            .get(&novel.key)
+        let stored_cover = existing
+            .as_ref()
             .and_then(|reference| reference.cover.clone());
         let reference = SourceRef {
             key: novel.key.clone(),
@@ -1083,21 +1174,26 @@ impl State {
             page: novel.page.to_string(),
             total_pages: novel.total_pages,
             updated_at: now_ms(),
-            in_library: self
-                .profile
-                .source_refs
-                .get(&novel.key)
-                .is_some_and(|r| r.in_library),
-            added_at: self
-                .profile
-                .source_refs
-                .get(&novel.key)
-                .map_or(0, |r| r.added_at),
+            chapter_count: existing
+                .as_ref()
+                .map_or(0, |r| r.chapter_count)
+                .max(novel.chapters.len()),
+            in_library: existing.as_ref().is_some_and(|r| r.in_library),
+            added_at: existing.as_ref().map_or(0, |r| r.added_at),
+            library_updated_at: existing.as_ref().map_or(0, |r| r.library_updated_at),
         };
-        self.profile
-            .source_refs
-            .insert(reference.key.clone(), reference);
+        let key = reference.key.clone();
+        self.profile.source_refs.insert(key.clone(), reference);
         self.persist();
+        if self.profile.signed_in()
+            && self
+                .profile
+                .source_refs
+                .get(&key)
+                .is_some_and(|reference| reference.in_library)
+        {
+            self.request_sync();
+        }
     }
 
     fn set_source_membership(
@@ -1107,19 +1203,22 @@ impl State {
         path: &str,
         title: &str,
         cover: Option<&str>,
+        chapter_count: usize,
         in_library: bool,
     ) {
+        let stamp = now_ms();
         if in_library {
-            let stamp = now_ms();
             match self.profile.source_refs.get_mut(key) {
                 Some(reference) => {
                     reference.in_library = true;
+                    reference.library_updated_at = stamp;
                     if reference.cover.is_none() {
                         reference.cover = cover.map(str::to_string);
                     }
                     if reference.added_at == 0 {
                         reference.added_at = stamp;
                     }
+                    reference.chapter_count = reference.chapter_count.max(chapter_count);
                 }
                 None => {
                     self.profile.source_refs.insert(
@@ -1130,9 +1229,11 @@ impl State {
                             path: path.to_string(),
                             title: title.to_string(),
                             cover: cover.map(str::to_string),
+                            chapter_count,
                             in_library: true,
                             added_at: stamp,
                             updated_at: stamp,
+                            library_updated_at: stamp,
                             ..SourceRef::default()
                         },
                     );
@@ -1141,9 +1242,11 @@ impl State {
             self.notice = Some("Added to library.".into());
         } else if let Some(reference) = self.profile.source_refs.get_mut(key) {
             reference.in_library = false;
+            reference.library_updated_at = stamp;
             self.notice = Some("Removed from library.".into());
         }
         self.persist();
+        self.request_sync();
     }
 
     fn set_source_novel_membership(&mut self, key: &str, in_library: bool) {
@@ -1161,7 +1264,16 @@ impl State {
         let path = novel.meta.path.clone();
         let title = novel.meta.name.clone();
         let cover = novel.meta.cover.clone();
-        self.set_source_membership(key, &plugin_id, &path, &title, cover.as_deref(), in_library);
+        let chapter_count = novel.chapters.len();
+        self.set_source_membership(
+            key,
+            &plugin_id,
+            &path,
+            &title,
+            cover.as_deref(),
+            chapter_count,
+            in_library,
+        );
     }
 
     fn toggle_source_library(
@@ -1172,12 +1284,10 @@ impl State {
         cover: Option<&str>,
     ) {
         let key = source_key(plugin_id, path);
-        let next = !self
-            .profile
-            .source_refs
-            .get(&key)
-            .is_some_and(|r| r.in_library);
-        self.set_source_membership(&key, plugin_id, path, title, cover, next);
+        let existing = self.profile.source_refs.get(&key);
+        let next = !existing.is_some_and(|r| r.in_library);
+        let chapter_count = existing.map_or(0, |r| r.chapter_count.max(r.chapters.len()));
+        self.set_source_membership(&key, plugin_id, path, title, cover, chapter_count, next);
     }
 
     fn open_source(&mut self, plugin: InstalledPlugin) {
@@ -1393,16 +1503,17 @@ impl State {
         let mode = self.auth_mode;
         let device = self.profile.device_name.clone();
         let rows = self.outgoing_rows();
+        let library = self.outgoing_library();
         self.auth.error = None;
         self.pending = Some(Pending::Auth);
         self.sync_state = SyncState::SigningIn;
         self.sync.request(
-            (mode, base, username, password, device, rows),
-            |(mode, base, username, password, device, rows)| {
+            (mode, base, username, password, device, rows, library),
+            |(mode, base, username, password, device, rows, library)| {
                 let api = Api::new(base, None);
                 match mode {
-                    AuthMode::SignIn => api.login(&username, &password, &device, rows),
-                    AuthMode::Create => api.register(&username, &password, &device, rows),
+                    AuthMode::SignIn => api.login(&username, &password, &device, rows, library),
+                    AuthMode::Create => api.register(&username, &password, &device, rows, library),
                 }
             },
         );
@@ -1420,6 +1531,7 @@ impl State {
                 self.profile.username = Some(reply.username.clone());
                 self.profile.token = Some(token);
                 self.merge_remote(reply.progress);
+                self.merge_remote_library(reply.library);
                 self.profile.last_sync_at = Some(now_ms());
                 if self.profile.last_sync_device.is_none() {
                     self.profile.last_sync_device = Some(self.profile.device_name.clone());
@@ -1438,6 +1550,7 @@ impl State {
             }
             (Some(Pending::Sync), Ok(reply)) => {
                 self.merge_remote(reply.progress);
+                self.merge_remote_library(reply.library);
                 self.profile.last_sync_at = Some(now_ms());
                 self.sync_state = SyncState::Synced { at: now_ms() };
                 self.persist();

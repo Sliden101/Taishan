@@ -1,5 +1,6 @@
-//! `taishan-sync`: the small self-hosted server behind Taishan's cross-device progress. Accounts,
-//! bearer sessions and last-write-wins progress rows, stored in one JSON file.
+//! `taishan-sync`: the small self-hosted server behind Taishan's cross-device shelf and progress.
+//! Accounts, bearer sessions, last-write-wins progress rows, and shelf rows, stored in one JSON
+//! file.
 //!
 //! It is intentionally small: plain HTTP (put it behind a reverse proxy), accounts verified by a
 //! client-derived Argon2id verifier, and bearer tokens stored only as SHA-256 hashes.
@@ -17,10 +18,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::net::{AuthRequest, KDF_ID, ProgressRow, SyncReply, SyncRequest};
+use crate::net::{AuthRequest, KDF_ID, LibraryRow, ProgressRow, SyncReply, SyncRequest};
 use crate::store::{hex, now_ms, random_hex};
 
-const MAX_BODY: usize = 512 * 1024;
+const MAX_BODY: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct User {
@@ -30,6 +31,8 @@ struct User {
     verifier_hash: String,
     #[serde(default)]
     progress: BTreeMap<String, ProgressRow>,
+    #[serde(default)]
+    library: BTreeMap<String, LibraryRow>,
 }
 
 fn default_kdf() -> String {
@@ -147,6 +150,10 @@ fn strip_seeded_progress(db: &mut Db) -> bool {
         user.progress
             .retain(|id, _| !id.starts_with("demo@") && !id.starts_with("demo-"));
         changed |= before != user.progress.len();
+        let before = user.library.len();
+        user.library
+            .retain(|key, _| !key.starts_with("demo@") && !key.starts_with("demo-"));
+        changed |= before != user.library.len();
     }
     changed
 }
@@ -334,8 +341,81 @@ fn merge(user: &mut User, rows: Vec<ProgressRow>, device: &str) {
     }
 }
 
+fn clean_library_rows(rows: Vec<LibraryRow>) -> Vec<LibraryRow> {
+    rows.into_iter()
+        .filter_map(|mut row| {
+            if row.key.is_empty()
+                || row.key.len() > 80
+                || row.plugin_id.is_empty()
+                || row.plugin_id.len() > 64
+                || row.path.len() > 2_048
+            {
+                return None;
+            }
+            row.title = row.title.trim().chars().take(300).collect();
+            if row.title.is_empty() {
+                return None;
+            }
+            row.author = row
+                .author
+                .map(|author| author.trim().chars().take(200).collect::<String>())
+                .filter(|author: &String| !author.is_empty());
+            row.cover = row
+                .cover
+                .map(|cover| cover.trim().chars().take(1_024).collect::<String>())
+                .filter(|cover: &String| !cover.is_empty());
+            row.chapter_count = row.chapter_count.min(100_000);
+            if row.updated_at == 0 {
+                row.updated_at = now_ms();
+            }
+            if row.in_library && row.library_updated_at == 0 {
+                row.library_updated_at = row.updated_at;
+            }
+            if row.in_library && row.added_at == 0 {
+                row.added_at = row.library_updated_at.max(row.updated_at);
+            }
+            if !row.in_library && row.library_updated_at == 0 {
+                return None;
+            }
+            Some(row)
+        })
+        .take(1_000)
+        .collect()
+}
+
+fn merge_library(user: &mut User, rows: Vec<LibraryRow>) {
+    for row in clean_library_rows(rows) {
+        let key = row.key.clone();
+        match user.library.get_mut(&key) {
+            Some(old) => {
+                if row.updated_at > old.updated_at {
+                    old.plugin_id = row.plugin_id;
+                    old.path = row.path;
+                    old.title = row.title;
+                    old.author = row.author;
+                    old.cover = row.cover;
+                    old.chapter_count = row.chapter_count;
+                    old.updated_at = row.updated_at;
+                }
+                if row.library_updated_at > old.library_updated_at {
+                    old.in_library = row.in_library;
+                    old.added_at = row.added_at;
+                    old.library_updated_at = row.library_updated_at;
+                }
+            }
+            None => {
+                user.library.insert(key, row);
+            }
+        }
+    }
+}
+
 fn rows(user: &User) -> Vec<ProgressRow> {
     user.progress.values().cloned().collect()
+}
+
+fn library_rows(user: &User) -> Vec<LibraryRow> {
+    user.library.values().cloned().collect()
 }
 
 fn reply(user: &User, token: Option<String>) -> SyncReply {
@@ -343,6 +423,7 @@ fn reply(user: &User, token: Option<String>) -> SyncReply {
         username: String::new(),
         token,
         progress: rows(user),
+        library: library_rows(user),
         synced_at: now_ms(),
     }
 }
@@ -435,8 +516,10 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
                 kdf: KDF_ID.to_string(),
                 verifier_hash: verifier_hash(&auth.verifier),
                 progress: BTreeMap::new(),
+                library: BTreeMap::new(),
             };
             merge(&mut user, auth.progress, &auth.device);
+            merge_library(&mut user, auth.library);
             let token = random_hex(32);
             guard.users.insert(username.clone(), user);
             guard.sessions.insert(token_hash(&token), username.clone());
@@ -474,6 +557,7 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
                 return error(&mut stream, 500, "Account disappeared");
             };
             merge(user, auth.progress, &auth.device);
+            merge_library(user, auth.library);
             let user = user.clone();
             guard.sessions.insert(token_hash(&token), username.clone());
             if let Err(e) = save_db(&path, &guard) {
@@ -503,10 +587,11 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
                 return error(&mut stream, 401, "This account no longer exists");
             };
             merge(user, sync.progress, &sync.device);
+            merge_library(user, sync.library);
             let user = user.clone();
             if let Err(e) = save_db(&path, &guard) {
                 eprintln!("taishan-sync: {e}");
-                return error(&mut stream, 500, "Progress was not saved");
+                return error(&mut stream, 500, "Sync data was not saved");
             }
             let mut reply = reply(&user, None);
             reply.username = username;
@@ -547,6 +632,7 @@ mod tests {
                     updated_at: 1000,
                     device: String::new(),
                 }],
+                vec![],
             )
             .expect("register");
         assert_eq!(first.progress.len(), 1);
@@ -563,6 +649,7 @@ mod tests {
                     updated_at: 3000,
                     device: String::new(),
                 }],
+                vec![],
             )
             .expect("sync");
         assert_eq!(second.progress[0].chapter, 3);
@@ -591,6 +678,7 @@ mod tests {
                         device: String::new(),
                     },
                 ],
+                vec![],
             )
             .expect("login");
         let lantern = phone_reply
@@ -612,12 +700,15 @@ mod tests {
 
         assert_eq!(
             phone
-                .login("alice", "wrong password", "x", vec![])
+                .login("alice", "wrong password", "x", vec![], vec![])
                 .unwrap_err(),
             "Incorrect username or password"
         );
         let anonymous = Api::new(&base, None);
-        assert_eq!(anonymous.sync("x", vec![]).unwrap_err(), "Not signed in");
+        assert_eq!(
+            anonymous.sync("x", vec![], vec![]).unwrap_err(),
+            "Not signed in"
+        );
 
         let persisted: Db = serde_json::from_slice(&fs::read(&path).expect("saved")).expect("json");
         assert!(persisted.users.contains_key("alice"));
@@ -628,11 +719,138 @@ mod tests {
         let server = SyncServer::start("127.0.0.1:0", path.clone()).expect("restart");
         let resumed = Api::new(server.url(), Some(token));
         let again = resumed
-            .sync("laptop", vec![])
+            .sync("laptop", vec![], vec![])
             .expect("old token still valid");
         assert_eq!(again.username, "alice");
         assert_eq!(again.progress.len(), 2);
         drop(resumed);
+        drop(server);
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn shelf_membership_and_metadata_merge_independently() {
+        let path = temp_path("library");
+        let server = SyncServer::start("127.0.0.1:0", path.clone()).expect("server");
+        let base = server.url();
+        let laptop = Api::new(&base, None);
+        let first = laptop
+            .register(
+                "shelf",
+                "correct horse",
+                "laptop",
+                vec![],
+                vec![LibraryRow {
+                    key: "fixture@one".into(),
+                    plugin_id: "fixture".into(),
+                    path: "/one".into(),
+                    title: "Old title".into(),
+                    author: None,
+                    cover: None,
+                    chapter_count: 10,
+                    added_at: 1000,
+                    updated_at: 1000,
+                    in_library: true,
+                    library_updated_at: 1000,
+                }],
+            )
+            .expect("register");
+        let token = first.token.expect("token");
+
+        // A newer title on the phone wins even though its membership view is older.
+        let phone = Api::new(&base, Some(token.clone()));
+        let merged = phone
+            .login(
+                "shelf",
+                "correct horse",
+                "phone",
+                vec![],
+                vec![
+                    LibraryRow {
+                        key: "fixture@one".into(),
+                        plugin_id: "fixture".into(),
+                        path: "/one".into(),
+                        title: "New title".into(),
+                        author: Some("Ada".into()),
+                        cover: Some("https://cdn.example.com/one.webp".into()),
+                        chapter_count: 12,
+                        added_at: 1000,
+                        updated_at: 2000,
+                        in_library: false,
+                        library_updated_at: 500,
+                    },
+                    LibraryRow {
+                        key: "fixture@two".into(),
+                        plugin_id: "fixture".into(),
+                        path: "/two".into(),
+                        title: "Second".into(),
+                        author: None,
+                        cover: None,
+                        chapter_count: 2,
+                        added_at: 3000,
+                        updated_at: 3000,
+                        in_library: true,
+                        library_updated_at: 3000,
+                    },
+                ],
+            )
+            .expect("login");
+        let one = merged
+            .library
+            .iter()
+            .find(|row| row.key == "fixture@one")
+            .expect("fixture@one");
+        assert!(one.in_library, "older membership does not remove the story");
+        assert_eq!(one.title, "New title");
+        assert_eq!(one.chapter_count, 12);
+        assert_eq!(merged.library.len(), 2);
+
+        // Removing on the laptop keeps the phone's newer metadata.
+        let laptop = Api::new(&base, Some(token.clone()));
+        let removed = laptop
+            .sync(
+                "laptop",
+                vec![],
+                vec![LibraryRow {
+                    key: "fixture@one".into(),
+                    plugin_id: "fixture".into(),
+                    path: "/one".into(),
+                    title: "Old title".into(),
+                    author: None,
+                    cover: None,
+                    chapter_count: 10,
+                    added_at: 1000,
+                    updated_at: 1000,
+                    in_library: false,
+                    library_updated_at: 4000,
+                }],
+            )
+            .expect("remove");
+        let one = removed
+            .library
+            .iter()
+            .find(|row| row.key == "fixture@one")
+            .expect("fixture@one");
+        assert!(!one.in_library, "the newer removal wins");
+        assert_eq!(
+            one.title, "New title",
+            "metadata still follows its own clock"
+        );
+
+        // A tombstone survives a restart and reaches the other device.
+        drop(server);
+        let server = SyncServer::start("127.0.0.1:0", path.clone()).expect("restart");
+        let phone = Api::new(server.url(), Some(token));
+        let again = phone.sync("phone", vec![], vec![]).expect("sync");
+        let one = again
+            .library
+            .iter()
+            .find(|row| row.key == "fixture@one")
+            .expect("fixture@one");
+        assert!(!one.in_library);
+        drop(phone);
         drop(server);
         if let Some(dir) = path.parent() {
             let _ = fs::remove_dir_all(dir);

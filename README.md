@@ -1,7 +1,7 @@
 # Taishan
 
-A self-hosted web-serial reader with accounts, cross-device progress, and native Rust source
-plugins. Built with [Rune](https://github.com/anomalyco/rune).
+A self-hosted web-serial reader with accounts, cross-device library and progress sync, and native
+Rust source plugins. Built with [Rune](https://github.com/anomalyco/rune).
 
 > **Early software.** Rune is pre-release. Run the sync server over TLS before exposing it beyond a
 > trusted network.
@@ -12,8 +12,9 @@ plugins. Built with [Rune](https://github.com/anomalyco/rune).
   you want, and continue where you stopped. Browse chapters, change type size, and switch between
   paper and dark themes.
 - **Accounts and sync.** `taishan-sync` stores one last-write-wins progress row per story per
-  account. Signing in elsewhere restores the chapter and scroll offset. Library membership stays
-  local to each device.
+  account, plus shelf membership and lightweight story metadata. Signing in elsewhere restores the
+  chapter, scroll offset, and shelf. Chapter lists and plugin binaries stay local and are fetched
+  from the source again.
 - **Self-hosted.** The app talks only to the sync server and source repositories you choose.
 - **Native source plugins.** Each source is a Rust executable speaking one JSON request over
   stdin/stdout. Add a repository, install a source, browse or search it, and read its chapters
@@ -119,7 +120,7 @@ nix-shell shell.nix --run 'cargo run -p taishan'
 ```
 
 Reading is local-first and works without an account. Create one (8+ character password) only when
-you want to sync progress between devices.
+you want to sync your shelf and reading position between devices.
 
 To simulate a second device, use a separate data directory:
 
@@ -193,7 +194,7 @@ cargo run -p taishan -- --scene discover --snap /tmp/discover.png
 cargo run -p taishan -- --tree /tmp/library.json --scene library
 ```
 
-Tests cover account sign-up, two-device progress sync, native plugin protocol, repository install,
+Tests cover account sign-up, two-device shelf and progress sync, native plugin protocol, repository install,
 curated-index discovery, and the source-reading UI:
 
 ```sh
@@ -215,7 +216,11 @@ Bearer tokens are random 256-bit values and are also stored only as SHA-256 hash
 
 Deriving on the client keeps the Cloudflare Worker inside the free-plan CPU budget while still
 using a memory-hard KDF. The verifier is password-equivalent on the wire, so TLS is required.
-`POST /api/sync` merges progress rows; the newest `updated_at` wins per story.
+`POST /api/sync` merges progress rows and shelf rows. Progress uses one last-write-wins row per
+story. Shelf rows carry two clocks: `updated_at` for title, cover, and chapter count, and
+`library_updated_at` for add/remove. That keeps an older removal from rolling back newer metadata,
+and vice versa. Removed stories stay as tombstones so a stale device cannot resurrect them.
+Chapter lists are not uploaded; a device refreshes them from the source when it opens a story.
 
 ## Project layout
 

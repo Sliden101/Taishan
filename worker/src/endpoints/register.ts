@@ -9,7 +9,7 @@ import {
   validHex,
   validUsername,
 } from "../auth";
-import { mergeRows, rowsFor } from "../db";
+import { libraryFor, mergeLibraryRows, mergeRows, rowsFor } from "../db";
 import { fail } from "../responses";
 import type { AppContext } from "../types";
 
@@ -70,11 +70,13 @@ export class Register extends OpenAPIRoute {
     }
 
     await mergeRows(c.env.DB, username, body.device ?? "", body.progress ?? []);
+    await mergeLibraryRows(c.env.DB, username, body.library ?? []);
     return c.json(
       {
         username,
         token,
         progress: await rowsFor(c.env.DB, username),
+        library: await libraryFor(c.env.DB, username),
         synced_at: Date.now(),
       },
       201,
