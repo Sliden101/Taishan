@@ -1,6 +1,6 @@
 # NovelHi source plugin
 
-Native Rust NovelHi source for Taishan, ported from the the upstream reader `novelhi` plugin.
+Native Rust NovelHi source for Taishan, ported from the upstream `novelhi` plugin.
 
 - Site: <https://novelhi.com>
 - Novel path: `s/<simpleName>` (the site answers with a 301 to `/novel/<genre>/<slug>`)
@@ -87,9 +87,9 @@ link**; Taishan adds the repository and installs the source. The bare
   `Sorry, your request is too fast. Please try again later!`; the plugin forwards that message as
   the error.
 - **Covers.** `img.novelhi.com` answers plain requests with 403. The plugin returns cover URLs
-  and does not fetch images; the client must send browser-like image headers (as the the upstream reader
-  plugin does).
+  and does not fetch images; the client must send browser-like image headers (as the upstream plugin
+  does).
 - **Latest.** Taishan's `latest` flag is ignored. The shelf endpoint is already ordered by most
   recent update, and the site's `updatePeriod` filter currently returns an empty catalog.
-- **Filters.** the upstream reader's genre/status/update-period filters are not exposed by the Taishan
+- **Filters.** The upstream plugin's genre/status/update-period filters are not exposed by the Taishan
   `Source` API, so `popular` and `search` use the site defaults.

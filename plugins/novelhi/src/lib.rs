@@ -90,8 +90,8 @@ impl NovelHi {
         Ok(list.into_iter().filter_map(book_item).collect())
     }
 
-    /// Finds the list entry for a novel, which carries the same metadata the upstream reader reads from the
-    /// search API.
+    /// Finds the list entry for a novel, which carries the same metadata the upstream plugin reads
+    /// from the search API.
     fn find_book(&self, name: &str, slug: &str) -> Result<Option<Book>, String> {
         let cookie = cookie_value();
         let envelope: Envelope<BookList> = fetch_json(&list_url(1, Some(name)), &cookie)?;

@@ -1,6 +1,6 @@
 # Chrysanthemum Garden source plugin
 
-Native Rust Chrysanthemum Garden source for Taishan, ported from the the upstream reader
+Native Rust Chrysanthemum Garden source for Taishan, ported from the upstream
 `chrysanthemumgarden` plugin.
 
 - Site: <https://chrysanthemumgarden.com>

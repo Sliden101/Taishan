@@ -20,7 +20,6 @@
 - Sent per-source headers on native cover fetches for hosts that gate hotlinks (NovelHi's referer,
   Asura Scans's user agent) and rejected non-image error bodies before they reach the decoder.
 - Ported ten English sources; see [`../plugins/README.md`](../plugins/README.md) for live status.
-- Added the full reader parity inventory in [`the upstream reader-parity.md`](the upstream reader-parity.md).
 
 ## Now
 
@@ -35,9 +34,6 @@
 - Add a compact list/grid switch and clearer unread/progress treatment after covers land.
 - Next: library sort/filter, continue-reading rail, and cover cache pruning.
 
-The reader parity inventory is in [`the upstream reader-parity.md`](the upstream reader-parity.md). P0 is reader
-typography, per-chapter read state, chapter-list controls, and library sort/filter/continue-reading.
-
 ### 2. Source coverage (shipped)
 
 Ten English sources now use the native plugin ABI:
@@ -50,11 +46,11 @@ Royal Road and Scribble Hub currently return clear Cloudflare errors from native
 LightNovelWorld and Chrysanthemum Garden are retained as parser references but both sites are
 closed.
 
-### 3. reader parity research
+### 3. Reader feature research
 
-Inventory the upstream reader's reader, library, source, tracking, notification, backup, download, and
-plugin-management features. Turn the inventory into a prioritized gap matrix with acceptance
-criteria; do not copy features that do not fit a local-first, self-hosted reader.
+Inventory reader, library, source, tracking, notification, backup, download, and plugin-management
+features. Turn the inventory into a prioritized gap matrix with acceptance criteria; do not copy
+features that do not fit a local-first, self-hosted reader.
 
 ## Next
 

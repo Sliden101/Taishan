@@ -169,7 +169,7 @@ index 009a38bd..80976d0e 100644
  use crate::runtime::scroll_mode::{self as mode, Event as ModeEvent};
  
 +/// Touch flings settle faster than wheel momentum. A browser's WebView scroll is the reference:
-+/// the upstream reader reads chapters in one, so the hand-off has to feel like that, not like a long
++/// A phone reader reads chapters in one, so the hand-off has to feel like that, not like a long
 +/// trackpad coast.
 +pub(super) const TOUCH_DECAY: f32 = 4.0;
 +
