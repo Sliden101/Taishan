@@ -26,7 +26,7 @@ use url::Url;
 
 pub const ABI_VERSION: u32 = 1;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginMeta {
     pub id: String,
     pub name: String,
@@ -51,6 +51,9 @@ pub struct PluginMeta {
     /// Hosts a browser plugin may request through the fetch proxy.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// Optional SHA-256 of the downloaded executable or wasm module, lowercase hex.
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 impl PluginMeta {
@@ -88,6 +91,17 @@ pub enum PluginTarget {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PluginVersion {
+    pub version: String,
+    #[serde(default)]
+    pub target: PluginTarget,
+    #[serde(default)]
+    pub wasm: Option<String>,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct InstalledPlugin {
     pub id: String,
     pub name: String,
@@ -108,6 +122,12 @@ pub struct InstalledPlugin {
     pub wasm: Option<String>,
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// The build this source replaced on its last update, available for one-step rollback.
+    #[serde(default)]
+    pub previous: Option<PluginVersion>,
+    /// Recently installed version labels, newest last.
+    #[serde(default)]
+    pub history: Vec<String>,
 }
 
 impl InstalledPlugin {
@@ -123,6 +143,8 @@ impl InstalledPlugin {
             target: PluginTarget::Native,
             wasm: None,
             hosts: Vec::new(),
+            previous: None,
+            history: Vec::new(),
         }
     }
 }
@@ -331,6 +353,7 @@ impl PluginHost {
         if bytes.is_empty() {
             return Err(format!("{} downloaded an empty binary", meta.name));
         }
+        verify_artifact(meta, &bytes)?;
         self.install_bytes(meta, &bytes)
     }
 
@@ -364,6 +387,58 @@ impl PluginHost {
         }
         result?;
         Ok(InstalledPlugin::from_meta(meta, path))
+    }
+
+    /// Install an update while keeping the current executable available for rollback.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_upgraded(&self, meta: &PluginMeta) -> Result<InstalledPlugin, String> {
+        let live = self.plugin_path(&meta.id);
+        if live.is_file() {
+            let dir = self.dir.join(&meta.id);
+            let previous = dir.join("plugin.previous");
+            fs::copy(&live, &previous)
+                .map_err(|e| format!("Could not keep the previous build: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&previous, fs::Permissions::from_mode(0o755));
+            }
+        }
+        self.install(meta)
+    }
+
+    /// Restore the executable saved by `install_upgraded`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn restore_previous(&self, id: &str) -> Result<(), String> {
+        validate_id(id)?;
+        let dir = self.dir.join(id);
+        let previous = dir.join("plugin.previous");
+        if !previous.is_file() {
+            return Err("No previous build is available for this source.".into());
+        }
+        let live = self.plugin_path(id);
+        let staged = dir.join(format!(".plugin.{}.rollback", std::process::id()));
+        fs::copy(&previous, &staged)
+            .map_err(|e| format!("Could not stage the previous build: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(0o755));
+        }
+        replace_file(&staged, &live)
+    }
+
+    /// Web builds keep their bytes per version, so rollback just switches the profile back.
+    #[cfg(target_arch = "wasm32")]
+    pub fn install_upgraded(&self, meta: &PluginMeta) -> Result<InstalledPlugin, String> {
+        self.install(meta)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn restore_previous(&self, id: &str) -> Result<(), String> {
+        validate_id(id)?;
+        let _ = id;
+        Ok(())
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -481,6 +556,29 @@ pub(crate) fn replace_file(staged: &Path, live: &Path) -> Result<(), String> {
             }
         }
     }
+}
+
+/// Verify an artifact against the manifest's optional SHA-256.
+pub(crate) fn verify_artifact(meta: &PluginMeta, bytes: &[u8]) -> Result<(), String> {
+    let Some(expected) = meta.sha256.as_deref() else {
+        return Ok(());
+    };
+    let expected = expected.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("{} has an invalid SHA-256", meta.name));
+    }
+    use sha2::{Digest, Sha256};
+    let actual = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if actual != expected {
+        return Err(format!(
+            "{} failed its SHA-256 check (expected {expected}, got {actual})",
+            meta.name
+        ));
+    }
+    Ok(())
 }
 
 pub fn validate_hosts(hosts: &[String]) -> Result<(), String> {
@@ -616,6 +714,7 @@ mod tests {
             wasm_abi: 0,
             wasm: None,
             hosts: Vec::new(),
+            sha256: None,
         };
         if std::env::consts::ARCH == "x86_64" {
             assert_eq!(meta.binary_url(), Some("https://example.com/x"));

@@ -9,8 +9,9 @@ Rust source plugins. Built with [Rune](https://github.com/anomalyco/rune).
 ## Features
 
 - **Local-first library and reader.** The library starts empty; browse a source, add the stories
-  you want, and continue where you stopped. Browse chapters, change type size, and switch between
-  paper and dark themes.
+  you want, and continue where you stopped. Sort and filter the shelf, switch between cover grid
+  and compact list, search chapters, mark chapters read, change type size, and switch between
+  paper and dark themes. Reading chrome slides away as you scroll and returns when you scroll up.
 - **Accounts and sync.** `taishan-sync` stores one last-write-wins progress row per story per
   account, plus shelf membership and lightweight story metadata. Signing in elsewhere restores the
   chapter, scroll offset, and shelf. Chapter lists and plugin binaries stay local and are fetched
@@ -21,8 +22,11 @@ Rust source plugins. Built with [Rune](https://github.com/anomalyco/rune).
   with the same progress sync as any other source.
 - **Curated discovery.** Discover can fetch a reviewed source index on demand, cache the last
   successful list for offline browsing, and install an entry through the same source-link path.
-  The index is discovery only: manifests remain the source of truth for versions, binaries, and
-  updates.
+  The deployed index lists every bundled source as a browser wasm build. The index is discovery
+  only: manifests remain the source of truth for versions, binaries, and updates.
+- **Source controls and rollback.** Source results persist per-source sort, library filter, and
+  popular/latest mode. Installed sources keep a version history and one-step rollback to the
+  previous build.
 - **No JavaScript runtime and no WebView.**
 
 ## Requirements
@@ -62,7 +66,8 @@ https://taishan.barei.cc
 It uses the Cloudflare Worker for accounts and sync, and the authenticated fetch proxy for
 browser sources. A WebGPU-capable browser is required.
 
-Install the deployed Asura Scans web source from **Discover sources → Add a source link**:
+Discover → **Browse curated sources** lists all bundled web sources. The same manifest also
+installs individual sources:
 
 ```text
 https://taishan.barei.cc/sources/plugins.min.json#asurascans
@@ -84,6 +89,10 @@ Cloudflare Pages project. Rebuild it after changing the app:
 ```sh
 scripts/update-web-dist.sh
 ```
+
+That command also rebuilds every bundled wasm source with
+`scripts/build-web-sources.py` and regenerates `web/sources/plugins.min.json` and
+`web/sources/index.json`.
 
 See [`web/README.md`](web/README.md) for runtime configuration and deployment.
 

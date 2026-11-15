@@ -154,6 +154,7 @@ esac
         wasm_abi: 0,
         wasm: None,
         hosts: Vec::new(),
+        sha256: None,
     };
     rt.state
         .plugin_host
@@ -427,6 +428,7 @@ fn library_offers_source_cards_and_find_sources() {
         target: PluginTarget::Native,
         wasm: None,
         hosts: Vec::new(),
+        ..InstalledPlugin::default()
     });
     rt.set_viewport((1180.0, 1500.0), 2.0);
     rt.invalidate();
@@ -1185,6 +1187,7 @@ esac
         wasm_abi: 0,
         wasm: None,
         hosts: Vec::new(),
+        sha256: None,
     };
     let installed = rt
         .state
@@ -1227,6 +1230,55 @@ esac
         .expect("source progress");
     assert_eq!(progress.chapter, 0);
     assert!((progress.offset - 0.4).abs() < 0.05);
+}
+
+#[test]
+fn reader_chrome_hides_while_scrolling_down_and_returns_on_scroll_up() {
+    let dir = TempDir::new("reader-chrome");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let reader = state.source.reader.as_mut().expect("reader");
+    reader.paragraphs = vec![
+        "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
+            .into();
+        28
+    ];
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let (rect, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    let [x, y, w, h] = rect;
+    let shown = rt.presented("source-reader-back").expect("back button").0[1];
+    rt.wheel(x + w / 2.0, y + h / 2.0, -260.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let hidden = rt.presented("source-reader-back").expect("back button").0[1];
+    assert!(
+        hidden < shown - 20.0,
+        "the header slides away while reading: {shown} -> {hidden}"
+    );
+
+    rt.wheel(x + w / 2.0, y + h / 2.0, 160.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let returned = rt.presented("source-reader-back").expect("back button").0[1];
+    assert!(
+        returned > hidden + 20.0,
+        "scrolling back up returns the header: {hidden} -> {returned}"
+    );
 }
 
 #[cfg(unix)]
@@ -1825,6 +1877,7 @@ esac
         wasm_abi: 0,
         wasm: None,
         hosts: Vec::new(),
+        sha256: None,
     };
     let installed = rt
         .state
@@ -2579,5 +2632,375 @@ fn a_story_page_without_a_cover_keeps_the_shelved_one() {
             .get("fixture::/one")
             .and_then(|reference| reference.cover.as_deref()),
         Some("https://cdn.example.com/cover.webp")
+    );
+}
+
+#[test]
+fn library_view_sort_filter_and_continue_rail_persist() {
+    let dir = TempDir::new("library-prefs");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    let chapters = (1..=3)
+        .map(|index| SourceChapterRef {
+            name: format!("Chapter {index}"),
+            path: format!("/chapter/{index}"),
+            page: None,
+        })
+        .collect::<Vec<_>>();
+    rt.state.profile.source_refs.insert(
+        "alpha".into(),
+        SourceRef {
+            key: "alpha".into(),
+            plugin_id: "fixture".into(),
+            path: "/alpha".into(),
+            title: "Alpha Story".into(),
+            author: Some("Ada".into()),
+            chapters: chapters.clone(),
+            read_chapters: (0..3).collect(),
+            in_library: true,
+            added_at: 10,
+            ..SourceRef::default()
+        },
+    );
+    rt.state.profile.source_refs.insert(
+        "beta".into(),
+        SourceRef {
+            key: "beta".into(),
+            plugin_id: "fixture".into(),
+            path: "/beta".into(),
+            title: "Beta Story".into(),
+            author: Some("Bo".into()),
+            chapters,
+            read_chapters: [1].into_iter().collect(),
+            in_library: true,
+            added_at: 20,
+            ..SourceRef::default()
+        },
+    );
+    rt.state.profile.progress.insert(
+        "beta".into(),
+        Progress {
+            chapter: 1,
+            offset: 0.25,
+            updated_at: 10,
+        },
+    );
+    rt.state.screen = Screen::Library;
+    rt.set_viewport((1180.0, 1200.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert!(rt.find("library-continue").is_some());
+    tap(&mut rt, "library-view-list");
+    assert_eq!(
+        rt.state.profile.library_view,
+        crate::store::LibraryView::List
+    );
+    assert!(rt.find("library-view-list").is_some());
+
+    tap(&mut rt, "library-filter");
+    assert_eq!(
+        rt.state.profile.library_filter,
+        crate::store::LibraryFilter::Unread
+    );
+    assert!(rt.find("library-book-beta").is_some());
+    assert!(
+        rt.find("library-book-alpha").is_none(),
+        "finished stories leave the unread filter"
+    );
+
+    tap(&mut rt, "library-sort");
+    assert_eq!(
+        rt.state.profile.library_sort,
+        crate::store::LibrarySort::Title
+    );
+    drop(rt);
+
+    let reopened = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    assert_eq!(
+        reopened.state.profile.library_view,
+        crate::store::LibraryView::List
+    );
+    assert_eq!(
+        reopened.state.profile.library_filter,
+        crate::store::LibraryFilter::Unread
+    );
+    assert_eq!(
+        reopened.state.profile.library_sort,
+        crate::store::LibrarySort::Title
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn chapter_search_bulk_mark_read_and_opening_mark_read_state() {
+    let dir = TempDir::new("chapter-controls");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    open_fixture_source(&mut rt);
+    tap(&mut rt, "source-item-0");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+
+    type_text(&mut rt, "chapter-search", "Chapter 2");
+    assert!(rt.find("source-chapter-0").is_none());
+    assert!(rt.find("source-chapter-1").is_some());
+    rt.state.source.chapter_query.clear();
+    rt.invalidate();
+    rt.frame(0.0);
+
+    tap(&mut rt, "source-start");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceReader));
+    tap(&mut rt, "source-reader-back");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+    let key = rt.state.source.novel.as_ref().expect("novel").key.clone();
+    assert!(
+        rt.state.profile.source_refs[&key]
+            .read_chapters
+            .contains(&0)
+    );
+    tap(&mut rt, "source-mark-all-read");
+    rt.frame(0.0);
+    let reference = &rt.state.profile.source_refs[&key];
+    assert_eq!(reference.read_chapters.len(), reference.chapters.len());
+    assert!(rt.find("source-read-1").is_some());
+    assert!(
+        rt.find("source-mark-all-read").is_none(),
+        "the action disappears when nothing is unread"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn source_preferences_persist_per_plugin() {
+    let dir = TempDir::new("source-prefs");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    open_fixture_source(&mut rt);
+    tap(&mut rt, "source-popular");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.source_prefs("fixture").latest
+    }));
+    tap(&mut rt, "source-sort");
+    assert_eq!(
+        rt.state.source_prefs("fixture").sort,
+        crate::store::SourceSort::Title
+    );
+    tap(&mut rt, "source-filter");
+    assert_eq!(
+        rt.state.source_prefs("fixture").filter,
+        crate::store::SourceFilter::InLibrary
+    );
+    drop(rt);
+
+    let reopened = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    let prefs = reopened.state.source_prefs("fixture");
+    assert!(prefs.latest);
+    assert_eq!(prefs.sort, crate::store::SourceSort::Title);
+    assert_eq!(prefs.filter, crate::store::SourceFilter::InLibrary);
+}
+
+#[cfg(unix)]
+#[test]
+fn source_rollback_restores_the_previous_binary_and_version() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = TempDir::new("rollback-repo");
+    let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
+    let data = TempDir::new("rollback-app");
+    let mut rt = runtime(State::new(
+        Store::at(data.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state
+        .profile
+        .repositories
+        .push(format!("file://{}", manifest.display()));
+    rt.state.screen = Screen::Discover;
+    rt.set_viewport((1180.0, 1400.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+    }));
+    tap(&mut rt, "source-install-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
+    }));
+
+    let next = repo.path().join("fixture-1.1.0");
+    std::fs::write(
+        &next,
+        "#!/bin/sh\ninput=$(cat)\nprintf '%s' '{\"ok\":true,\"data\":[]}'\n",
+    )
+    .expect("write next fixture");
+    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755))
+        .expect("make next fixture executable");
+    write_manifest(repo.path(), "1.1.0", Some(&next), 1);
+    rt.state.request_manifest();
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.plugin_catalog
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "source-update-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+    }));
+    let plugin = rt
+        .state
+        .profile
+        .plugins
+        .iter()
+        .find(|p| p.id == "fixture")
+        .unwrap();
+    assert_eq!(
+        plugin
+            .previous
+            .as_ref()
+            .map(|previous| previous.version.as_str()),
+        Some("1.0.0")
+    );
+    assert!(
+        plugin
+            .history
+            .last()
+            .is_some_and(|version| version == "1.0.0")
+    );
+    assert!(rt.find("source-rollback-fixture").is_some());
+
+    tap(&mut rt, "source-rollback-fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.profile
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
+    }));
+    let plugin = rt
+        .state
+        .profile
+        .plugins
+        .iter()
+        .find(|p| p.id == "fixture")
+        .unwrap();
+    assert!(plugin.previous.is_none());
+    assert!(rt.find("source-rollback-fixture").is_none());
+
+    rt.state.open_source_by_id("fixture");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
+        s.source
+            .browse
+            .first()
+            .is_some_and(|novel| novel.name == "Fixture v1")
+    }));
+
+    drop(rt);
+    let reopened = State::new(Store::at(data.path()), None);
+    assert_eq!(reopened.profile.plugins[0].version, "1.0.0");
+}
+
+#[test]
+fn published_web_sources_and_curated_index_list_every_implemented_source() {
+    let manifest = crate::plugins::parse_manifest(include_str!("../web/sources/plugins.min.json"))
+        .expect("published web manifest");
+    let ids = manifest
+        .iter()
+        .map(|plugin| plugin.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    for expected in [
+        "asurascans",
+        "royalroad",
+        "scribblehub",
+        "novelbin",
+        "novelbuddy",
+        "novelhall",
+        "novelhi",
+        "wanderinginn",
+        "skythewoodtranslations",
+        "tensurafan",
+        "asianhobbyist",
+    ] {
+        assert!(ids.contains(expected), "missing web source {expected}");
+    }
+    for plugin in &manifest {
+        assert_eq!(plugin.wasm_abi, 1, "{} web ABI", plugin.id);
+        assert!(
+            plugin
+                .wasm
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://"))
+        );
+        crate::plugins::validate_hosts(&plugin.hosts).expect("source hosts");
+    }
+
+    let index = crate::source_index::SourceIndex::parse(include_str!("../web/sources/index.json"))
+        .expect("published curated index");
+    let curated = index
+        .sources
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        curated, ids,
+        "the curated index lists the same implemented web sources"
+    );
+    for entry in &index.sources {
+        assert_eq!(entry.targets, ["web"]);
+        assert_eq!(entry.status, crate::source_index::IndexStatus::Active);
+    }
+}
+
+#[test]
+fn artifact_hashes_reject_tampered_manifest_downloads() {
+    use sha2::{Digest, Sha256};
+
+    let mut meta = crate::plugins::PluginMeta {
+        id: "fixture".into(),
+        name: "Fixture".into(),
+        version: "1.0.0".into(),
+        abi: 1,
+        sha256: Some(
+            Sha256::digest(b"trusted")
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        ),
+        ..crate::plugins::PluginMeta::default()
+    };
+    crate::plugins::verify_artifact(&meta, b"trusted").expect("matching artifact");
+    assert!(
+        crate::plugins::verify_artifact(&meta, b"tampered")
+            .unwrap_err()
+            .contains("SHA-256")
+    );
+    meta.sha256 = Some("not-a-hash".into());
+    assert!(
+        crate::plugins::verify_artifact(&meta, b"trusted")
+            .unwrap_err()
+            .contains("invalid SHA-256")
     );
 }

@@ -1,3 +1,4 @@
+use super::icons::*;
 use crate::prelude::*;
 use crate::ui::theme::*;
 
@@ -110,11 +111,7 @@ pub(crate) fn back_button(
         .cursor(Cursor::Pointer)
         .focusable(true)
         .on_press(on)
-        .child(
-            text("←")
-                .font(TextStyle::new(14.0, 500.0))
-                .color(p.t.text_secondary),
-        )
+        .child(glyph(&BACK, 14.0, p.t.text_secondary))
         .child(
             text(label)
                 .font(TextStyle::new(12.5, 550.0))
@@ -134,7 +131,7 @@ pub(crate) fn back_icon(key: &str, label: &str, p: Paint, on: impl Fn(&mut State
         .cursor(Cursor::Pointer)
         .focusable(true)
         .on_press(on)
-        .child(text("←").font(TextStyle::new(16.0, 500.0)).color(p.t.text))
+        .child(glyph(&BACK, 16.0, p.t.text))
 }
 
 pub(crate) fn reader_icon_button(label: &str, key: &str, p: Paint, on: fn(&mut State)) -> El {
@@ -163,9 +160,31 @@ pub(crate) fn reader_icon_button(label: &str, key: &str, p: Paint, on: fn(&mut S
         )
 }
 
+pub(crate) fn reader_glyph_button(
+    label: &str,
+    icon: &'static rune::Icon,
+    key: &str,
+    p: Paint,
+    on: fn(&mut State),
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .size(30.0, 30.0)
+        .center()
+        .radius(radius::SM)
+        .fill(p.t.control_track.alpha(0.0))
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .on_press(on)
+        .child(glyph(icon, 16.0, p.t.text))
+}
+
 pub(crate) fn chapter_nav_button(
     label: &str,
-    glyph: &str,
+    icon: &'static rune::Icon,
     key: &str,
     p: Paint,
     enabled: bool,
@@ -201,13 +220,13 @@ pub(crate) fn chapter_nav_button(
                 on(s);
             }
         })
-        .child(
-            text(glyph)
-                .font(TextStyle::new(24.0, 500.0))
-                .color(if enabled {
-                    p.t.text
-                } else {
-                    p.t.text_secondary
-                }),
-        )
+        .child(glyph(
+            icon,
+            20.0,
+            if enabled {
+                p.t.text
+            } else {
+                p.t.text_secondary
+            },
+        ))
 }

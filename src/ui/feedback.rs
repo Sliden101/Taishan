@@ -1,3 +1,4 @@
+use super::icons::*;
 use crate::prelude::*;
 use crate::ui::theme::*;
 
@@ -47,11 +48,7 @@ pub(crate) fn notice_banner(notice: &str, p: Paint) -> El {
                 .on_press(|s: &mut State| {
                     s.notice = None;
                 })
-                .child(
-                    text("×")
-                        .font(TextStyle::new(14.0, 500.0))
-                        .color(p.t.text_secondary),
-                ),
+                .child(glyph(&CLOSE, 14.0, p.t.text_secondary)),
         )
 }
 

@@ -47,7 +47,7 @@
     } else {
       document.addEventListener('runepresent', () => { boot.hidden = true; }, { once: true });
       try {
-        const { default: init, start_web } = await import('./app.js?v=c08416502621');
+        const { default: init, start_web } = await import('./app.js?v=e03514243a21');
         await init();
         await start_web();
       } catch (error) {

@@ -6,14 +6,14 @@ the browser build. The shared contract is [`plugin-api`](../plugin-api/README.md
 | Plugin id | Crate | Site | Status |
 |---|---|---|---|
 | `asurascans` | `taishan-source-asurascans` | asurascans.com | native + wasm, live |
-| `royalroad` | `taishan-source-royalroad` | royalroad.com | native; live test blocked by Cloudflare |
-| `scribblehub` | `taishan-source-scribblehub` | scribblehub.com | native; live test blocked by Cloudflare |
+| `royalroad` | `taishan-source-royalroad` | royalroad.com | native + wasm; live test blocked by Cloudflare |
+| `scribblehub` | `taishan-source-scribblehub` | scribblehub.com | native + wasm; live test blocked by Cloudflare |
 | `novelbin` | `taishan-source-novelbin` | novelbin.xyz | native + wasm, live |
 | `novelbuddy` | `taishan-source-novelbuddy` | novelbuddy.me | native + wasm, live |
-| `novelhall` | `taishan-source-novelhall` | novelhall.com | native, live |
+| `novelhall` | `taishan-source-novelhall` | novelhall.com | native + wasm, live |
 | `novelhi` | `taishan-source-novelhi` | novelhi.com | native + wasm, live |
-| `wanderinginn` | `taishan-source-wanderinginn` | wanderinginn.com | native, live |
-| `skythewoodtranslations` | `taishan-source-skythewood` | skythewood.blogspot.com | native, live |
+| `wanderinginn` | `taishan-source-wanderinginn` | wanderinginn.com | native + wasm, live |
+| `skythewoodtranslations` | `taishan-source-skythewood` | skythewood.blogspot.com | native + wasm, live |
 | `tensurafan` | `taishan-source-tensurafan` | tensurafan.github.io | native + wasm, live |
 | `asianhobbyist` | `taishan-source-asianhobbyist` | asianhobbyist.com | native + wasm, live |
 

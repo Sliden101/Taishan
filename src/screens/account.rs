@@ -136,7 +136,7 @@ pub(crate) fn account(s: &State, p: Paint) -> El {
                         .gap(6.0)
                         .center_y()
                         .child(reader_icon_button(
-                            "A−",
+                            "A-",
                             "prefs-font-down",
                             p,
                             |s: &mut State| s.font_step(-0.05),

@@ -22,6 +22,10 @@ pub(crate) struct CoverCache {
     images: BTreeMap<Key, Image>,
     pending: BTreeSet<Key>,
     failed: BTreeSet<Key>,
+    /// Last use order for the decoded and failed maps, so a long session can evict covers it no
+    /// longer shows instead of growing without bound.
+    used: BTreeMap<Key, u64>,
+    tick: u64,
     #[cfg(not(target_arch = "wasm32"))]
     jobs: Option<std::sync::mpsc::Sender<CoverJob>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -94,7 +98,9 @@ impl CoverCache {
     ) -> Option<Image> {
         let url = sanitize_cover(Some(url))?;
         let key = key(source, &url);
-        if let Some(image) = self.images.get(&key) {
+        if self.images.contains_key(&key) {
+            self.touch(&key);
+            let image = self.images.get(&key).expect("cover image");
             if image.error().is_some() {
                 // The bytes downloaded but did not decode. Treat it as failed so the gradient
                 // stays and the broken handle is never treated as a cached cover.
@@ -114,7 +120,8 @@ impl CoverCache {
             let image = cache.url(&url, size, scale);
             // Key by the raw cover URL: the proxy URL is an implementation detail, and keying by
             // it would make every view build request the same image again.
-            self.images.insert(key, image.clone());
+            self.images.insert(key.clone(), image.clone());
+            self.touch(&key);
             Some(image)
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -153,20 +160,63 @@ impl CoverCache {
                 self.pending.remove(&key);
                 match event.image {
                     Some(image) if image.error().is_none() => {
-                        self.images.insert(key, image);
+                        self.images.insert(key.clone(), image);
+                        self.touch(&key);
                         changed = true;
                     }
                     _ => {
-                        self.failed.insert(key);
+                        self.failed.insert(key.clone());
+                        self.touch(&key);
                     }
                 }
             }
+            changed |= self.prune(192);
             changed
         }
         #[cfg(target_arch = "wasm32")]
         {
-            false
+            self.prune(192)
         }
+    }
+}
+
+impl CoverCache {
+    fn touch(&mut self, key: &Key) {
+        self.tick = self.tick.wrapping_add(1);
+        self.used.insert(key.clone(), self.tick);
+    }
+
+    /// Bound decoded and failed covers; least recently requested go first. Pending downloads stay
+    /// until they land, so a burst of newly visible cards is not cancelled.
+    fn prune(&mut self, max: usize) -> bool {
+        let mut changed = false;
+        while self.images.len() > max {
+            let Some(key) = self
+                .images
+                .keys()
+                .min_by_key(|key| self.used.get(*key).copied().unwrap_or(0))
+                .cloned()
+            else {
+                break;
+            };
+            self.images.remove(&key);
+            self.used.remove(&key);
+            changed = true;
+        }
+        while self.failed.len() > max {
+            let Some(key) = self
+                .failed
+                .iter()
+                .min_by_key(|key| self.used.get(*key).copied().unwrap_or(0))
+                .cloned()
+            else {
+                break;
+            };
+            self.failed.remove(&key);
+            self.used.remove(&key);
+            changed = true;
+        }
+        changed
     }
 }
 

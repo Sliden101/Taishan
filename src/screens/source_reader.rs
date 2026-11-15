@@ -1,3 +1,7 @@
+use std::cell::Cell;
+
+use rune::{Live, Spring};
+
 use crate::prelude::*;
 use crate::ui::*;
 
@@ -11,6 +15,10 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
         .novel
         .as_ref()
         .map_or(1, |n| n.chapters.len().max(1));
+    let top_h = if p.mobile { 52.0 } else { 56.0 };
+    let bottom_h = if p.mobile { 56.0 } else { 58.0 };
+    let chrome_top = Live::new([0.0, 0.0]);
+    let chrome_bottom = Live::new([0.0, 0.0]);
     let key = format!("source-reader-scroll-{}", reader.chapter_index);
     let wheel_key = key.clone();
     let track_key = key.clone();
@@ -20,6 +28,9 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
     let want = s.want_y.clone();
     let live = s.progress.clone();
     let live_bar = s.progress.clone();
+    let top_motion = chrome_top.clone();
+    let bottom_motion = chrome_bottom.clone();
+    let last_offset = Rc::new(Cell::new(0.0f32));
     let base = reader.chapter_index as f32 / count as f32;
     let span = 1.0 / count as f32;
     let mut paragraphs = col().w_full().gap(20.0 * scale);
@@ -98,18 +109,37 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                     want.set(Some(target * at.max[1]));
                 }
             }
+
+            // Reading chrome rides above the page and slides away as the reader moves down.
+            // Scrolling back up, or reaching the top, brings it back.
+            let y = at.offset[1];
+            let previous = last_offset.replace(y);
+            let (by_hand, _, _) = rune::scroll_watch_state();
+            let hidden = top_motion.get()[1] < -1.0;
+            let hide = if !by_hand {
+                hidden
+            } else if y <= 2.0 || y < previous - 4.0 {
+                false
+            } else {
+                hidden || (y > previous + 6.0 && y > top_h)
+            };
+            if hide != hidden {
+                top_motion.set([0.0, if hide { -top_h } else { 0.0 }]);
+                bottom_motion.set([0.0, if hide { bottom_h } else { 0.0 }]);
+            }
         })
         .child(
             col()
                 .w_full()
                 .items_center()
-                .py(if p.mobile { 32.0 } else { 46.0 } * scale)
+                .pt(top_h + if p.mobile { 28.0 } else { 34.0 } * scale)
+                .pb(bottom_h + if p.mobile { 28.0 } else { 34.0 } * scale)
                 .px(if p.mobile { 20.0 } else { 28.0 })
                 .child(content),
         );
     let top = row()
         .w_full()
-        .h(if p.mobile { 52.0 } else { 56.0 })
+        .h(top_h)
         .px(if p.mobile { 10.0 } else { 20.0 })
         .gap(8.0)
         .center_y()
@@ -150,7 +180,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                 .gap(4.0)
                 .center_y()
                 .child(reader_icon_button(
-                    "A−",
+                    "A-",
                     "source-font-down",
                     p,
                     |s: &mut State| s.font_step(-0.05),
@@ -161,8 +191,13 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                     p,
                     |s: &mut State| s.font_step(0.05),
                 ))
-                .child(reader_icon_button(
-                    if p.dark { "☾" } else { "☀" },
+                .child(reader_glyph_button(
+                    if p.dark {
+                        "Use light theme"
+                    } else {
+                        "Use dark theme"
+                    },
+                    if p.dark { &SUN } else { &MOON },
                     "source-theme",
                     p,
                     |s: &mut State| {
@@ -176,14 +211,14 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
     let can_next = reader.chapter_index + 1 < count;
     let bottom = row()
         .w_full()
-        .h(if p.mobile { 56.0 } else { 58.0 })
+        .h(bottom_h)
         .px(if p.mobile { 8.0 } else { 14.0 })
         .gap(10.0)
         .center_y()
         .fill(p.paper)
         .child(chapter_nav_button(
             "Previous chapter",
-            "‹",
+            &CHEVRON_LEFT,
             "source-prev-chapter",
             p,
             can_prev,
@@ -221,7 +256,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
         )
         .child(chapter_nav_button(
             "Next chapter",
-            "›",
+            &CHEVRON_RIGHT,
             "source-next-chapter",
             p,
             can_next,
@@ -231,9 +266,18 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
         .w_full()
         .h_full()
         .fill(p.paper)
-        .child(top)
-        .child(el().h(1.0).w_full().fill(p.line))
         .child(scroll)
-        .child(el().h(1.0).w_full().fill(p.line))
-        .child(bottom)
+        .child(
+            top.absolute(0.0, 0.0)
+                .w_full()
+                .live_offset(chrome_top.smooth(Spring::new(0.24, 0.0)))
+                .raise(),
+        )
+        .child(
+            bottom
+                .absolute(0.0, (p.height - bottom_h).max(0.0))
+                .w_full()
+                .live_offset(chrome_bottom.smooth(Spring::new(0.24, 0.0)))
+                .raise(),
+        )
 }

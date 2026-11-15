@@ -178,11 +178,11 @@ pub(crate) fn auth_screen(s: &State, p: Paint) -> El {
                                     .truncate(),
                             ),
                     )
-                    .child(
-                        text(if s.auth_advanced { "▴" } else { "▾" })
-                            .font(TextStyle::new(11.0, 500.0))
-                            .color(p.t.text_secondary),
-                    ),
+                    .child(if s.auth_advanced {
+                        glyph(&CHEVRON_UP, 13.0, p.t.text_secondary)
+                    } else {
+                        glyph(&CHEVRON_DOWN, 13.0, p.t.text_secondary)
+                    }),
             ),
     );
     if s.auth_advanced {

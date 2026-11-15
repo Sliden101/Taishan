@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::store::{SourceFilter, SourceSort};
 use crate::ui::*;
 
 pub(crate) fn source_browse(s: &State, p: Paint) -> El {
@@ -36,16 +37,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                         s.request_search();
                     },
                 ))
-                .child(quiet_button(
-                    "Popular",
-                    "source-popular",
-                    p,
-                    |s: &mut State| {
-                        s.source.query.clear();
-                        s.source.page = 1;
-                        s.request_popular();
-                    },
-                )),
+                .child(feed_button(s, p)),
         );
     } else {
         content = content.child(
@@ -63,34 +55,101 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                         s.request_search();
                     },
                 ))
-                .child(quiet_button(
-                    "Popular",
-                    "source-popular",
-                    p,
-                    |s: &mut State| {
-                        s.source.query.clear();
-                        s.source.page = 1;
-                        s.request_popular();
-                    },
-                )),
+                .child(feed_button(s, p)),
         );
     }
+    let prefs = s.source_prefs(&plugin.id);
+    let sort_label = match prefs.sort {
+        SourceSort::Source => "Source order",
+        SourceSort::Title => "Title",
+    };
+    let filter_label = match prefs.filter {
+        SourceFilter::All => "All",
+        SourceFilter::InLibrary => "In library",
+        SourceFilter::NotInLibrary => "Not in library",
+    };
+    let sort_plugin = plugin.id.clone();
+    let filter_plugin = plugin.id.clone();
+    content = content.child(
+        row()
+            .w_full()
+            .flex_wrap()
+            .gap(8.0)
+            .center_y()
+            .child(
+                quiet_button(
+                    &format!("Sort: {sort_label}"),
+                    "source-sort",
+                    p,
+                    move |s: &mut State| {
+                        s.update_source_prefs(&sort_plugin, |prefs| {
+                            prefs.sort = match prefs.sort {
+                                SourceSort::Source => SourceSort::Title,
+                                SourceSort::Title => SourceSort::Source,
+                            };
+                        });
+                    },
+                )
+                .label(format!("Source sort: {sort_label}; press to change")),
+            )
+            .child(
+                quiet_button(
+                    &format!("Filter: {filter_label}"),
+                    "source-filter",
+                    p,
+                    move |s: &mut State| {
+                        s.update_source_prefs(&filter_plugin, |prefs| {
+                            prefs.filter = match prefs.filter {
+                                SourceFilter::All => SourceFilter::InLibrary,
+                                SourceFilter::InLibrary => SourceFilter::NotInLibrary,
+                                SourceFilter::NotInLibrary => SourceFilter::All,
+                            };
+                        });
+                    },
+                )
+                .label(format!("Source filter: {filter_label}; press to change")),
+            ),
+    );
     if let Some(error) = &s.source.error {
         content = content.child(error_banner(error, p));
     }
     if s.source.loading && s.source.browse.is_empty() {
         content = content.child(loading_row(p, "Loading source…"));
     }
+    let mut indices = s
+        .source
+        .browse
+        .iter()
+        .enumerate()
+        .filter(|(_, novel)| {
+            let key = crate::source_key(&plugin.id, &novel.path);
+            let in_library = s
+                .profile
+                .source_refs
+                .get(&key)
+                .is_some_and(|reference| reference.in_library);
+            match prefs.filter {
+                SourceFilter::All => true,
+                SourceFilter::InLibrary => in_library,
+                SourceFilter::NotInLibrary => !in_library,
+            }
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if prefs.sort == SourceSort::Title {
+        indices.sort_by(|a, b| {
+            s.source.browse[*a]
+                .name
+                .to_lowercase()
+                .cmp(&s.source.browse[*b].name.to_lowercase())
+        });
+    }
     let mut grid = col().w_full().gap(12.0);
-    for pair in s.source.browse.chunks(if p.mobile { 1 } else { 2 }) {
+    for pair in indices.chunks(if p.mobile { 1 } else { 2 }) {
         let mut row_el = row().w_full().gap(12.0);
-        for novel in pair {
-            let index = s
-                .source
-                .browse
-                .iter()
-                .position(|n| n.path == novel.path)
-                .unwrap_or(0);
+        for index in pair {
+            let index = *index;
+            let novel = &s.source.browse[index];
             let plugin_id = plugin.id.clone();
             let path = novel.path.clone();
             let key = crate::source_key(&plugin.id, &novel.path);
@@ -188,15 +247,11 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                             .on_press(move |s: &mut State| {
                                 s.toggle_source_library(&plugin_id, &path, &title, cover.as_deref())
                             })
-                            .child(
-                                text(if in_library { "✓" } else { "+" })
-                                    .font(TextStyle::new(15.0, 700.0))
-                                    .color(if in_library {
-                                        p.accent_text
-                                    } else {
-                                        p.t.text_secondary
-                                    }),
-                            )
+                            .child(if in_library {
+                                glyph(&CHECK, 15.0, p.accent_text)
+                            } else {
+                                glyph(&PLUS, 15.0, p.t.text_secondary)
+                            })
                     }),
             );
         }
@@ -219,7 +274,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
             .justify_between()
             .center_y()
             .child(quiet_button(
-                "← Previous",
+                "Previous",
                 "source-prev",
                 p,
                 |s: &mut State| {
@@ -238,19 +293,14 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                     .font(TextStyle::new(11.0, 500.0))
                     .color(p.t.text_secondary),
             )
-            .child(quiet_button(
-                "Next →",
-                "source-next",
-                p,
-                |s: &mut State| {
-                    s.source.page += 1;
-                    if s.source.query.text.trim().is_empty() {
-                        s.request_popular();
-                    } else {
-                        s.request_search();
-                    }
-                },
-            )),
+            .child(quiet_button("Next", "source-next", p, |s: &mut State| {
+                s.source.page += 1;
+                if s.source.query.text.trim().is_empty() {
+                    s.request_popular();
+                } else {
+                    s.request_search();
+                }
+            })),
     );
     scroll_page_pad(
         "source-browse-scroll",
@@ -258,4 +308,30 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
         &s.scroll,
         if p.mobile { 16.0 } else { 28.0 },
     )
+}
+
+fn feed_button(s: &State, p: Paint) -> El {
+    let Some(plugin) = s.source.plugin.as_ref() else {
+        return el().size(0.0, 0.0);
+    };
+    let id = plugin.id.clone();
+    let latest = s.source_prefs(&id).latest;
+    quiet_button(
+        if latest { "Latest" } else { "Popular" },
+        "source-popular",
+        p,
+        move |s: &mut State| {
+            let next = !s.source_prefs(&id).latest;
+            s.update_source_prefs(&id, |prefs| prefs.latest = next);
+            s.source.latest = next;
+            s.source.query.clear();
+            s.source.page = 1;
+            s.request_popular();
+        },
+    )
+    .label(if latest {
+        "Showing latest; press for popular"
+    } else {
+        "Showing popular; press for latest"
+    })
 }

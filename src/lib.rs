@@ -24,7 +24,7 @@ mod web_config;
 mod web_plugins;
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -41,8 +41,8 @@ use taishan_plugin_api::{
 use crate::covers::CoverCache;
 use crate::net::{Api, LibraryRow, ProgressRow, SyncReply, normalize_base};
 use crate::plugins::{
-    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, PluginTarget, SourceLink,
-    parse_source_link, version_is_newer,
+    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, PluginTarget, PluginVersion,
+    SourceLink, parse_source_link, version_is_newer,
 };
 use crate::progress::ago;
 use crate::screens::{auth_screen, shell, source_reader};
@@ -133,6 +133,7 @@ struct SourceState {
     plugin: Option<InstalledPlugin>,
     browse: Vec<NovelItem>,
     query: TextEdit,
+    chapter_query: TextEdit,
     page: u32,
     latest: bool,
     loading: bool,
@@ -249,6 +250,20 @@ impl State {
             }
             if reference.in_library && reference.library_updated_at == 0 {
                 reference.library_updated_at = reference.added_at.max(reference.updated_at).max(1);
+                dirty = true;
+            }
+        }
+        // Read state is local and newer than the progress row. Seed it from an older profile's
+        // last-read chapter so unread badges do not jump when this build first opens the shelf.
+        let progress = profile.progress.clone();
+        for reference in profile.source_refs.values_mut() {
+            if reference.read_chapters.is_empty()
+                && let Some(progress) = progress.get(&reference.key)
+            {
+                let total = reference.chapter_count.max(reference.chapters.len()).max(1);
+                reference
+                    .read_chapters
+                    .extend(0..=progress.chapter.min(total - 1));
                 dirty = true;
             }
         }
@@ -505,6 +520,7 @@ impl State {
                 author: row.author,
                 cover: crate::covers::sanitize_cover(row.cover.as_deref()),
                 chapters: Vec::new(),
+                read_chapters: BTreeSet::new(),
                 page: "1".into(),
                 total_pages: 1,
                 updated_at: row.updated_at,
@@ -721,12 +737,16 @@ impl State {
         } else {
             &self.plugin_job
         };
-        job.request((dir, meta, tag), move |(dir, meta, tag)| {
+        job.request((dir, meta, tag, update), move |(dir, meta, tag, update)| {
             let host = PluginHost::new(dir);
+            let installed = if update {
+                host.install_upgraded(&meta)
+            } else {
+                host.install(&meta)
+            };
             PluginEvent {
                 tag,
-                result: host
-                    .install(&meta)
+                result: installed
                     .map_err(|e| format!("{name}: {e}"))
                     .and_then(|plugin| {
                         serde_json::to_value(plugin)
@@ -977,7 +997,28 @@ impl State {
                     serde_json::from_value::<InstalledPlugin>(value)
                         .map_err(|e| format!("Invalid installed source: {e}"))
                 }) {
-                    Ok(plugin) => {
+                    Ok(mut plugin) => {
+                        if updated
+                            && let Some(previous) = self
+                                .profile
+                                .plugins
+                                .iter()
+                                .find(|p| p.id == plugin.id)
+                                .cloned()
+                        {
+                            plugin.previous = Some(PluginVersion {
+                                version: previous.version.clone(),
+                                target: previous.target,
+                                wasm: previous.wasm.clone(),
+                                hosts: previous.hosts.clone(),
+                            });
+                            plugin.history = previous.history;
+                            plugin.history.push(previous.version);
+                            if plugin.history.len() > 5 {
+                                let drop = plugin.history.len() - 5;
+                                plugin.history.drain(0..drop);
+                            }
+                        }
                         self.notice = Some(if updated {
                             format!("{} updated to {}.", plugin.name, plugin.version)
                         } else {
@@ -1114,6 +1155,7 @@ impl State {
                                 .set((index as f32 + offset) / chapter_count as f32);
                             self.screen = Screen::SourceReader;
                             self.set_progress(&key, index, offset);
+                            self.mark_chapter_read(&key, index);
                             self.persist();
                             self.request_sync();
                         }
@@ -1171,6 +1213,9 @@ impl State {
             author: novel.meta.author.clone(),
             cover: novel.meta.cover.clone().or(stored_cover),
             chapters,
+            read_chapters: existing
+                .as_ref()
+                .map_or_else(BTreeSet::new, |r| r.read_chapters.clone()),
             page: novel.page.to_string(),
             total_pages: novel.total_pages,
             updated_at: now_ms(),
@@ -1193,6 +1238,32 @@ impl State {
                 .is_some_and(|reference| reference.in_library)
         {
             self.request_sync();
+        }
+    }
+
+    fn mark_chapter_read(&mut self, key: &str, chapter: usize) -> bool {
+        let Some(reference) = self.profile.source_refs.get_mut(key) else {
+            return false;
+        };
+        let total = reference.chapter_count.max(reference.chapters.len()).max(1);
+        let before = reference.read_chapters.len();
+        reference
+            .read_chapters
+            .extend(0..=chapter.min(total.saturating_sub(1)));
+        reference.read_chapters.len() != before
+    }
+
+    fn mark_all_chapters_read(&mut self) {
+        let Some(novel) = self.source.novel.as_ref() else {
+            return;
+        };
+        let key = novel.key.clone();
+        let total = novel.chapters.len().max(1);
+        if let Some(reference) = self.profile.source_refs.get_mut(&key) {
+            reference.read_chapters.extend(0..total);
+            reference.chapter_count = reference.chapter_count.max(total);
+            self.notice = Some("Marked all chapters read.".into());
+            self.persist();
         }
     }
 
@@ -1290,13 +1361,35 @@ impl State {
         self.set_source_membership(&key, plugin_id, path, title, cover, chapter_count, next);
     }
 
+    pub(crate) fn source_prefs(&self, id: &str) -> crate::store::SourcePrefs {
+        self.profile
+            .source_prefs
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn update_source_prefs(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut crate::store::SourcePrefs),
+    ) {
+        let prefs = self.profile.source_prefs.entry(id.to_string()).or_default();
+        change(prefs);
+        self.source.latest = prefs.latest;
+        self.persist();
+    }
+
     fn open_source(&mut self, plugin: InstalledPlugin) {
+        let latest = self.source_prefs(&plugin.id).latest;
         self.source.plugin = Some(plugin);
         self.source.browse.clear();
         self.source.novel = None;
         self.source.reader = None;
         self.source.page = 1;
         self.source.query = TextEdit::new("");
+        self.source.chapter_query = TextEdit::new("");
+        self.source.latest = latest;
         self.source.error = None;
         self.source.origin = Some(Screen::SourceBrowse);
         self.screen = Screen::SourceBrowse;
@@ -1357,6 +1450,38 @@ impl State {
         self.plugin_origins.retain(|_, origin| origin != url);
         self.persist();
         self.request_manifest();
+    }
+
+    fn rollback_plugin(&mut self, id: &str) {
+        let Some(plugin) = self.profile.plugins.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let Some(previous) = plugin.previous.clone() else {
+            self.notice = Some("No previous build is available for this source.".into());
+            return;
+        };
+        if let Err(error) = self.plugin_host.restore_previous(id) {
+            self.notice = Some(error);
+            return;
+        }
+        let current_version = plugin.version.clone();
+        if let Some(installed) = self.profile.plugins.iter_mut().find(|p| p.id == id) {
+            installed.version = previous.version.clone();
+            installed.target = previous.target;
+            installed.wasm = previous.wasm;
+            installed.hosts = previous.hosts;
+            installed.previous = None;
+            installed.history.push(current_version.clone());
+            if installed.history.len() > 5 {
+                let drop = installed.history.len() - 5;
+                installed.history.drain(0..drop);
+            }
+        }
+        self.notice = Some(format!(
+            "{} rolled back to {}.",
+            plugin.name, previous.version
+        ));
+        self.persist();
     }
 
     fn remove_plugin(&mut self, id: &str) {
@@ -1450,6 +1575,7 @@ impl State {
         self.source.plugin = Some(plugin);
         self.source.browse.clear();
         self.source.query = TextEdit::new("");
+        self.source.chapter_query = TextEdit::new("");
         self.source.error = None;
         self.source.reader = None;
         self.source.origin = Some(Screen::Library);
@@ -1465,6 +1591,25 @@ impl State {
         self.screen = Screen::SourceNovel;
         if needs_chapters {
             self.request_novel(plugin_id, path);
+        }
+    }
+
+    fn continue_source_ref(&mut self, key: &str) {
+        let chapter = self
+            .profile
+            .progress
+            .get(key)
+            .map(|progress| progress.chapter);
+        self.open_source_ref(key);
+        if self.screen == Screen::SourceNovel
+            && let Some(chapter) = chapter
+            && self
+                .source
+                .novel
+                .as_ref()
+                .is_some_and(|novel| chapter < novel.chapters.len())
+        {
+            self.open_source_chapter(chapter);
         }
     }
 
@@ -1779,8 +1924,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // A probe at the root gives the screens the viewport width without a second source of
     // truth. Crossing 760 pt re-runs the view, so resizing the window lands on the phone
     // layout and back again without restarting.
-    let width = cx.layout_size("app").map_or(1180.0, |[width, _]| width);
-    let p = paint(s.profile.dark, width, cx.env().scale);
+    let [width, height] = cx.layout_size("app").unwrap_or([1180.0, 780.0]);
+    let p = paint(s.profile.dark, width, height, cx.env().scale);
     cx.reduced_motion(false);
     let body = match s.screen {
         Screen::Auth => auth_screen(s, p),
@@ -1825,6 +1970,8 @@ fn scene_library_sources(s: &mut State) {
             target: PluginTarget::Native,
             wasm: None,
             hosts: Vec::new(),
+            previous: None,
+            history: Vec::new(),
         },
         InstalledPlugin {
             id: "scribblehub".into(),
@@ -1837,6 +1984,8 @@ fn scene_library_sources(s: &mut State) {
             target: PluginTarget::Native,
             wasm: None,
             hosts: Vec::new(),
+            previous: None,
+            history: Vec::new(),
         },
     ];
 }
@@ -1894,6 +2043,8 @@ fn fixture_plugin() -> InstalledPlugin {
         target: PluginTarget::Native,
         wasm: None,
         hosts: Vec::new(),
+        previous: None,
+        history: Vec::new(),
     }
 }
 
@@ -2049,6 +2200,12 @@ fn scene_source_novel(s: &mut State) {
     s.screen = Screen::SourceNovel;
 }
 
+fn scene_library_list(s: &mut State) {
+    scene_library_added(s);
+    s.profile.library_view = crate::store::LibraryView::List;
+    s.profile.library_sort = crate::store::LibrarySort::Title;
+}
+
 fn scene_source_reader(s: &mut State) {
     scene_source_novel(s);
     let Some(novel) = s.source.novel.as_ref() else {
@@ -2101,6 +2258,7 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
         ("auth-dark", scene_auth_dark),
         ("library", scene_library),
         ("library-added", scene_library_added),
+        ("library-list", scene_library_list),
         ("library-sources", scene_library_sources),
         ("account", scene_account),
         ("discover", scene_discover),

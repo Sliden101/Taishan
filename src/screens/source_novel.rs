@@ -247,7 +247,7 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                 .justify_between()
                 .center_y()
                 .child(quiet_button(
-                    "← Previous page",
+                    "Previous page",
                     "novel-prev-page",
                     p,
                     |s: &mut State| s.source_prev_page(),
@@ -261,20 +261,39 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                     .color(p.t.text_secondary),
                 )
                 .child(quiet_button(
-                    "Next page →",
+                    "Next page",
                     "novel-next-page",
                     p,
                     |s: &mut State| s.source_next_page(),
                 )),
         );
     }
+    let read_chapters = s
+        .profile
+        .source_refs
+        .get(&novel.key)
+        .map(|reference| reference.read_chapters.clone())
+        .unwrap_or_default();
+    let unread = novel
+        .chapters
+        .len()
+        .saturating_sub(read_chapters.len().min(novel.chapters.len()));
+    let query = s.source.chapter_query.text.trim().to_lowercase();
+    let matching = novel
+        .chapters
+        .iter()
+        .enumerate()
+        .filter(|(_, chapter)| query.is_empty() || chapter.name.to_lowercase().contains(&query))
+        .collect::<Vec<_>>();
+    let matching_len = matching.len();
     let mut chapters = col().w_full().gap(3.0);
-    for (i, chapter) in novel.chapters.iter().enumerate() {
+    for (i, chapter) in matching {
         let reading = s
             .profile
             .progress
             .get(&novel.key)
             .is_some_and(|p| p.chapter == i);
+        let read = read_chapters.contains(&i);
         chapters = chapters.child(
             row()
                 .key(format!("source-chapter-{i}"))
@@ -313,27 +332,61 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                     text("Reading now")
                         .font(TextStyle::new(10.0, 600.0))
                         .color(p.accent)
+                } else if read {
+                    row()
+                        .key(format!("source-read-{i}"))
+                        .gap(4.0)
+                        .center_y()
+                        .child(glyph(&CHECK, 11.0, p.t.text_secondary))
+                        .child(
+                            text("Read")
+                                .font(TextStyle::new(10.0, 500.0))
+                                .color(p.t.text_secondary),
+                        )
                 } else {
-                    text("").font(TextStyle::new(10.0, 400.0))
+                    el().size(7.0, 7.0).radius(3.5).fill(p.accent.alpha(0.85))
                 }),
         );
     }
-    content = content.child(
-        row()
-            .w_full()
-            .justify_between()
-            .center_y()
-            .child(
-                text("Chapters")
-                    .font(TextStyle::new(if p.mobile { 16.0 } else { 15.0 }, 650.0))
-                    .color(p.t.text),
-            )
-            .child(
-                text(format!("{} chapters", novel.chapters.len()))
-                    .font(TextStyle::new(11.0, 450.0))
-                    .color(p.t.text_secondary),
-            ),
-    );
+    let chapter_search = text_input(&s.source.chapter_query, TextStyle::new(13.0, 400.0))
+        .key("chapter-search")
+        .single_line()
+        .w_full()
+        .h(42.0)
+        .padding(12.0)
+        .radius(radius::MD)
+        .fill(p.t.control_track)
+        .color(p.t.text)
+        .placeholder("Search chapters", p.t.text_secondary)
+        .on_edit(|s: &mut State| &mut s.source.chapter_query);
+    let mut chapter_header = row()
+        .w_full()
+        .justify_between()
+        .center_y()
+        .child(
+            text("Chapters")
+                .font(TextStyle::new(if p.mobile { 16.0 } else { 15.0 }, 650.0))
+                .color(p.t.text),
+        )
+        .child(
+            text(format!(
+                "{} of {} chapters",
+                matching_len,
+                novel.chapters.len()
+            ))
+            .font(TextStyle::new(11.0, 450.0))
+            .color(p.t.text_secondary),
+        );
+    if unread > 0 {
+        chapter_header = chapter_header.child(quiet_button(
+            "Mark all read",
+            "source-mark-all-read",
+            p,
+            |s: &mut State| s.mark_all_chapters_read(),
+        ));
+    }
+    content = content.child(chapter_search);
+    content = content.child(chapter_header);
     content = content.child(chapters);
     scroll_page_pad(
         "source-novel-scroll",

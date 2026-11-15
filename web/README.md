@@ -52,13 +52,14 @@ window.TAISHAN_CONFIG = {
 `syncUrl` is both the sync backend and the fetch-proxy origin. `indexUrl` is the curated index
 shown by Discover.
 
-## Deployed source
+## Deployed sources
 
-`web/sources/plugins.min.json` points at the Asura Scans wasm artifact. Install it from the
-deployed site with:
+`web/sources/plugins.min.json` lists every bundled source with its wasm artifact and proxy hosts.
+`web/sources/index.json` is the curated web index Discover reads. Rebuild both, and every wasm
+artifact, with:
 
-```text
-https://taishan.barei.cc/sources/plugins.min.json#asurascans
+```sh
+python3 scripts/build-web-sources.py
 ```
 
 The Worker allowlist and source-specific headers are configured in `worker/wrangler.jsonc`.

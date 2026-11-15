@@ -1,6 +1,6 @@
 {
   "schema": "taishan.sources.v1",
-  "updated_at": "2026-11-14T00:00:00Z",
+  "updated_at": "2026-11-15T23:52:51Z",
   "sources": [
     {
       "id": "asurascans",
@@ -10,10 +10,204 @@
       "lang": "en",
       "lang_label": "English",
       "description": "Manga and manhwa chapters from Asura Scans.",
-      "tags": ["manga", "manhwa"],
+      "tags": [
+        "manga",
+        "manhwa"
+      ],
       "version": "1.0.0",
       "platforms": [],
-      "targets": ["web"],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "royalroad",
+      "name": "Royal Road",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#royalroad",
+      "site": "https://www.royalroad.com",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "Web serials, fan fiction, and original fiction.",
+      "tags": [
+        "web serial",
+        "fan fiction"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "scribblehub",
+      "name": "Scribble Hub",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#scribblehub",
+      "site": "https://www.scribblehub.com",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "Original web novels and translated Asian novels.",
+      "tags": [
+        "web novel",
+        "translations"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "novelbin",
+      "name": "NovelBin",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#novelbin",
+      "site": "https://novelbin.xyz",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "Light novels and web novels with chapter lists.",
+      "tags": [
+        "light novel",
+        "web novel"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "novelbuddy",
+      "name": "NovelBuddy",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#novelbuddy",
+      "site": "https://novelbuddy.me",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "Light novels, web novels, and manga chapters.",
+      "tags": [
+        "light novel",
+        "manga"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "novelhall",
+      "name": "Novel Hall",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#novelhall",
+      "site": "https://www.novelhall.com",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "Translated Chinese and Asian web novels.",
+      "tags": [
+        "translations",
+        "web novel"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "novelhi",
+      "name": "NovelHi",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#novelhi",
+      "site": "https://novelhi.com",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "Translated web novels with chapter reading.",
+      "tags": [
+        "translations",
+        "web novel"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "wanderinginn",
+      "name": "The Wandering Inn",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#wanderinginn",
+      "site": "https://wanderinginn.com",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "The Wandering Inn web serial and its chapters.",
+      "tags": [
+        "web serial"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "skythewoodtranslations",
+      "name": "Skythewood Translations",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#skythewoodtranslations",
+      "site": "https://skythewood.blogspot.com",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "Light novel translations published on Skythewood.",
+      "tags": [
+        "light novel",
+        "translations"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "tensurafan",
+      "name": "Tensurafan",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#tensurafan",
+      "site": "https://tensurafan.github.io",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "That Time I Got Reincarnated as a Slime translations.",
+      "tags": [
+        "light novel",
+        "translations"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
+      "status": "active"
+    },
+    {
+      "id": "asianhobbyist",
+      "name": "Asian Hobbyist",
+      "link": "https://taishan.barei.cc/sources/plugins.min.json#asianhobbyist",
+      "site": "https://www.asianhobbyist.com",
+      "lang": "en",
+      "lang_label": "English",
+      "description": "Translated Asian novels and web serials.",
+      "tags": [
+        "translations",
+        "web novel"
+      ],
+      "version": "1.0.0",
+      "platforms": [],
+      "targets": [
+        "web"
+      ],
       "status": "active"
     }
   ]

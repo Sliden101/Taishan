@@ -118,8 +118,9 @@ impl PluginHost {
         if bytes.len() > 8 * 1024 * 1024 {
             return Err(format!("{} web build is too large", meta.name));
         }
+        crate::plugins::verify_artifact(meta, &bytes)?;
         store_bytes(&meta.id, &meta.version, &bytes)?;
-        remove_other_versions(&meta.id, &meta.version);
+        // Keep earlier version bytes: the profile may point back at them after a rollback.
         Ok(InstalledPlugin {
             id: meta.id.clone(),
             name: meta.name.clone(),
@@ -131,7 +132,20 @@ impl PluginHost {
             target: PluginTarget::Web,
             wasm: Some(wasm_url.to_string()),
             hosts: meta.hosts.clone(),
+            previous: None,
+            history: Vec::new(),
         })
+    }
+
+    pub fn install_upgraded(&self, meta: &PluginMeta) -> Result<InstalledPlugin, String> {
+        self.install(meta)
+    }
+
+    pub fn restore_previous(&self, id: &str) -> Result<(), String> {
+        validate_id(id)?;
+        // Version bytes stay in IndexedDB; the profile switch is the rollback.
+        let _ = id;
+        Ok(())
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -184,25 +198,6 @@ fn browser_storage() -> Option<web_sys::Storage> {
 
 fn plugin_key(id: &str, version: &str) -> String {
     format!("{PLUGIN_KEY_PREFIX}{id}.{version}")
-}
-
-fn remove_other_versions(id: &str, keep: &str) {
-    let Some(storage) = browser_storage() else {
-        return;
-    };
-    let prefix = format!("{PLUGIN_KEY_PREFIX}{id}.");
-    let keep_key = plugin_key(id, keep);
-    let mut keys = Vec::new();
-    for index in 0..storage.length().unwrap_or(0) {
-        if let Ok(Some(key)) = storage.key(index) {
-            if key.starts_with(&prefix) && key != keep_key {
-                keys.push(key);
-            }
-        }
-    }
-    for key in keys {
-        let _ = storage.remove_item(&key);
-    }
 }
 
 fn remove_bytes(id: &str) {

@@ -39,6 +39,7 @@ fn meta() -> PluginMeta {
         wasm_abi: 0,
         wasm: None,
         hosts: Vec::new(),
+        sha256: None,
     }
 }
 

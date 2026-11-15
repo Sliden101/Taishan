@@ -23,9 +23,32 @@ fn installed_details(plugin: &InstalledPlugin, update: Option<&PluginMeta>, p: P
             .color(p.t.text_secondary)
             .truncate(),
         );
+    if let Some(previous) = plugin.previous.as_ref() {
+        details = details.child(
+            text(format!("Previous {}", previous.version))
+                .key(format!(
+                    "source-previous-{}-{}",
+                    plugin.id, previous.version
+                ))
+                .font(TextStyle::new(10.0, 450.0))
+                .color(p.t.text_secondary)
+                .truncate(),
+        );
+    }
+    if !plugin.history.is_empty() {
+        let mut versions = plugin.history.clone();
+        versions.push(plugin.version.clone());
+        details = details.child(
+            text(format!("Versions: {}", versions.join(" · ")))
+                .key(format!("source-history-{}", plugin.id))
+                .font(TextStyle::new(9.5, 400.0))
+                .color(p.t.text_secondary)
+                .truncate(),
+        );
+    }
     if let Some(meta) = update {
         details = details.child(
-            text(format!("Update {} → {}", plugin.version, meta.version))
+            text(format!("Update {} to {}", plugin.version, meta.version))
                 .key(format!(
                     "source-update-status-{}-{}-{}",
                     plugin.id, plugin.version, meta.version
@@ -42,12 +65,14 @@ fn installed_actions(
     id: &str,
     name: &str,
     update_version: Option<&str>,
+    previous_version: Option<&str>,
     p: Paint,
     browse_width: f32,
 ) -> El {
     let browse_id = id.to_string();
     let update_id = id.to_string();
     let remove_id = id.to_string();
+    let rollback_id = id.to_string();
     let mut actions = row().w_full().gap(8.0).child(primary_button_sized(
         "Browse",
         &format!("source-browse-{id}"),
@@ -65,6 +90,17 @@ fn installed_actions(
                 move |s: &mut State| s.update_catalog_plugin(&update_id),
             )
             .label(format!("Update {name} to {version}")),
+        );
+    }
+    if let Some(version) = previous_version {
+        actions = actions.child(
+            quiet_button(
+                "Rollback",
+                &format!("source-rollback-{id}"),
+                p,
+                move |s: &mut State| s.rollback_plugin(&rollback_id),
+            )
+            .label(format!("Roll back {name} to {version}")),
         );
     }
     actions.child(quiet_button(
@@ -356,11 +392,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                         .center()
                         .cursor(Cursor::Pointer)
                         .on_press(|s: &mut State| s.notice = None)
-                        .child(
-                            text("×")
-                                .font(TextStyle::new(14.0, 500.0))
-                                .color(p.t.text_secondary),
-                        ),
+                        .child(glyph(&CLOSE, 14.0, p.t.text_secondary)),
                 ),
         );
     }
@@ -409,11 +441,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                                 .clone(),
                             )
                         })
-                        .child(
-                            text("×")
-                                .font(TextStyle::new(14.0, 500.0))
-                                .color(p.t.text_secondary),
-                        ),
+                        .child(glyph(&CLOSE, 14.0, p.t.text_secondary)),
                 ),
         );
     }
@@ -542,6 +570,10 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
             .to_string();
         let update = s.update_candidate(plugin);
         let update_version = update.as_ref().map(|meta| meta.version.as_str());
+        let previous_version = plugin
+            .previous
+            .as_ref()
+            .map(|previous| previous.version.as_str());
         let entry = if p.mobile {
             col()
                 .key(format!("installed-{i}"))
@@ -572,6 +604,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                     &id,
                     &plugin.name,
                     update_version,
+                    previous_version,
                     p,
                     118.0,
                 ))
@@ -601,6 +634,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                     &id,
                     &plugin.name,
                     update_version,
+                    previous_version,
                     p,
                     80.0,
                 ))

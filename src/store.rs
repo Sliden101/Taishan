@@ -1,7 +1,7 @@
 //! Local-first persistence. Everything Taishan knows lives in one JSON file in the app's data
 //! folder, so the reader keeps working with the sync server down and picks up where it left off.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,60 @@ pub struct Progress {
     pub updated_at: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryView {
+    #[default]
+    Grid,
+    List,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibrarySort {
+    #[default]
+    Added,
+    Title,
+    Unread,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryFilter {
+    #[default]
+    All,
+    Unread,
+    Reading,
+    Finished,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceSort {
+    #[default]
+    Source,
+    Title,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceFilter {
+    #[default]
+    All,
+    InLibrary,
+    NotInLibrary,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SourcePrefs {
+    #[serde(default)]
+    pub latest: bool,
+    #[serde(default)]
+    pub sort: SourceSort,
+    #[serde(default)]
+    pub filter: SourceFilter,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SourceChapterRef {
     pub name: String,
@@ -46,6 +100,9 @@ pub struct SourceRef {
     pub cover: Option<String>,
     #[serde(default)]
     pub chapters: Vec<SourceChapterRef>,
+    /// Chapter indices the reader has opened. Local to this device, like the cached chapter list.
+    #[serde(default)]
+    pub read_chapters: BTreeSet<usize>,
     #[serde(default)]
     pub page: String,
     #[serde(default)]
@@ -89,6 +146,12 @@ pub struct Profile {
     #[serde(default)]
     pub progress: BTreeMap<String, Progress>,
     #[serde(default)]
+    pub library_view: LibraryView,
+    #[serde(default)]
+    pub library_sort: LibrarySort,
+    #[serde(default)]
+    pub library_filter: LibraryFilter,
+    #[serde(default)]
     pub last_sync_at: Option<u64>,
     #[serde(default)]
     pub last_sync_device: Option<String>,
@@ -98,6 +161,8 @@ pub struct Profile {
     pub plugins: Vec<InstalledPlugin>,
     #[serde(default)]
     pub source_refs: BTreeMap<String, SourceRef>,
+    #[serde(default)]
+    pub source_prefs: BTreeMap<String, SourcePrefs>,
 }
 
 fn default_server() -> String {
@@ -124,11 +189,15 @@ impl Default for Profile {
             theme_set: false,
             font_scale: 1.0,
             progress: BTreeMap::new(),
+            library_view: LibraryView::default(),
+            library_sort: LibrarySort::default(),
+            library_filter: LibraryFilter::default(),
             last_sync_at: None,
             last_sync_device: None,
             repositories: Vec::new(),
             plugins: Vec::new(),
             source_refs: BTreeMap::new(),
+            source_prefs: BTreeMap::new(),
         }
     }
 }

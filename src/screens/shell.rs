@@ -134,7 +134,7 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
         .fill(p.t.card)
         .child(mobile_tab(
             "Library",
-            "▤",
+            &LIBRARY,
             "nav-library",
             library_active,
             p,
@@ -142,7 +142,7 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
         ))
         .child(mobile_tab(
             "Discover",
-            "⌕",
+            &DISCOVER,
             "nav-discover",
             discover_active,
             p,
@@ -155,7 +155,7 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
         ))
         .child(mobile_tab(
             "Account",
-            "◉",
+            &ACCOUNT,
             "nav-account",
             account_active,
             p,
@@ -165,7 +165,7 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
 
 fn mobile_tab(
     label: &str,
-    glyph: &str,
+    icon: &'static rune::Icon,
     key: &str,
     selected: bool,
     p: Paint,
@@ -194,15 +194,15 @@ fn mobile_tab(
                 } else {
                     p.t.card.alpha(0.0)
                 })
-                .child(
-                    text(glyph)
-                        .font(TextStyle::new(15.0, 600.0))
-                        .color(if selected {
-                            p.accent
-                        } else {
-                            p.t.text_secondary
-                        }),
-                ),
+                .child(glyph(
+                    icon,
+                    16.0,
+                    if selected {
+                        p.accent
+                    } else {
+                        p.t.text_secondary
+                    },
+                )),
         )
         .child(
             text(label)
