@@ -83,9 +83,10 @@ Deployment (`pnpm deploy`) does not launch `workerd`.
 
 The Rust client supports HTTPS, so no proxy is needed.
 
-GitHub Actions runs the Worker typecheck and tests on every push, then applies the remote D1
-migrations and deploys this Worker on `main`. Set `CLOUDFLARE_API_TOKEN` and
-`CLOUDFLARE_ACCOUNT_ID` in the repository secrets; see the root README for the token permissions.
+GitHub Actions runs the Worker typecheck and tests on every push. It does not deploy the Worker or
+apply remote D1 migrations; do that from `worker/` with `pnpm db:migrate:remote && pnpm deploy`.
+Set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the environment or repository secrets;
+see the root README for token permissions.
 
 ## Tests
 

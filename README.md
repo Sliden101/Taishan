@@ -77,25 +77,29 @@ See [`web/README.md`](web/README.md) for runtime configuration and deployment.
 ### Deploy from GitHub
 
 `.github/workflows/ci.yml` runs the Rust and Worker checks on every push and pull request. On
-`main`, and on manual dispatch, it also deploys all three production surfaces:
+`main`, and on manual dispatch, it deploys only the reader:
 
-- applies the D1 migrations and deploys the `taishan-sync` Worker;
-- builds and validates the curated source index, deploys the `taishan-sources` Pages project,
-  then smoke-checks the served index;
-- builds the wasm reader against upstream Rune plus `patches/rune-touch-fling.patch`, then
-  deploys the `taishan` Pages project.
+- builds the wasm reader against upstream Rune plus `patches/rune-touch-fling.patch`;
+- deploys the `taishan` Pages project, served at `taishan.barei.cc`.
+
+The sync Worker and curated source index are deployed separately:
+
+```sh
+cd worker && pnpm db:migrate:remote && pnpm deploy
+cd worker && pnpm catalog:deploy
+```
 
 Add these repository secrets under **Settings → Secrets and variables → Actions**:
 
 | Secret | Value |
 | --- | --- |
-| `CLOUDFLARE_API_TOKEN` | Cloudflare API token with Pages, Workers Scripts, and D1 edit permissions for the account |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token with Pages permissions for the reader deployment |
 | `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account ID |
 
 The custom domains are one-time Cloudflare configuration, not part of the build:
 `taishan.barei.cc` is a Pages custom domain on project `taishan`, and
 `taishan-sync.barei.cc` is a Workers custom domain on `taishan-sync`. The source index remains on
-its Pages project at `https://taishan-sources.pages.dev/sources.min.json`. Deploying from CI
+its Pages project at `https://taishan-sources.pages.dev/sources.min.json`. The reader deployment
 preserves these domains.
 
 ## Run
