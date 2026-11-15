@@ -13,6 +13,10 @@
 - Persisted source covers and rendered them on the shelf, browse rows, and story header.
 - Added native cover fetching with a decode cache and the generated-gradient fallback.
 - Added a source-aware Worker cover proxy for browser builds, including CORS and host checks.
+- Normalized every bundled source's cover extraction to an absolute HTTPS URL, so relative paths,
+  `http://` links, `data:` badges, and theme placeholders are never stored as artwork.
+- Sent per-source headers on native cover fetches for hosts that gate hotlinks (NovelHi's referer,
+  Asura Scans's user agent) and rejected non-image error bodies before they reach the decoder.
 - Ported ten English sources; see [`../plugins/README.md`](../plugins/README.md) for live status.
 - Added the full reader parity inventory in [`the upstream reader-parity.md`](the upstream reader-parity.md).
 

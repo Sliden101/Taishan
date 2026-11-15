@@ -11,7 +11,7 @@
 use scraper::{ElementRef, Html, Node, Selector};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, cover};
 
 const SITE: &str = "https://novelhi.com";
 const PAGE_SIZE: u32 = 10;
@@ -745,9 +745,9 @@ fn chapter_parts(path: &str) -> Result<(String, String), String> {
     Ok((slug, number))
 }
 
+/// Covers come from the list API (`picUrl`) and from the page itself; both can be relative.
 fn resolve_url(value: Option<String>) -> Option<String> {
-    let value = value?.trim().to_string();
-    (!value.is_empty()).then(|| absolute_url(&value))
+    cover::resolve(SITE, value.as_deref())
 }
 
 fn absolute_url(path: &str) -> String {
@@ -965,6 +965,25 @@ mod tests {
             absolute_url("//cdn.example/content"),
             "https://cdn.example/content"
         );
+    }
+
+    #[test]
+    fn cover_urls_are_absolute_https_images() {
+        assert_eq!(
+            resolve_url(Some("https://img.novelhi.com/cover/1.webp".into())).as_deref(),
+            Some("https://img.novelhi.com/cover/1.webp")
+        );
+        assert_eq!(
+            resolve_url(Some("/cover/1.webp".into())).as_deref(),
+            Some("https://novelhi.com/cover/1.webp")
+        );
+        assert_eq!(
+            resolve_url(Some("http://img.novelhi.com/cover/1.webp".into())).as_deref(),
+            Some("https://img.novelhi.com/cover/1.webp")
+        );
+        assert_eq!(resolve_url(Some("data:image/gif;base64,AAAA".into())), None);
+        assert_eq!(resolve_url(Some("   ".into())), None);
+        assert_eq!(resolve_url(None), None);
     }
 
     #[test]

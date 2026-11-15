@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use scraper::{ElementRef, Html, Selector};
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, cover};
 
 const SITE: &str = "https://skythewood.blogspot.com";
 const DONE_URL: &str = "https://skythewood.blogspot.com/p/done.html";
@@ -269,25 +269,12 @@ fn is_skythewood_host(host: &str) -> bool {
 
 fn normalize_image(src: &str) -> Option<String> {
     let src = src.trim();
-    if src.is_empty()
-        || src.starts_with("data:")
-        || src.to_ascii_lowercase().contains("blank.gif")
-        || src.to_ascii_lowercase().contains("icon18_edit")
-    {
+    let lower = src.to_ascii_lowercase();
+    // Blogger's transparent spacer and its edit pencil are page furniture, not artwork.
+    if lower.contains("blank.gif") || lower.contains("icon18_edit") {
         return None;
     }
-    let url = if let Some(rest) = src.strip_prefix("//") {
-        format!("https://{rest}")
-    } else if src.starts_with('/') {
-        format!("{SITE}{src}")
-    } else if let Some(rest) = src.strip_prefix("http://") {
-        format!("https://{rest}")
-    } else if src.contains("://") {
-        src.to_string()
-    } else {
-        format!("{SITE}/{src}")
-    };
-    Some(url)
+    cover::resolve(SITE, Some(src))
 }
 
 fn collapse(text: &str) -> String {
@@ -363,7 +350,9 @@ fn parse_projects(html: &str) -> Result<Vec<Project>, String> {
             "a" => {
                 if let Some(&index) = anchor_ids.get(&element.id()) {
                     if projects[index].cover.is_none() {
-                        projects[index].cover = last_cover.clone();
+                        // Take the image instead of cloning it: the next project must not inherit
+                        // this one's cover when its own entry has no image.
+                        projects[index].cover = last_cover.take();
                     }
                 }
             }
@@ -865,6 +854,9 @@ mod tests {
               </div>
               <div><a href="https://skythewood.blogspot.com/p/beta.html">Beta Story</a></div>
             </div>
+            <div>
+              <div><a href="http://skythewood.blogspot.sg/p/gamma.html">Gamma Story</a></div>
+            </div>
             <div><a href="http://skythewoodtl.com/">Elsewhere</a></div>
           </div>
         </body></html>
@@ -940,7 +932,7 @@ mod tests {
     #[test]
     fn parses_project_index_with_covers_and_names() {
         let projects = parse_projects(INDEX).expect("index");
-        assert_eq!(projects.len(), 2);
+        assert_eq!(projects.len(), 3);
 
         assert_eq!(projects[0].name, "Alpha Story");
         assert_eq!(projects[0].path, "/p/alpha.html");
@@ -956,6 +948,10 @@ mod tests {
             projects[1].cover.as_deref(),
             Some("https://example.com/beta.jpg")
         );
+
+        // A text-only entry must not inherit the previous project's cover.
+        assert_eq!(projects[2].name, "Gamma Story");
+        assert_eq!(projects[2].cover, None);
     }
 
     #[test]

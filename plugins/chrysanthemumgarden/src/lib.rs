@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use scraper::{ElementRef, Html, Selector};
 use serde::Deserialize;
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, cover};
 
 const SITE: &str = "https://chrysanthemumgarden.com";
 
@@ -325,18 +325,10 @@ fn normalize_path(raw: &str) -> Option<String> {
     (!path.is_empty()).then(|| path.to_string())
 }
 
+/// Covers are lazy-loaded through `data-breeze`/`data-src`, and the theme's `data:` badges must
+/// never be stored as artwork.
 fn absolute_url(src: &str) -> Option<String> {
-    let src = src.trim();
-    if src.is_empty() || src.starts_with("data:") {
-        return None;
-    }
-    if src.starts_with("http://") || src.starts_with("https://") {
-        return Some(src.to_string());
-    }
-    if let Some(rest) = src.strip_prefix("//") {
-        return Some(format!("https://{rest}"));
-    }
-    Some(format!("{SITE}/{}", src.trim_start_matches('/')))
+    cover::resolve(SITE, Some(src))
 }
 
 fn cover_src(image: ElementRef<'_>) -> Option<String> {

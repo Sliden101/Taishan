@@ -10,7 +10,7 @@
 use scraper::{ElementRef, Html, Selector};
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, cover};
 
 const SITE: &str = "https://www.scribblehub.com/";
 
@@ -66,18 +66,7 @@ impl ScribbleHub {
             if path.is_empty() {
                 continue;
             }
-            let cover = entry
-                .select(&images)
-                .next()
-                .and_then(|image| {
-                    image
-                        .value()
-                        .attr("src")
-                        .or_else(|| image.value().attr("data-src"))
-                })
-                .map(str::trim)
-                .filter(|src| !src.is_empty())
-                .map(str::to_string);
+            let cover = entry.select(&images).next().and_then(cover_src);
             novels.push(NovelItem {
                 name: text_of(link),
                 path,
@@ -146,15 +135,7 @@ impl ScribbleHub {
         let cover = document
             .select(&selector(".fic_image img"))
             .next()
-            .and_then(|image| {
-                image
-                    .value()
-                    .attr("src")
-                    .or_else(|| image.value().attr("data-src"))
-            })
-            .map(str::trim)
-            .filter(|src| !src.is_empty())
-            .map(str::to_string);
+            .and_then(cover_src);
         let summary = document
             .select(&selector(".wi_fic_desc"))
             .next()
@@ -409,6 +390,18 @@ fn search_url(query: &str, page: u32) -> String {
         "{SITE}series-finder/?sf=1&sh={}&pg={page}",
         urlencoding::encode(query.trim())
     )
+}
+
+/// Scribble Hub serves covers from its CDN, but a lazy-load placeholder or a relative path must
+/// never be stored as artwork.
+fn cover_src(image: ElementRef<'_>) -> Option<String> {
+    let value = image.value();
+    let raw = value
+        .attr("data-src")
+        .or_else(|| value.attr("src"))
+        .map(str::trim)
+        .filter(|src| !src.is_empty());
+    cover::resolve(SITE, raw)
 }
 
 fn parse_release_time(raw: &str) -> Option<String> {
@@ -699,6 +692,23 @@ mod tests {
         assert_eq!(
             novels[0].cover.as_deref(),
             Some("https://cdn.scribblehub.com/seriesimg/mid/20/mid_413997.jpg")
+        );
+    }
+
+    #[test]
+    fn normalizes_lazy_and_relative_covers() {
+        let html = r#"
+            <div class="search_main_box">
+              <div class="search_img">
+                <img src="data:image/gif;base64,AAAA" data-src="/seriesimg/mid/1/cover.jpg" />
+              </div>
+              <div class="search_title"><a href="/series/1/one/">One</a></div>
+            </div>"#;
+        let novels = ScribbleHub::parse_novels(html);
+        assert_eq!(novels.len(), 1);
+        assert_eq!(
+            novels[0].cover.as_deref(),
+            Some("https://www.scribblehub.com/seriesimg/mid/1/cover.jpg")
         );
     }
 

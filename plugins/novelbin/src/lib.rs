@@ -6,7 +6,7 @@
 
 use scraper::{ElementRef, Html};
 use serde::{Deserialize, Deserializer};
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, http};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, cover, http};
 
 const SITE: &str = "https://novelbin.xyz";
 const SITE_REFERER: &str = "https://novelbin.xyz/";
@@ -318,18 +318,8 @@ fn html_to_text(html: &str) -> String {
     normalize_text(&out)
 }
 
-fn cover_url(cover: Option<String>) -> Option<String> {
-    let cover = cover?.trim().to_string();
-    if cover.is_empty() {
-        return None;
-    }
-    if cover.starts_with("https://") || cover.starts_with("http://") {
-        return Some(cover);
-    }
-    if let Some(rest) = cover.strip_prefix("//") {
-        return Some(format!("https://{rest}"));
-    }
-    Some(format!("{SITE}/{}", cover.trim_start_matches('/')))
+fn cover_url(raw: Option<String>) -> Option<String> {
+    cover::resolve(SITE, raw.as_deref())
 }
 
 fn status_name(status: Option<&str>) -> Option<String> {
@@ -699,6 +689,18 @@ mod tests {
         assert_eq!(
             cover_url(Some("/img/a.jpg".to_string())).as_deref(),
             Some("https://novelbin.xyz/img/a.jpg")
+        );
+        assert_eq!(
+            cover_url(Some("http://boxnovela.b-cdn.net/a.jpg".to_string())).as_deref(),
+            Some("https://boxnovela.b-cdn.net/a.jpg")
+        );
+        assert_eq!(
+            cover_url(Some("data:image/gif;base64,AAAA".to_string())),
+            None
+        );
+        assert_eq!(
+            cover_url(Some("https://boxnovela.b-cdn.net/cover-not-available.png".to_string())),
+            None
         );
     }
 

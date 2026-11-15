@@ -10,6 +10,13 @@ use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel};
 const API: &str = "https://api.asurascans.com/api";
 const PAGE_SIZE: u32 = 20;
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const SITE: &str = "https://asurascans.com";
+
+/// The API sends absolute CDN covers today, but a proxy or a schema change can hand back a
+/// relative path. Normalize so Taishan only stores a URL it can actually fetch.
+fn cover_url(raw: Option<&str>) -> Option<String> {
+    taishan_plugin_api::cover::resolve(SITE, raw)
+}
 
 #[derive(Deserialize)]
 struct Series {
@@ -93,7 +100,7 @@ impl AsuraScans {
             .map(|series| NovelItem {
                 name: series.title,
                 path: format!("novels/{}", series.slug),
-                cover: series.cover_url,
+                cover: cover_url(series.cover_url.as_deref()),
             })
             .collect())
     }
@@ -237,7 +244,7 @@ impl Source for AsuraScans {
         Ok(SourceNovel {
             name: series.title,
             path: path.to_string(),
-            cover: series.cover_url,
+            cover: cover_url(series.cover_url.as_deref()),
             author: series.author,
             artist: None,
             status: Self::status(series.status.as_deref()),
@@ -316,5 +323,22 @@ mod tests {
             "<p>Hello &amp; goodbye</p><p>Second</p><p>Back to homepage Reporting chapter: 1</p>",
         );
         assert_eq!(text, "Hello & goodbye\n\nSecond");
+    }
+
+    #[test]
+    fn cover_urls_are_absolute_https_images() {
+        assert_eq!(
+            cover_url(Some(
+                "https://cdn.asurascans.com/asura-images/covers/solo.aa4e9a.webp"
+            ))
+            .as_deref(),
+            Some("https://cdn.asurascans.com/asura-images/covers/solo.aa4e9a.webp")
+        );
+        assert_eq!(
+            cover_url(Some("/covers/solo.webp")).as_deref(),
+            Some("https://asurascans.com/covers/solo.webp")
+        );
+        assert_eq!(cover_url(Some("data:image/gif;base64,AAAA")), None);
+        assert_eq!(cover_url(Some("")), None);
     }
 }

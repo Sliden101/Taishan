@@ -85,6 +85,14 @@ Response:
 `chapter` returns a **string** (plain text). `novel` returns a `SourceNovel`; `page` returns
 `{"chapters": [...]}`; `popular`/`search` return arrays of `NovelItem`.
 
+## Covers
+
+`NovelItem.cover` and `SourceNovel.cover` are absolute HTTPS image URLs, or `null` when the source
+has no cover. Normalize whatever the page provides with
+`taishan_plugin_api::cover::resolve("<site origin>", raw)`: it resolves relative paths, upgrades
+`http://`, and returns `None` for `data:` badges and theme placeholders. Taishan applies the same
+check to every plugin answer, so a raw relative path can never become the stored cover.
+
 ## Manifest
 
 ```json

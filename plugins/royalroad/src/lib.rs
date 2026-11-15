@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use ego_tree::NodeRef;
 use scraper::{ElementRef, Html, Node, Selector};
 use serde::Deserialize;
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, cover};
 
 const SITE: &str = "https://www.royalroad.com";
 const SEARCH_PATH: &str = "/fictions/search";
@@ -151,16 +151,7 @@ impl RoyalRoad {
         if name.is_empty() {
             return None;
         }
-        let cover = item
-            .select(&LIST_COVER)
-            .next()
-            .and_then(|image| {
-                image
-                    .value()
-                    .attr("src")
-                    .or_else(|| image.value().attr("data-src"))
-            })
-            .map(absolute_url);
+        let cover = item.select(&LIST_COVER).next().and_then(cover_src);
         Some(NovelItem {
             name: name.to_string(),
             path,
@@ -197,15 +188,8 @@ impl RoyalRoad {
         let cover = document
             .select(&NOVEL_COVER)
             .next()
-            .and_then(|image| image.value().attr("src"))
-            .map(absolute_url)
-            .or_else(|| {
-                document
-                    .select(&OG_IMAGE)
-                    .next()
-                    .and_then(|meta| meta.value().attr("content"))
-                    .map(absolute_url)
-            });
+            .and_then(cover_src)
+            .or_else(|| og_cover(&document));
 
         let status = document
             .select(&STATUS_LABEL)
@@ -390,17 +374,22 @@ fn path_segments(raw: &str) -> Vec<&str> {
         .collect()
 }
 
-fn absolute_url(url: &str) -> String {
-    let url = url.trim();
-    if url.starts_with("http://") || url.starts_with("https://") {
-        url.to_string()
-    } else if let Some(rest) = url.strip_prefix("//") {
-        format!("https://{rest}")
-    } else if let Some(rest) = url.strip_prefix('/') {
-        format!("{SITE}/{rest}")
-    } else {
-        format!("{SITE}/{url}")
-    }
+/// Royal Road lazy-loads listing covers behind `data-src`; prefer it so the placeholder `src`
+/// never wins, and normalize whatever the page provides.
+fn cover_src(image: ElementRef<'_>) -> Option<String> {
+    let value = image.value();
+    cover::resolve(
+        SITE,
+        value.attr("data-src").or_else(|| value.attr("src")),
+    )
+}
+
+fn og_cover(document: &Html) -> Option<String> {
+    document
+        .select(&OG_IMAGE)
+        .next()
+        .and_then(|meta| meta.value().attr("content"))
+        .and_then(|content| cover::resolve(SITE, Some(content)))
 }
 
 fn status_name(raw: &str) -> Option<String> {
@@ -728,9 +717,17 @@ mod tests {
                 </figure>
                 <h2 class="fiction-title"><a href="/fiction/12345/the-perfect-run">The Perfect Run</a></h2>
               </div>
+              <div class="fiction-list-item row">
+                <figure>
+                  <a href="/fiction/99999/no-cover">
+                    <img src="data:image/gif;base64,AAAA" alt="No Cover">
+                  </a>
+                </figure>
+                <h2 class="fiction-title"><a href="/fiction/99999/no-cover">No Cover</a></h2>
+              </div>
             </div>"#;
         let novels = RoyalRoad::parse_novels(html);
-        assert_eq!(novels.len(), 2);
+        assert_eq!(novels.len(), 3);
         assert_eq!(novels[0].name, "Mother of Learning");
         assert_eq!(novels[0].path, "fiction/21220");
         assert_eq!(
@@ -741,6 +738,23 @@ mod tests {
         assert_eq!(
             novels[1].cover.as_deref(),
             Some("https://www.royalroad.com/covers/12345.png")
+        );
+        assert_eq!(novels[2].cover, None);
+    }
+
+    #[test]
+    fn falls_back_to_a_normalized_og_cover() {
+        let html = r#"
+            <html><head>
+              <meta property="og:image" content="/static/covers/fallback.webp">
+            </head><body>
+              <div class="fic-title"><h1>Fallback Title</h1></div>
+              <script>window.chapters = [];</script>
+            </body></html>"#;
+        let novel = RoyalRoad.parse_novel("fiction/1/fallback", html).unwrap();
+        assert_eq!(
+            novel.cover.as_deref(),
+            Some("https://www.royalroad.com/static/covers/fallback.webp")
         );
     }
 

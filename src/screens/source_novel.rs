@@ -61,7 +61,7 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                         .child(book_cover(
                             &novel.meta.name,
                             novel.meta.cover.as_deref(),
-                            s.source.plugin.as_ref().map_or("source", |p| &p.id),
+                            &novel.plugin_id,
                             s,
                             p,
                             88.0,
@@ -155,7 +155,7 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                 .child(book_cover(
                     &novel.meta.name,
                     novel.meta.cover.as_deref(),
-                    s.source.plugin.as_ref().map_or("source", |p| &p.id),
+                    &novel.plugin_id,
                     s,
                     p,
                     96.0,

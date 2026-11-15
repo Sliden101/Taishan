@@ -2284,3 +2284,116 @@ fn a_source_cover_survives_a_profile_roundtrip() {
         Some("https://cdn.example.com/cover.webp")
     );
 }
+
+#[test]
+fn opening_a_library_story_keeps_its_stored_cover() {
+    let dir = TempDir::new("library-cover-header");
+    let mut state = State::new(Store::at(dir.path()), None);
+    state.profile.plugins = vec![fixture_plugin()];
+    state.profile.source_refs.insert(
+        "fixture::/one".into(),
+        SourceRef {
+            key: "fixture::/one".into(),
+            plugin_id: "fixture".into(),
+            path: "/one".into(),
+            title: "The Long Road".into(),
+            cover: Some("https://cdn.example.com/cover.webp".into()),
+            chapters: vec![SourceChapterRef {
+                name: "One".into(),
+                path: "/one/1".into(),
+                page: None,
+            }],
+            page: "1".into(),
+            in_library: true,
+            added_at: 1,
+            ..SourceRef::default()
+        },
+    );
+
+    state.open_source_ref("fixture::/one");
+
+    let novel = state.source.novel.expect("story view");
+    assert_eq!(
+        novel.meta.cover.as_deref(),
+        Some("https://cdn.example.com/cover.webp"),
+        "the story header must use the shelf's stored cover before the source answers"
+    );
+    assert_eq!(novel.plugin_id, "fixture");
+}
+
+#[test]
+fn unusable_plugin_covers_never_reach_the_browse_list() {
+    let dir = TempDir::new("plugin-cover-sanitize");
+    let mut state = State::new(Store::at(dir.path()), None);
+    state.finish_plugin(PluginEvent {
+        tag: PluginPending::Popular,
+        result: Ok(serde_json::json!([
+            {"name": "Relative", "path": "/relative", "cover": "/covers/relative.jpg"},
+            {"name": "Badge", "path": "/badge", "cover": "data:image/gif;base64,AAAA"},
+            {"name": "Placeholder", "path": "/placeholder", "cover": "https://cdn.example.com/cover-not-available.png"},
+            {"name": "Plain", "path": "/plain", "cover": "http://cdn.example.com/cover.jpg"},
+            {"name": "Missing", "path": "/missing", "cover": null}
+        ])),
+    });
+
+    let covers: Vec<Option<String>> = state
+        .source
+        .browse
+        .iter()
+        .map(|novel| novel.cover.clone())
+        .collect();
+    assert_eq!(
+        covers,
+        vec![
+            None,
+            None,
+            None,
+            Some("https://cdn.example.com/cover.jpg".into()),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn a_story_page_without_a_cover_keeps_the_shelved_one() {
+    let dir = TempDir::new("story-cover-preserve");
+    let mut state = State::new(Store::at(dir.path()), None);
+    state.profile.plugins = vec![fixture_plugin()];
+    state.profile.source_refs.insert(
+        "fixture::/one".into(),
+        SourceRef {
+            key: "fixture::/one".into(),
+            plugin_id: "fixture".into(),
+            path: "/one".into(),
+            title: "The Long Road".into(),
+            cover: Some("https://cdn.example.com/cover.webp".into()),
+            in_library: true,
+            added_at: 1,
+            ..SourceRef::default()
+        },
+    );
+    state.source.plugin = Some(fixture_plugin());
+    state.source.novel = Some(SourceNovelView {
+        meta: SourceNovel {
+            name: "The Long Road".into(),
+            path: "/one".into(),
+            ..SourceNovel::default()
+        },
+        chapters: Vec::new(),
+        page: 1,
+        total_pages: 1,
+        key: "fixture::/one".into(),
+        plugin_id: "fixture".into(),
+    });
+
+    state.remember_source_ref();
+
+    assert_eq!(
+        state
+            .profile
+            .source_refs
+            .get("fixture::/one")
+            .and_then(|reference| reference.cover.as_deref()),
+        Some("https://cdn.example.com/cover.webp")
+    );
+}

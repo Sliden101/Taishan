@@ -5,7 +5,7 @@
 //! `<br>` tags inside `#htmlContent`.
 
 use scraper::{ElementRef, Html, Selector};
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, cover};
 
 const SITE: &str = "https://www.novelhall.com";
 const UNTITLED: &str = "Untitled";
@@ -130,12 +130,7 @@ impl NovelHall {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| UNTITLED.to_string());
 
-        let cover = meta_content(&document, "meta[property=\"og:image\"]").or_else(|| {
-            Self::first(&document, ".book-img img")
-                .and_then(|image| image.attr("src"))
-                .map(|src| src.trim().to_string())
-                .filter(|src| !src.is_empty())
-        });
+        let cover = cover_url(&document);
 
         let author = meta_content(&document, "meta[property=\"books:author\"]");
 
@@ -263,6 +258,22 @@ fn text_of(element: &ElementRef<'_>) -> String {
 
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Novel Hall publishes the cover as `og:image`, with the visible book image as a fallback. Both
+/// can be site-relative, and a blocked page leaves the theme's placeholder behind.
+fn cover_url(document: &Html) -> Option<String> {
+    let raw = meta_content(document, "meta[property=\"og:image\"]").or_else(|| {
+        NovelHall::first(document, ".book-img img").and_then(|image| {
+            image
+                .attr("data-src")
+                .or_else(|| image.attr("src"))
+                .map(str::trim)
+                .filter(|src| !src.is_empty())
+                .map(str::to_string)
+        })
+    });
+    cover::resolve(SITE, raw.as_deref())
 }
 
 fn meta_content(document: &Html, css: &str) -> Option<String> {
@@ -520,6 +531,37 @@ mod tests {
         );
         assert_eq!(novel.chapters[0].chapter_number, Some(1.0));
         assert_eq!(novel.chapters[1].chapter_number, Some(2.0));
+    }
+
+    #[test]
+    fn cover_urls_are_absolute_https_images() {
+        let insecure = r#"
+            <html><head>
+                <meta property="og:image" content="http://www.novelhall.com/upload/cover.jpg">
+            </head><body><div class="book-info"><h1>Book</h1></div></body></html>
+        "#;
+        assert_eq!(
+            NovelHall::parse_novel(insecure, "/book/").cover.as_deref(),
+            Some("https://www.novelhall.com/upload/cover.jpg")
+        );
+
+        let relative = r#"
+            <html><body>
+                <div class="book-img"><img data-src="/upload/cover.jpg"></div>
+                <div class="book-info"><h1>Book</h1></div>
+            </body></html>
+        "#;
+        assert_eq!(
+            NovelHall::parse_novel(relative, "/book/").cover.as_deref(),
+            Some("https://www.novelhall.com/upload/cover.jpg")
+        );
+
+        let placeholder = r#"
+            <html><head>
+                <meta property="og:image" content="data:image/gif;base64,AAAA">
+            </head><body><div class="book-info"><h1>Book</h1></div></body></html>
+        "#;
+        assert_eq!(NovelHall::parse_novel(placeholder, "/book/").cover, None);
     }
 
     #[test]

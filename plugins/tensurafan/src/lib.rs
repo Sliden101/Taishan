@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use scraper::{Html, Node, Selector};
 use serde::Deserialize;
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, cover};
 
 const SITE: &str = "https://tensurafan.github.io";
 const NOVEL_NAME: &str = "That Time I Got Reincarnated as a Slime";
@@ -111,7 +111,10 @@ impl Tensurafan {
         document.select(&selector).find_map(|image| {
             let src = image.value().attr("src")?;
             // Unfilled template expressions are not usable URLs.
-            (!src.contains('{')).then(|| absolute_url(src))
+            if src.contains('{') {
+                return None;
+            }
+            cover_url(src)
         })
     }
 
@@ -297,16 +300,22 @@ fn encode_path(path: &str) -> String {
         .join("/")
 }
 
-fn absolute_url(src: &str) -> String {
+/// Covers are site-relative paths under the volume's illustration folder, and they contain
+/// spaces that must stay percent-encoded.
+fn cover_url(src: &str) -> Option<String> {
     let src = src.trim();
-    if src.starts_with("http://") || src.starts_with("https://") {
-        return src.to_string();
+    // Anything with a scheme (or a protocol-relative address) is already a URL; `cover::resolve`
+    // decides whether it is fetchable. Bare path segments need percent-encoding first.
+    let first_segment = src.split('/').next().unwrap_or("");
+    if src.starts_with("//") || first_segment.contains(':') {
+        return cover::resolve(SITE, Some(src));
     }
-    if src.starts_with('/') {
-        format!("{SITE}{}", encode_path(src))
+    let path = if src.starts_with('/') {
+        encode_path(src)
     } else {
-        format!("{SITE}/{}", encode_path(src))
-    }
+        format!("/{}", encode_path(src))
+    };
+    cover::resolve(SITE, Some(&path))
 }
 
 /// Index just past the `>` that closes the tag starting at `tag`'s first character.
@@ -724,6 +733,11 @@ mod tests {
             Some("https://tensurafan.github.io/ln/sources/Volume%207/illustrations/cover.png")
         );
         assert!(Tensurafan::first_cover("<p>no images</p>").is_none());
+        assert!(Tensurafan::first_cover(r#"<img src="data:image/gif;base64,AAAA">"#).is_none());
+        assert_eq!(
+            Tensurafan::first_cover(r#"<img src="http://tensurafan.github.io/x.png">"#).as_deref(),
+            Some("https://tensurafan.github.io/x.png")
+        );
     }
 
     #[test]

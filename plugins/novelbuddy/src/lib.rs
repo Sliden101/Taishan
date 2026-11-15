@@ -8,7 +8,7 @@
 use scraper::{ElementRef, Html, Selector};
 use serde::Deserialize;
 use serde_json::Value;
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, cover};
 
 const SITE: &str = "https://novelbuddy.me";
 const API: &str = "https://api.novelbuddy.me";
@@ -341,7 +341,7 @@ fn search_items(response: SearchResponse) -> Result<Vec<NovelItem>, String> {
                     name.to_string()
                 },
                 path,
-                cover: item.cover.as_deref().and_then(absolute_url),
+                cover: cover_url(item.cover.as_deref()),
             })
         })
         .collect())
@@ -399,7 +399,7 @@ fn novel_metadata(slug: &str, manga: &Manga) -> SourceNovel {
             .unwrap_or("Untitled")
             .to_string(),
         path: slug.to_string(),
-        cover: manga.cover.as_deref().and_then(absolute_url),
+        cover: cover_url(manga.cover.as_deref()),
         author: joined_names(&manga.authors),
         artist: joined_names(&manga.artists),
         status: status(manga.status.as_deref()),
@@ -532,19 +532,10 @@ fn normalize_path(url: &str) -> String {
         .to_string()
 }
 
-fn absolute_url(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.is_empty() {
-        None
-    } else if value.starts_with("http://") || value.starts_with("https://") {
-        Some(value.to_string())
-    } else if let Some(rest) = value.strip_prefix("//") {
-        Some(format!("https://{rest}"))
-    } else if value.starts_with('/') {
-        Some(format!("{SITE}{value}"))
-    } else {
-        Some(format!("{SITE}/{value}"))
-    }
+/// The API sends absolute `rs.novelbuddy.me` covers today; older records and the page proxy can
+/// still hand back a relative path.
+fn cover_url(raw: Option<&str>) -> Option<String> {
+    cover::resolve(SITE, raw)
 }
 
 /// Clamp a search term to the API's 50 UTF-16 code unit limit without splitting a surrogate
@@ -792,6 +783,12 @@ mod tests {
             items[1].cover.as_deref(),
             Some("https://cdn.example/two.png")
         );
+        assert_eq!(
+            cover_url(Some("http://cdn.example/two.png")).as_deref(),
+            Some("https://cdn.example/two.png")
+        );
+        assert_eq!(cover_url(Some("data:image/gif;base64,AAAA")), None);
+        assert_eq!(cover_url(Some("/covers/placeholder.png")), None);
     }
 
     #[test]

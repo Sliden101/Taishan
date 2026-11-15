@@ -113,6 +113,9 @@ struct SourceNovelView {
     page: u32,
     total_pages: u32,
     key: String,
+    /// The source this view came from. Kept next to the story so cover loading does not depend on
+    /// `source.plugin` still being set when the screen is built.
+    plugin_id: String,
 }
 
 #[derive(Clone, Debug)]
@@ -242,6 +245,11 @@ impl State {
         }
         if !profile.theme_set {
             profile.dark = true;
+        }
+        // Drop cover values that could never render (relative paths, `data:` badges, placeholders)
+        // so an imported or older profile cannot pin a broken cover forever.
+        for reference in profile.source_refs.values_mut() {
+            reference.cover = crate::covers::sanitize_cover(reference.cover.as_deref());
         }
         let auth = AuthForm::new(&profile.server);
         let sync_state = if profile.signed_in() {
@@ -903,7 +911,10 @@ impl State {
                     serde_json::from_value::<Vec<NovelItem>>(value)
                         .map_err(|e| format!("Invalid source answer: {e}"))
                 }) {
-                    Ok(novels) => {
+                    Ok(mut novels) => {
+                        for novel in &mut novels {
+                            novel.cover = crate::covers::sanitize_cover(novel.cover.as_deref());
+                        }
                         self.source.browse = novels;
                         self.source.error = None;
                     }
@@ -917,11 +928,21 @@ impl State {
                     serde_json::from_value::<SourceNovel>(value)
                         .map_err(|e| format!("Invalid story from source: {e}"))
                 }) {
-                    Ok(meta) => {
-                        let key = source_key(
-                            self.source.plugin.as_ref().map_or("source", |p| &p.id),
-                            &meta.path,
-                        );
+                    Ok(mut meta) => {
+                        meta.cover = crate::covers::sanitize_cover(meta.cover.as_deref());
+                        let plugin_id = self
+                            .source
+                            .plugin
+                            .as_ref()
+                            .map(|plugin| plugin.id.clone())
+                            .or_else(|| {
+                                self.source
+                                    .novel
+                                    .as_ref()
+                                    .map(|novel| novel.plugin_id.clone())
+                            })
+                            .unwrap_or_else(|| "source".into());
+                        let key = source_key(&plugin_id, &meta.path);
                         let total_pages = meta.total_pages.max(1);
                         let chapters = meta.chapters.clone();
                         self.source.novel = Some(SourceNovelView {
@@ -930,6 +951,7 @@ impl State {
                             page: 1,
                             total_pages,
                             key,
+                            plugin_id,
                         });
                         self.remember_source_ref();
                         self.screen = Screen::SourceNovel;
@@ -1043,13 +1065,20 @@ impl State {
                 chapters = existing.chapters.clone();
             }
         }
+        // A story page can omit the cover its listing already carried. Keep the stored one instead
+        // of dropping a good cover just because this call had nothing to add.
+        let stored_cover = self
+            .profile
+            .source_refs
+            .get(&novel.key)
+            .and_then(|reference| reference.cover.clone());
         let reference = SourceRef {
             key: novel.key.clone(),
             plugin_id: plugin.id.clone(),
             path: novel.meta.path.clone(),
             title: novel.meta.name.clone(),
             author: novel.meta.author.clone(),
-            cover: novel.meta.cover.clone(),
+            cover: novel.meta.cover.clone().or(stored_cover),
             chapters,
             page: novel.page.to_string(),
             total_pages: novel.total_pages,
@@ -1121,11 +1150,14 @@ impl State {
         let Some(novel) = self.source.novel.as_ref() else {
             return;
         };
-        let plugin_id = self
-            .source
-            .plugin
-            .as_ref()
-            .map_or_else(|| "source".to_string(), |p| p.id.clone());
+        let plugin_id = if novel.plugin_id.is_empty() {
+            self.source
+                .plugin
+                .as_ref()
+                .map_or_else(|| "source".to_string(), |p| p.id.clone())
+        } else {
+            novel.plugin_id.clone()
+        };
         let path = novel.meta.path.clone();
         let title = novel.meta.name.clone();
         let cover = novel.meta.cover.clone();
@@ -1300,6 +1332,7 @@ impl State {
             name: reference.title.clone(),
             path: reference.path.clone(),
             author: reference.author.clone(),
+            cover: crate::covers::sanitize_cover(reference.cover.as_deref()),
             chapters: chapters.clone(),
             total_pages,
             ..SourceNovel::default()
@@ -1316,6 +1349,7 @@ impl State {
             page: reference.page.parse().unwrap_or(1),
             total_pages,
             key: reference.key.clone(),
+            plugin_id: plugin_id.clone(),
         });
         self.source.page = reference.page.parse().unwrap_or(1);
         self.screen = Screen::SourceNovel;
@@ -1777,6 +1811,7 @@ fn fixture_novel(chapters: Vec<ChapterItem>) -> SourceNovelView {
         page: 1,
         total_pages: 1,
         key,
+        plugin_id: "fixture".into(),
     }
 }
 

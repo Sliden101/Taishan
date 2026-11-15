@@ -174,8 +174,8 @@ fn cover_url(src: Option<&str>) -> Option<String> {
             src.trim_start_matches('/')
         )
     };
-    let path = cover.to_ascii_lowercase();
-    if path.ends_with(PLACEHOLDER_COVER) {
+    let cover = taishan_plugin_api::cover::resolve(SITE, Some(&cover))?;
+    if cover.to_ascii_lowercase().ends_with(PLACEHOLDER_COVER) {
         return None;
     }
     Some(cover)
@@ -700,6 +700,12 @@ mod tests {
         );
         assert_eq!(
             cover_url(Some("https://www.asianhobbyist.com/assets/images/404.jpg")),
+            None
+        );
+        assert_eq!(
+            cover_url(Some(
+                "https://www.asianhobbyist.com/wp-content/uploads/placeholder.webp"
+            )),
             None
         );
         assert_eq!(cover_url(Some("data:image/svg+xml;base64,AAAA")), None);

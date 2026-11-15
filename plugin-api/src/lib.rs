@@ -194,6 +194,96 @@ mod wasm;
 #[cfg(target_arch = "wasm32")]
 pub use wasm::*;
 
+/// Cover URLs are the one field a plugin cannot get wrong silently: the host stores them and a
+/// renderer fetches them later, so a relative path, a `data:` badge, or the theme's placeholder
+/// would be persisted as if it were artwork. [`cover::resolve`] is the shared normalizer.
+pub mod cover {
+    /// Image file names that identify a theme's "no cover" artwork rather than a real cover.
+    const PLACEHOLDER_MARKERS: &[&str] = &[
+        "placeholder",
+        "no-cover",
+        "no_cover",
+        "nocover",
+        "cover-not-available",
+        "cover_not_available",
+        "covernotavailable",
+        "cover-not-found",
+        "cover-not-set",
+        "not-available",
+        "site-not-available",
+        "blank.gif",
+        "spacer.gif",
+        "transparent.png",
+        "1x1.gif",
+        "1x1.png",
+        "default-cover",
+        "default_cover",
+        "default.jpg",
+        "default.png",
+    ];
+
+    /// Resolve a source-provided image reference into an absolute HTTPS URL.
+    ///
+    /// * `base` is the source's origin (`https://example.com`, no trailing slash). Pass an empty
+    ///   base to accept absolute URLs only, which is what the host does for plugin answers.
+    /// * Relative and protocol-relative paths resolve against `base`.
+    /// * `http://` is upgraded to `https://`; the host and proxy only fetch HTTPS.
+    /// * Empty values, non-HTTP schemes (`data:`, `blob:`, `javascript:`), relative paths without
+    ///   a base, values with whitespace, credentials, and placeholder artwork return `None`.
+    pub fn resolve(base: &str, raw: Option<&str>) -> Option<String> {
+        let raw = raw?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let lowered = raw.to_ascii_lowercase();
+        if ["data:", "blob:", "javascript:", "about:", "file:", "ftp:"]
+            .iter()
+            .any(|scheme| lowered.starts_with(scheme))
+        {
+            return None;
+        }
+        let absolute = if let Some(rest) = raw.strip_prefix("//") {
+            format!("https://{rest}")
+        } else if lowered.starts_with("https://") {
+            raw.to_string()
+        } else if lowered.starts_with("http://") {
+            format!("https://{}", raw.get("http://".len()..)?)
+        } else {
+            let base = base.trim().trim_end_matches('/');
+            if base.is_empty() {
+                // Without an origin a relative path points at nothing usable.
+                return None;
+            }
+            format!("{base}/{}", raw.trim_start_matches('/'))
+        };
+        let absolute = absolute.trim();
+        if absolute.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let authority = absolute
+            .strip_prefix("https://")?
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("");
+        if authority.is_empty() || !authority.contains('.') || authority.contains('@') {
+            return None;
+        }
+        (!is_placeholder(absolute)).then(|| absolute.to_string())
+    }
+
+    /// Whether a cover URL points at generic "no cover" artwork.
+    pub fn is_placeholder(url: &str) -> bool {
+        let path = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .to_ascii_lowercase();
+        PLACEHOLDER_MARKERS
+            .iter()
+            .any(|marker| path.contains(marker))
+    }
+}
+
 pub mod http {
     /// Fetch one URL as text. Native uses its own HTTP client; the browser host routes through
     /// the Taishan fetch proxy. Browser headers are deployment-configured in the proxy.
@@ -226,5 +316,74 @@ pub mod http {
             let _ = headers;
             crate::wasm::http_get(url)
         }
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::cover::{is_placeholder, resolve};
+
+    const SITE: &str = "https://www.example.com";
+
+    #[test]
+    fn relative_covers_resolve_against_the_source_origin() {
+        assert_eq!(
+            resolve(SITE, Some("/uploads/cover.jpg")).as_deref(),
+            Some("https://www.example.com/uploads/cover.jpg")
+        );
+        assert_eq!(
+            resolve(SITE, Some("images/cover.jpg")).as_deref(),
+            Some("https://www.example.com/images/cover.jpg")
+        );
+        assert_eq!(
+            resolve(SITE, Some("//cdn.example.net/cover.webp")).as_deref(),
+            Some("https://cdn.example.net/cover.webp")
+        );
+    }
+
+    #[test]
+    fn plain_http_is_upgraded_to_https() {
+        assert_eq!(
+            resolve(SITE, Some("http://cdn.example.net/cover.jpg")).as_deref(),
+            Some("https://cdn.example.net/cover.jpg")
+        );
+        assert_eq!(
+            resolve(SITE, Some("HTTP://cdn.example.net/cover.jpg")).as_deref(),
+            Some("https://cdn.example.net/cover.jpg")
+        );
+    }
+
+    #[test]
+    fn badges_placeholders_and_non_image_schemes_are_rejected() {
+        assert_eq!(resolve(SITE, Some("data:image/svg+xml;base64,AAAA")), None);
+        assert_eq!(resolve(SITE, Some("blob:https://x/abc")), None);
+        assert_eq!(resolve(SITE, Some("javascript:alert(1)")), None);
+        assert_eq!(resolve(SITE, Some("  ")), None);
+        assert_eq!(resolve(SITE, None), None);
+        assert_eq!(resolve(SITE, Some("/theme/placeholder.png")), None);
+        assert_eq!(
+            resolve(SITE, Some("/static/cover-not-available.webp")).as_deref(),
+            None
+        );
+        assert_eq!(resolve(SITE, Some("/static/default-cover.png")).as_deref(), None);
+        assert!(is_placeholder("https://cdn.example.net/placeholder.jpg"));
+        assert!(!is_placeholder(
+            "https://cdn.example.net/uploads/real-cover.jpg"
+        ));
+    }
+
+    #[test]
+    fn an_empty_base_accepts_only_absolute_covers() {
+        assert_eq!(resolve("", Some("/uploads/cover.jpg")), None);
+        assert_eq!(
+            resolve("", Some("https://cdn.example.net/cover.jpg")).as_deref(),
+            Some("https://cdn.example.net/cover.jpg")
+        );
+        assert_eq!(resolve("", Some("https://")), None);
+        assert_eq!(resolve("", Some("https://user:pass@example.com/x.jpg")), None);
+        assert_eq!(
+            resolve("", Some("https://cdn.example.net/two words.jpg")),
+            None
+        );
     }
 }

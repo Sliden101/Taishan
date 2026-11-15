@@ -6,13 +6,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rune::{Image, ImageCache, Waker};
+use taishan_plugin_api::cover;
+
+/// A cache key: the same URL can need different request headers per source, and a failure for
+/// one source must not hide another source's working cover.
+type Key = (String, String);
+
+fn key(source: &str, url: &str) -> Key {
+    (source.to_string(), url.to_string())
+}
 
 #[derive(Default)]
 pub(crate) struct CoverCache {
     cache: Option<Arc<ImageCache>>,
-    images: BTreeMap<String, Image>,
-    pending: BTreeSet<String>,
-    failed: BTreeSet<String>,
+    images: BTreeMap<Key, Image>,
+    pending: BTreeSet<Key>,
+    failed: BTreeSet<Key>,
     #[cfg(not(target_arch = "wasm32"))]
     jobs: Option<std::sync::mpsc::Sender<CoverJob>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -21,13 +30,22 @@ pub(crate) struct CoverCache {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct CoverJob {
+    source: String,
     url: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 struct CoverDone {
+    source: String,
     url: String,
     image: Option<Image>,
+}
+
+/// Normalize a cover URL before it reaches the fetcher: absolute HTTPS only, and never placeholder
+/// artwork. Plugin answers are already normalized by the plugin API, but stored references and
+/// older plugin versions can still carry a relative path, an `http://` URL, or a `data:` badge.
+pub(crate) fn sanitize_cover(url: Option<&str>) -> Option<String> {
+    cover::resolve("", url)
 }
 
 impl CoverCache {
@@ -47,10 +65,11 @@ impl CoverCache {
                 .name("taishan-covers".into())
                 .spawn(move || {
                     while let Ok(job) = job_rx.recv() {
-                        let image = fetch_cover(&job.url)
+                        let image = fetch_cover(&job.source, &job.url)
                             .ok()
                             .map(|bytes| worker_cache.load(bytes));
                         let _ = done_tx.send(CoverDone {
+                            source: job.source,
                             url: job.url,
                             image,
                         });
@@ -73,37 +92,45 @@ impl CoverCache {
         size: f32,
         scale: f32,
     ) -> Option<Image> {
-        let url = url.trim();
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            return None;
-        }
-        if let Some(image) = self.images.get(url) {
+        let url = sanitize_cover(Some(url))?;
+        let key = key(source, &url);
+        if let Some(image) = self.images.get(&key) {
+            if image.error().is_some() {
+                // The bytes downloaded but did not decode. Treat it as failed so the gradient
+                // stays and the broken handle is never treated as a cached cover.
+                self.images.remove(&key);
+                self.failed.insert(key);
+                return None;
+            }
             return Some(image.clone());
         }
-        if self.pending.contains(url) || self.failed.contains(url) {
+        if self.pending.contains(&key) || self.failed.contains(&key) {
             return None;
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let cache = self.cache.as_ref()?;
-            let url = crate::web_config::cover_proxy_url(source, url)?;
+            let cache = self.cache.as_ref()?.clone();
+            let url = crate::web_config::cover_proxy_url(source, &url)?;
             let image = cache.url(&url, size, scale);
-            self.images.insert(url, image.clone());
+            // Key by the raw cover URL: the proxy URL is an implementation detail, and keying by
+            // it would make every view build request the same image again.
+            self.images.insert(key, image.clone());
             Some(image)
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (source, size, scale);
-            let jobs = self.jobs.as_ref()?;
-            self.pending.insert(url.to_string());
+            let _ = (size, scale);
+            let jobs = self.jobs.as_ref()?.clone();
+            self.pending.insert(key.clone());
             if jobs
                 .send(CoverJob {
-                    url: url.to_string(),
+                    source: source.to_string(),
+                    url,
                 })
                 .is_err()
             {
-                self.pending.remove(url);
-                self.failed.insert(url.to_string());
+                self.pending.remove(&key);
+                self.failed.insert(key);
             }
             None
         }
@@ -122,14 +149,15 @@ impl CoverCache {
                 }
             }
             for event in done {
-                self.pending.remove(&event.url);
+                let key = key(&event.source, &event.url);
+                self.pending.remove(&key);
                 match event.image {
-                    Some(image) => {
-                        self.images.insert(event.url, image);
+                    Some(image) if image.error().is_none() => {
+                        self.images.insert(key, image);
                         changed = true;
                     }
-                    None => {
-                        self.failed.insert(event.url);
+                    _ => {
+                        self.failed.insert(key);
                     }
                 }
             }
@@ -143,7 +171,7 @@ impl CoverCache {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_cover(url: &str) -> Result<Vec<u8>, String> {
+fn fetch_cover(source: &str, url: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
     use std::time::Duration;
 
@@ -155,19 +183,25 @@ fn fetch_cover(url: &str) -> Result<Vec<u8>, String> {
              (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         )
         .build();
-    let response = agent
-        .get(url)
-        .set(
-            "Accept",
-            "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-        )
+    let mut request = agent.get(url).set(
+        "Accept",
+        "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+    );
+    for (name, value) in cover_headers(source) {
+        request = request.set(name, value);
+    }
+    let response = request
         .call()
         .map_err(|e| format!("Cover request failed: {e}"))?;
     let content_type = response
         .header("content-type")
         .unwrap_or("")
         .to_ascii_lowercase();
-    if content_type.starts_with("text/") {
+    if content_type.starts_with("text/")
+        || content_type.starts_with("application/json")
+        || content_type.starts_with("application/xml")
+        || content_type.starts_with("application/xhtml")
+    {
         return Err(format!("Cover returned {content_type} instead of an image"));
     }
     let mut bytes = Vec::new();
@@ -182,5 +216,180 @@ fn fetch_cover(url: &str) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Cover is larger than 8 MiB".into());
     }
+    if !looks_like_image(&bytes) {
+        return Err("Cover response was not an image".into());
+    }
     Ok(bytes)
+}
+
+/// Request headers a source's cover host expects. Every native request already carries a desktop
+/// browser user agent; these mirror the headers the source plugin itself sends, and the first entry
+/// is required: `img.novelhi.com` answers 403 without the site referer.
+#[cfg(not(target_arch = "wasm32"))]
+fn cover_headers(source: &str) -> &'static [(&'static str, &'static str)] {
+    match source {
+        "novelhi" => &[("Referer", "https://novelhi.com/")],
+        "asurascans" => &[
+            ("Referer", "https://asurascans.com/"),
+            ("Origin", "https://asurascans.com"),
+        ],
+        "novelbin" => &[
+            ("Referer", "https://novelbin.xyz/"),
+            ("Origin", "https://novelbin.xyz"),
+        ],
+        "novelbuddy" => &[("Referer", "https://novelbuddy.me/")],
+        "scribblehub" => &[("Referer", "https://www.scribblehub.com/")],
+        "royalroad" => &[("Referer", "https://www.royalroad.com/")],
+        _ => &[],
+    }
+}
+
+/// Whether the downloaded bytes start with a known image signature. Servers answer a missing cover
+/// with an HTML or XML error page often enough that the content type alone is not trustworthy.
+#[cfg(not(target_arch = "wasm32"))]
+fn looks_like_image(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(b"BM")
+        || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00])
+    {
+        return true;
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return true;
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        if matches!(
+            &bytes[8..12],
+            b"avif" | b"avis" | b"heic" | b"heix" | b"hevc" | b"mif1"
+        ) {
+            return true;
+        }
+    }
+    let head = &bytes[..bytes.len().min(512)];
+    let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    let text = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let text = text.trim_start();
+    text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg"))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_urls_are_normalized_before_fetching() {
+        assert_eq!(
+            sanitize_cover(Some("http://cdn.example.com/cover.jpg")).as_deref(),
+            Some("https://cdn.example.com/cover.jpg")
+        );
+        assert_eq!(
+            sanitize_cover(Some("https://cdn.example.com/cover.webp")).as_deref(),
+            Some("https://cdn.example.com/cover.webp")
+        );
+        assert_eq!(sanitize_cover(Some("/relative/cover.jpg")), None);
+        assert_eq!(sanitize_cover(Some("data:image/svg+xml;base64,AAAA")), None);
+        assert_eq!(
+            sanitize_cover(Some("https://cdn.example.com/cover-not-available.png")),
+            None
+        );
+    }
+
+    #[test]
+    fn unusable_cover_urls_never_enter_the_image_cache() {
+        let mut cache = CoverCache::default();
+        for url in [
+            "",
+            "   ",
+            "/relative/cover.jpg",
+            "data:image/png;base64,AAAA",
+            "https://cdn.example.com/placeholder.png",
+        ] {
+            assert!(
+                cache.image("novelhall", url, 48.0, 1.0).is_none(),
+                "{url} must not be fetched"
+            );
+        }
+        assert!(cache.images.is_empty());
+        assert!(cache.pending.is_empty());
+        assert!(cache.failed.is_empty());
+    }
+
+    #[test]
+    fn sources_that_gate_hotlinks_get_their_headers() {
+        assert!(cover_headers("novelhi").contains(&("Referer", "https://novelhi.com/")));
+        assert!(
+            !cover_headers("asianhobbyist")
+                .iter()
+                .any(|(name, _)| *name == "Referer")
+        );
+        assert!(cover_headers("novelhall").is_empty());
+        assert!(cover_headers("skythewoodtranslations").is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires network access to cover hosts"]
+    fn gated_cover_hosts_accept_the_source_request() {
+        // img.novelhi.com rejects clients without a browser user agent and gates some requests
+        // on the site referer, which `cover_headers` supplies for this source.
+        const NOVELHI_COVER: &str = "https://img.novelhi.com/cover/1262260612777097636.webp";
+        let bytes = fetch_cover("novelhi", NOVELHI_COVER).expect("NovelHi cover");
+        assert!(looks_like_image(&bytes));
+
+        // cdn.asurascans.com rejects clients without a desktop user agent.
+        const ASURA_COVER: &str =
+            "https://cdn.asurascans.com/asura-images/covers/cyberpunk-chivalry.aa4e9a.webp";
+        let bytes = fetch_cover("asurascans", ASURA_COVER).expect("Asura Scans cover");
+        assert!(looks_like_image(&bytes));
+    }
+
+    #[test]
+    #[ignore = "requires network access to cover hosts"]
+    fn a_native_cover_download_decodes_into_a_usable_image() {
+        let mut cache = CoverCache::default();
+        cache.init(std::sync::Arc::new(|| {}));
+        const URL: &str = "https://img.novelhi.com/cover/1262260612777097636.webp";
+
+        assert!(
+            cache.image("novelhi", URL, 96.0, 2.0).is_none(),
+            "the first call schedules the download"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut image = None;
+        while std::time::Instant::now() < deadline {
+            cache.poll();
+            if let Some(found) = cache.image("novelhi", URL, 96.0, 2.0) {
+                image = Some(found);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let image = image.expect("the downloaded cover becomes available");
+        let [width, height] = image.wait().expect("the cover decodes");
+        assert!(width > 0 && height > 0);
+        assert!(!cache.failed.contains(&key("novelhi", URL)));
+    }
+
+    #[test]
+    fn error_pages_are_not_accepted_as_images() {
+        assert!(!looks_like_image(
+            b"<!doctype html><html><body>Just a moment...</body></html>"
+        ));
+        assert!(!looks_like_image(
+            br#"<?xml version="1.0"?><Error><Code>AccessDenied</Code></Error>"#
+        ));
+        assert!(!looks_like_image(br#"{"ok":false}"#));
+        assert!(looks_like_image(b"\xFF\xD8\xFF\xE0\x00\x10JFIF"));
+        assert!(looks_like_image(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"));
+        assert!(looks_like_image(b"GIF89a"));
+        assert!(looks_like_image(b"RIFF\x10\x00\x00\x00WEBPVP8 "));
+        assert!(looks_like_image(
+            b"\x00\x00\x00\x20ftypavif\x00\x00\x00\x00"
+        ));
+        assert!(looks_like_image(
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+        ));
+    }
 }

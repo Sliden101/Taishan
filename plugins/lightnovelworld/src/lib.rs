@@ -22,7 +22,7 @@ use scraper::{CaseSensitivity, ElementRef, Html, Selector};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer};
 use taishan_plugin_api::http::get_with_headers;
-use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, SourcePage};
+use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, SourcePage, cover};
 
 const SITE: &str = "https://lightnovelworld.org";
 const CHAPTER_PAGE_SIZE: u32 = 500;
@@ -349,18 +349,10 @@ fn chapter_url(path: &str) -> Result<String, String> {
     Ok(format!("{SITE}/novel/{slug}/chapter/{number}/"))
 }
 
+/// Covers come from the search API and the page's `.novel-cover` image, both of which can be
+/// relative or served over plain HTTP.
 fn absolute_url(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if raw.starts_with("https://") || raw.starts_with("http://") {
-        Some(raw.to_string())
-    } else if let Some(rest) = raw.strip_prefix("//") {
-        Some(format!("https://{rest}"))
-    } else {
-        Some(format!("{SITE}/{}", raw.trim_start_matches('/')))
-    }
+    cover::resolve(SITE, Some(raw))
 }
 
 fn popular_url(page: u32, latest: bool) -> String {
