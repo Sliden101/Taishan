@@ -83,11 +83,12 @@ currently lands answers without invoking its waker.
 
 ## Deployment
 
-Create the `taishan` Pages project once, then:
+The `taishan-reader` Cloudflare Pages project is Git-connected to `web-dist/` and deploys on
+pushes that change that directory. Manual fallback:
 
 ```sh
-cd target/web-release
-../../worker/node_modules/.bin/wrangler pages deploy . --project-name taishan --branch main --commit-dirty=true
+cd web-dist
+../../worker/node_modules/.bin/wrangler pages deploy . --project-name taishan-reader --branch main --commit-dirty=true
 ```
 
 The Worker must allow the Pages origin in `WEB_ORIGINS`.
