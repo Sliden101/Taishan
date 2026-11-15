@@ -162,3 +162,52 @@ pub(crate) fn reader_icon_button(label: &str, key: &str, p: Paint, on: fn(&mut S
                 .color(p.t.text),
         )
 }
+
+pub(crate) fn chapter_nav_button(
+    label: &str,
+    glyph: &str,
+    key: &str,
+    p: Paint,
+    enabled: bool,
+    on: impl Fn(&mut State) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .w(50.0)
+        .h(44.0)
+        .center()
+        .radius(radius::MD)
+        .fill(p.t.control_track.alpha(if enabled { 0.12 } else { 0.05 }))
+        .hover(if enabled {
+            p.t.hover
+        } else {
+            p.t.control_track.alpha(0.05)
+        })
+        .press(if enabled {
+            p.t.press
+        } else {
+            p.t.control_track.alpha(0.05)
+        })
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .focusable(enabled)
+        .disabled(!enabled)
+        .on_press(move |s: &mut State| {
+            if enabled {
+                on(s);
+            }
+        })
+        .child(
+            text(glyph)
+                .font(TextStyle::new(24.0, 500.0))
+                .color(if enabled {
+                    p.t.text
+                } else {
+                    p.t.text_secondary
+                }),
+        )
+}

@@ -1231,6 +1231,82 @@ esac
 
 #[cfg(unix)]
 #[test]
+fn reader_chapter_buttons_navigate_and_disable_at_bounds() {
+    let dir = TempDir::new("reader-nav");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    open_fixture_source(&mut rt);
+    tap(&mut rt, "source-item-0");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+    tap(&mut rt, "source-start");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceReader));
+    assert_eq!(rt.state.source.reader.as_ref().unwrap().chapter_index, 0);
+
+    let (next, _) = rt
+        .presented("source-next-chapter")
+        .expect("next chapter button");
+    assert!(next[3] >= 40.0, "next chapter is a touch target: {next:?}");
+    let (prev, _) = rt
+        .presented("source-prev-chapter")
+        .expect("previous chapter button");
+    assert!(
+        prev[3] >= 40.0,
+        "previous chapter is a touch target: {prev:?}"
+    );
+
+    let focusable = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element `{key}`"))
+            .focusable
+    };
+    assert!(
+        !focusable(&rt, "source-prev-chapter"),
+        "previous is disabled on the first chapter"
+    );
+    assert!(
+        focusable(&rt, "source-next-chapter"),
+        "next is enabled on the first chapter"
+    );
+
+    tap(&mut rt, "source-next-chapter");
+    assert!(
+        pump_until(&mut rt, Duration::from_secs(5), |s| {
+            s.source
+                .reader
+                .as_ref()
+                .is_some_and(|r| r.chapter_index == 1)
+        }),
+        "next opens the following chapter"
+    );
+    assert!(
+        focusable(&rt, "source-prev-chapter"),
+        "previous is enabled on the last loaded chapter"
+    );
+    assert!(
+        !focusable(&rt, "source-next-chapter"),
+        "next is disabled on the last loaded chapter"
+    );
+
+    tap(&mut rt, "source-prev-chapter");
+    assert!(
+        pump_until(&mut rt, Duration::from_secs(5), |s| {
+            s.source
+                .reader
+                .as_ref()
+                .is_some_and(|r| r.chapter_index == 0)
+        }),
+        "previous opens the preceding chapter"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn source_novel_membership_is_explicit_and_keeps_progress() {
     let dir = TempDir::new("source-membership");
     let mut rt = runtime(State::new(

@@ -2049,6 +2049,33 @@ fn scene_source_novel(s: &mut State) {
     s.screen = Screen::SourceNovel;
 }
 
+fn scene_source_reader(s: &mut State) {
+    scene_source_novel(s);
+    let Some(novel) = s.source.novel.as_ref() else {
+        return;
+    };
+    let index = 3;
+    let Some(chapter) = novel
+        .chapters
+        .get(index)
+        .map(|chapter| chapter.name.clone())
+    else {
+        return;
+    };
+    s.source.reader = Some(SourceReaderView {
+        key: novel.key.clone(),
+        novel_title: novel.meta.name.clone(),
+        chapter_index: index,
+        chapter_title: chapter,
+        paragraphs: vec![
+            "The road had been gone for three days before the map noticed.".into(),
+            "Mira walked until the hills flattened, then until they did not. The paper in her coat whispered against its folds, still certain of a country that had stopped answering.".into(),
+            "At dusk she found a signpost with no sign and a bench with no road. She sat, because the bench asked nothing of her.".into(),
+        ],
+    });
+    s.screen = Screen::SourceReader;
+}
+
 fn scene_source_novel_added(s: &mut State) {
     scene_source_novel(s);
     if let Some(novel) = s.source.novel.as_ref() {
@@ -2080,6 +2107,7 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
         ("source-browse", scene_source_browse),
         ("source-novel", scene_source_novel),
         ("source-novel-added", scene_source_novel_added),
+        ("source-reader", scene_source_reader),
         ("offline", scene_offline),
     ]
 }

@@ -172,47 +172,59 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                     },
                 )),
         );
+    let can_prev = reader.chapter_index > 0;
+    let can_next = reader.chapter_index + 1 < count;
     let bottom = row()
         .w_full()
-        .h(46.0)
-        .px(if p.mobile { 12.0 } else { 20.0 })
-        .gap(16.0)
+        .h(if p.mobile { 56.0 } else { 58.0 })
+        .px(if p.mobile { 8.0 } else { 14.0 })
+        .gap(10.0)
         .center_y()
         .fill(p.paper)
-        .child(
-            el().key("source-progress-track")
-                .grow(1.0)
-                .h(3.0)
-                .radius(1.5)
-                .fill(p.t.control_off)
-                .child(
-                    el().w_full()
-                        .h(3.0)
-                        .radius(1.5)
-                        .fill(p.accent)
-                        .origin(0.0, 0.5)
-                        .live_scale(&live_bar),
-                ),
-        )
-        .child(
-            text(if s.source.loading {
-                "Loading…".into()
-            } else {
-                format!("Chapter {} of {}", reader.chapter_index + 1, count)
-            })
-            .font(TextStyle::new(10.5, 450.0))
-            .color(p.t.text_secondary),
-        )
-        .child(quiet_button(
-            "←",
+        .child(chapter_nav_button(
+            "Previous chapter",
+            "‹",
             "source-prev-chapter",
             p,
+            can_prev,
             |s: &mut State| s.source_step_chapter(-1),
         ))
-        .child(quiet_button(
-            "→",
+        .child(
+            col()
+                .grow(1.0)
+                .gap(5.0)
+                .items_center()
+                .child(
+                    el().key("source-progress-track")
+                        .w_full()
+                        .h(3.0)
+                        .radius(1.5)
+                        .fill(p.t.control_off)
+                        .child(
+                            el().w_full()
+                                .h(3.0)
+                                .radius(1.5)
+                                .fill(p.accent)
+                                .origin(0.0, 0.5)
+                                .live_scale(&live_bar),
+                        ),
+                )
+                .child(
+                    text(if s.source.loading {
+                        "Loading…".into()
+                    } else {
+                        format!("Chapter {} of {}", reader.chapter_index + 1, count)
+                    })
+                    .font(TextStyle::new(10.5, 450.0))
+                    .color(p.t.text_secondary),
+                ),
+        )
+        .child(chapter_nav_button(
+            "Next chapter",
+            "›",
             "source-next-chapter",
             p,
+            can_next,
             |s: &mut State| s.source_step_chapter(1),
         ));
     col()
