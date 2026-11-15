@@ -6,6 +6,17 @@ executed in the browser; browser sources are WebAssembly modules running in a We
 
 ## Build
 
+The web target depends on the sibling `../rune` checkout. Prepare it once, then install the wasm
+target and the wasm-bindgen CLI version pinned by `Cargo.lock`:
+
+```sh
+scripts/ci-rune.sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+```
+
+Development build:
+
 ```sh
 nix-shell --run 'PATH="$HOME/.cargo/bin:$PATH" scripts/web-build-taishan.sh --dev'
 python3 -m http.server 8000 -d target/web

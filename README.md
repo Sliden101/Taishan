@@ -28,6 +28,8 @@ Rust source plugins. Built with [Rune](https://github.com/anomalyco/rune).
 ## Requirements
 
 - Rust 1.99.1 (pinned by `rust-toolchain.toml`)
+- A sibling Rune checkout at `../rune`; `scripts/ci-rune.sh` creates it from the pinned commit and
+  applies `patches/rune-touch-fling.patch`
 - Linux: `libxkbcommon` and `libwayland-client` development packages
 - NixOS: use the included `shell.nix`
 - A Vulkan-capable GPU or a software Vulkan driver
@@ -37,6 +39,7 @@ Rust source plugins. Built with [Rune](https://github.com/anomalyco/rune).
 ```sh
 git clone <repository-url> taishan
 cd taishan
+scripts/ci-rune.sh
 cargo build --release -p taishan
 ```
 
@@ -68,6 +71,9 @@ https://taishan.barei.cc/sources/plugins.min.json#asurascans
 Build the web target locally with:
 
 ```sh
+scripts/ci-rune.sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
 nix-shell --run 'PATH="$HOME/.cargo/bin:$PATH" scripts/web-build-taishan.sh --dev'
 python3 -m http.server 8000 -d target/web
 ```
