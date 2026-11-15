@@ -1,3 +1,4 @@
+use crate::net::DEFAULT_SYNC_URL;
 use crate::prelude::*;
 use crate::ui::*;
 
@@ -46,7 +47,7 @@ pub(crate) fn auth_screen(s: &State, p: Paint) -> El {
         .radius(radius::MD)
         .fill(p.t.control_track)
         .color(p.t.text)
-        .placeholder("http://127.0.0.1:8787", p.t.text_secondary)
+        .placeholder(DEFAULT_SYNC_URL, p.t.text_secondary)
         .on_edit(|s: &mut State| &mut s.auth.server);
 
     let field = |label: &str, input: El| {
@@ -142,7 +143,7 @@ pub(crate) fn auth_screen(s: &State, p: Paint) -> El {
 
     let host = s.auth.server.text.trim();
     let host = if host.is_empty() {
-        "127.0.0.1:8787"
+        DEFAULT_SYNC_URL.trim_start_matches("https://")
     } else {
         host
     };

@@ -77,7 +77,7 @@ Deployment (`pnpm deploy`) does not launch `workerd`.
 6. In Taishan, use the deployed URL, for example:
 
    ```text
-   https://taishan-sync.<your-subdomain>.workers.dev
+   https://taishan-sync.barei.cc
    ```
 
 The Rust client supports HTTPS, so no proxy is needed.

@@ -1914,7 +1914,7 @@ fn scene_source_novel_added(s: &mut State) {
 
 fn scene_offline(s: &mut State) {
     scene_library(s);
-    s.sync_state = SyncState::Error("Could not reach 127.0.0.1:8787".into());
+    s.sync_state = SyncState::Error(format!("Could not reach {}", crate::net::DEFAULT_SYNC_URL));
 }
 
 pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {

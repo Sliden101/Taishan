@@ -139,7 +139,7 @@ to the plugin's stdin and reads one JSON response from stdout. The SDK and wire 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `TAISHAN_DATA_DIR` | platform data dir under `dev.taishan.reader` | profile folder |
-| `TAISHAN_SYNC_URL` | `http://127.0.0.1:8787` | default sync server on the sign-in form |
+| `TAISHAN_SYNC_URL` | `https://taishan-sync.barei.cc` | default sync server on the sign-in form |
 | `TAISHAN_DEVICE_NAME` | `$HOSTNAME` or `This device` | device name recorded with progress |
 | `TAISHAN_SYNC_ADDR` | `127.0.0.1:8787` | `taishan-sync` listen address |
 | `TAISHAN_SYNC_DATA` | `taishan-sync.json` | `taishan-sync` account database |

@@ -26,7 +26,7 @@ The wrapper runs Rune's `web-build.sh`, installs the page shell and fonts, and c
 
 ```js
 window.TAISHAN_CONFIG = {
-  syncUrl: "https://taishan-sync.chessplayz11.workers.dev",
+  syncUrl: "https://taishan-sync.barei.cc",
   indexUrl: "https://taishan-ckw.pages.dev/sources/index.json"
 };
 ```

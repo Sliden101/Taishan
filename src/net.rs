@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{hex, unhex};
 
-pub const DEFAULT_SYNC_URL: &str = "http://127.0.0.1:8787";
+pub const DEFAULT_SYNC_URL: &str = "https://taishan-sync.barei.cc";
 
 pub fn default_sync_url() -> String {
     #[cfg(target_arch = "wasm32")]
@@ -304,6 +304,11 @@ fn http_post(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_to_the_hosted_sync() {
+        assert_eq!(DEFAULT_SYNC_URL, "https://taishan-sync.barei.cc");
+    }
 
     #[test]
     fn normalizes_server_addresses() {
