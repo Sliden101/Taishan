@@ -78,35 +78,34 @@ nix-shell --run 'PATH="$HOME/.cargo/bin:$PATH" scripts/web-build-taishan.sh --de
 python3 -m http.server 8000 -d target/web
 ```
 
+The deployed reader is the committed `web-dist/` directory, served by the `taishan-reader`
+Cloudflare Pages project. Rebuild it after changing the app:
+
+```sh
+scripts/update-web-dist.sh
+```
+
 See [`web/README.md`](web/README.md) for runtime configuration and deployment.
 
 ### Deploy from GitHub
 
-`.github/workflows/ci.yml` runs the Rust and Worker checks on every push and pull request. On
-`main`, and on manual dispatch, it deploys only the reader:
+`.github/workflows/ci.yml` runs the Rust and Worker checks on every push and pull request.
 
-- builds the wasm reader against upstream Rune plus `patches/rune-touch-fling.patch`;
-- deploys the `taishan` Pages project, served at `taishan.barei.cc`.
+The reader is deployed by the Git-connected Cloudflare Pages project `taishan-reader`. It serves
+the committed `web-dist/` directory at `taishan.barei.cc`; run `scripts/update-web-dist.sh` before
+committing app changes. The project only builds `web-dist/` and has preview deployments disabled.
 
-The sync Worker and curated source index are deployed separately:
+The sync Worker and curated source index are separate Cloudflare projects:
 
 ```sh
 cd worker && pnpm db:migrate:remote && pnpm deploy
 cd worker && pnpm catalog:deploy
 ```
 
-Add these repository secrets under **Settings → Secrets and variables → Actions**:
-
-| Secret | Value |
-| --- | --- |
-| `CLOUDFLARE_API_TOKEN` | Cloudflare API token with Pages permissions for the reader deployment |
-| `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account ID |
-
 The custom domains are one-time Cloudflare configuration, not part of the build:
-`taishan.barei.cc` is a Pages custom domain on project `taishan`, and
+`taishan.barei.cc` is a Pages custom domain on project `taishan-reader`, and
 `taishan-sync.barei.cc` is a Workers custom domain on `taishan-sync`. The source index remains on
-its Pages project at `https://taishan-sources.pages.dev/sources.min.json`. The reader deployment
-preserves these domains.
+its Pages project at `https://taishan-sources.pages.dev/sources.min.json`.
 
 ## Run
 

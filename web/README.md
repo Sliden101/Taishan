@@ -28,6 +28,13 @@ Release:
 nix-shell --run 'PATH="$HOME/.cargo/bin:$PATH" scripts/web-build-taishan.sh --out target/web-release'
 ```
 
+The production reader is the committed `web-dist/` directory. Cloudflare Pages project
+`taishan-reader` serves it at `taishan.barei.cc`; rebuild and commit it after app changes:
+
+```sh
+scripts/update-web-dist.sh
+```
+
 The wrapper runs Rune's `web-build.sh`, installs the page shell and fonts, and copies
 `web/sources/` beside the app.
 
