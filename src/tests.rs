@@ -337,6 +337,53 @@ fn library_offers_source_cards_and_find_sources() {
     assert_eq!(rt.state.screen, Screen::Discover);
 }
 
+
+#[test]
+fn phone_touch_scroll_settles_like_a_browser() {
+    let dir = TempDir::new("touch-momentum");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.screen = Screen::Library;
+    for i in 0..18 {
+        let key = format!("fixture-{i}");
+        rt.state.profile.source_refs.insert(
+            key.clone(),
+            SourceRef {
+                key,
+                plugin_id: "fixture".into(),
+                path: String::new(),
+                title: format!("Story {i}"),
+                in_library: true,
+                added_at: i as u64,
+                ..SourceRef::default()
+            },
+        );
+    }
+    rt.set_viewport((390.0, 844.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let (x, y) = rt.find("library-scroll").expect("phone library scroll");
+    let before = rt.state.scroll.borrow().offset;
+
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for i in 1..=5 {
+        rt.touch(1, rune::TouchPhase::Moved, x, y - i as f32 * 24.0, i as f64 * 0.01);
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y - 120.0, 0.055);
+    rt.frame(1.0 / 60.0);
+    let lifted = rt.state.scroll.borrow().offset;
+    assert!(lifted > before + 100.0, "the finger moved the list: {before} -> {lifted}");
+
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let coasted = rt.state.scroll.borrow().offset;
+    assert!(coasted > lifted, "the lift coasts: {lifted} -> {coasted}");
+    assert!(
+        coasted - lifted < 900.0,
+        "a phone flick settles like a browser, not a long trackpad coast: {coasted} after {lifted}"
+    );
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn wheel_scrolling_coasts_after_the_gesture() {

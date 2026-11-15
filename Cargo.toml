@@ -32,7 +32,8 @@ name = "taishan-catalog"
 path = "src/bin/taishan-catalog.rs"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b" }
+# The local Rune checkout carries the touch-scroll physics this app tunes.
+rune = { path = "../rune/crates/rune" }
 taishan-plugin-api = { path = "plugin-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

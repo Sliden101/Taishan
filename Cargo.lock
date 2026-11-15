@@ -2901,7 +2901,6 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b#3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2982,12 +2981,10 @@ dependencies = [
 [[package]]
 name = "rune-motion"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b#3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b"
 
 [[package]]
 name = "rune-staging"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b#3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b"
 dependencies = [
  "wgpu",
 ]
@@ -2995,7 +2992,6 @@ dependencies = [
 [[package]]
 name = "rune-taffy"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b#3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b"
 dependencies = [
  "taffy",
 ]
