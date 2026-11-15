@@ -76,9 +76,11 @@ See [`web/README.md`](web/README.md) for runtime configuration and deployment.
 ### Deploy from GitHub
 
 `.github/workflows/ci.yml` runs the Rust and Worker checks on every push and pull request. On
-`main`, and on manual dispatch, it also deploys both production services:
+`main`, and on manual dispatch, it also deploys all three production surfaces:
 
 - applies the D1 migrations and deploys the `taishan-sync` Worker;
+- builds and validates the curated source index, deploys the `taishan-sources` Pages project,
+  then smoke-checks the served index;
 - builds the wasm reader against upstream Rune plus `patches/rune-touch-fling.patch`, then
   deploys the `taishan` Pages project.
 
@@ -91,8 +93,9 @@ Add these repository secrets under **Settings → Secrets and variables → Acti
 
 The custom domains are one-time Cloudflare configuration, not part of the build:
 `taishan.barei.cc` is a Pages custom domain on project `taishan`, and
-`taishan-sync.barei.cc` is a Workers custom domain on `taishan-sync`. Deploying from CI preserves
-both domains.
+`taishan-sync.barei.cc` is a Workers custom domain on `taishan-sync`. The source index remains on
+its Pages project at `https://taishan-sources.pages.dev/sources.min.json`. Deploying from CI
+preserves these domains.
 
 ## Run
 

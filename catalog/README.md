@@ -58,7 +58,8 @@ nix-shell --run 'cd worker && pnpm run catalog:deploy'
 ```
 
 The script builds, validates, deploys, and then fetches the production index with
-`catalog:smoke` to check the served schema and links. Preview deployments use:
+`catalog:smoke` to check the served schema and links. GitHub Actions runs the same
+`catalog:deploy` flow on `main` using the repository's Cloudflare secrets. Preview deployments use:
 
 ```sh
 nix-shell --run 'cd worker && pnpm run catalog:deploy:preview'
