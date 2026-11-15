@@ -27,7 +27,7 @@ The wrapper runs Rune's `web-build.sh`, installs the page shell and fonts, and c
 ```js
 window.TAISHAN_CONFIG = {
   syncUrl: "https://taishan-sync.barei.cc",
-  indexUrl: "https://taishan-ckw.pages.dev/sources/index.json"
+  indexUrl: "https://taishan.barei.cc/sources/index.json"
 };
 ```
 
@@ -40,7 +40,7 @@ shown by Discover.
 deployed site with:
 
 ```text
-https://taishan-ckw.pages.dev/sources/plugins.min.json#asurascans
+https://taishan.barei.cc/sources/plugins.min.json#asurascans
 ```
 
 The Worker allowlist and source-specific headers are configured in `worker/wrangler.jsonc`.

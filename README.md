@@ -52,7 +52,7 @@ nix-shell shell.nix --run 'cargo build --release -p taishan'
 The Rune web reader is deployed at:
 
 ```text
-https://taishan-ckw.pages.dev
+https://taishan.barei.cc
 ```
 
 It uses the Cloudflare Worker for accounts and sync, and the authenticated fetch proxy for
@@ -61,7 +61,7 @@ browser sources. A WebGPU-capable browser is required.
 Install the deployed Asura Scans web source from **Discover sources → Add a source link**:
 
 ```text
-https://taishan-ckw.pages.dev/sources/plugins.min.json#asurascans
+https://taishan.barei.cc/sources/plugins.min.json#asurascans
 ```
 
 Build the web target locally with:
