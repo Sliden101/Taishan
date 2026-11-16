@@ -519,7 +519,7 @@ fn wheel_scrolling_coasts_after_the_gesture() {
     rt.frame(0.0);
     let (x, y) = rt.find("library-scroll").expect("library scroll");
     let before = rt.state.scroll.borrow().offset;
-    rt.wheel_event(WheelEvent::new(0.0, -120.0).at(x, y));
+    rt.wheel_event(WheelEvent::new(0.0, -12.0).precise(true).at(x, y));
     for _ in 0..2 {
         rt.frame(1.0 / 60.0);
     }
@@ -538,6 +538,66 @@ fn wheel_scrolling_coasts_after_the_gesture() {
     rt.frame(1.0 / 60.0);
     let coasted = rt.state.scroll.borrow().offset;
     assert!(coasted > after, "the coast continues: {after} -> {coasted}");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn notched_wheel_scrolls_one_native_step_without_coasting() {
+    let dir = TempDir::new("wheel-notch");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.screen = Screen::Library;
+    for i in 0..18 {
+        let key = format!("fixture-{i}");
+        rt.state.profile.source_refs.insert(
+            key.clone(),
+            SourceRef {
+                key,
+                plugin_id: "fixture".into(),
+                path: String::new(),
+                title: format!("Story {i}"),
+                in_library: true,
+                added_at: i as u64,
+                ..SourceRef::default()
+            },
+        );
+    }
+    rt.invalidate();
+    rt.frame(0.0);
+    let (x, y) = rt.find("library-scroll").expect("library scroll");
+    let before = rt.state.scroll.borrow().offset;
+    rt.wheel_event(WheelEvent::new(0.0, -40.0).at(x, y));
+    rt.frame(1.0 / 60.0);
+    let after = rt.state.scroll.borrow().offset;
+    assert!(
+        (after - before - 40.0).abs() < 0.01,
+        "one notch moves one native step: {before} -> {after}"
+    );
+    assert!(
+        !rt.state.scroll.borrow().coasting,
+        "a notched wheel does not synthesize momentum"
+    );
+
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        (rt.state.scroll.borrow().offset - after).abs() < 0.01,
+        "the notch does not coast after release"
+    );
+
+    // Browser wheel events are pixel-precise even for a notched mouse.
+    let before = rt.state.scroll.borrow().offset;
+    rt.wheel_event(WheelEvent::new(0.0, -100.0).precise(true).at(x, y));
+    rt.frame(1.0 / 60.0);
+    let after = rt.state.scroll.borrow().offset;
+    assert!(
+        (after - before - 100.0).abs() < 0.01,
+        "a large precise delta moves one native step: {before} -> {after}"
+    );
+    assert!(
+        !rt.state.scroll.borrow().coasting,
+        "a large precise delta does not synthesize momentum"
+    );
 }
 
 #[cfg(unix)]

@@ -354,12 +354,17 @@ impl State {
         state
     }
 
-    /// Wheel scrolling with a short native-feeling coast after the wheel stops. Rune already
-    /// coasts on macOS through the system's momentum events; elsewhere winit reports no
-    /// momentum, so the app supplies it.
+    /// Point-precise wheel scrolling with a short native-feeling coast after the gesture stops.
+    /// Rune already coasts on macOS through the system's momentum events and applies notched
+    /// mouse-wheel steps 1:1 everywhere else. Supplying momentum for those steps made one notch
+    /// travel much farther than the platform's own scroll, so the app only synthesizes a coast
+    /// for small, precise trackpad deltas off macOS. Browser wheel events are pixel-precise even
+    /// for a notched mouse, so a large precise delta is treated as a notch too.
     fn kinetic_wheel(&mut self, key: &str, ev: WheelEvent, tx: &mut Tx) -> bool {
+        let notched = !ev.precise || ev.dy.abs() >= 40.0;
         if cfg!(target_os = "macos")
             || ev.momentum
+            || notched
             || ev.dy == 0.0
             || !ev.dy.is_finite()
             || ev.mods.cmd
@@ -378,10 +383,9 @@ impl State {
             k.last_wheel = 0.0;
         }
         let dt = ((now - k.last_wheel) / 1_000.0).clamp(0.004, 0.05) as f32;
-        let cap = if ev.precise { 2_400.0 } else { 900.0 };
-        let scale = if ev.precise { 1.0 } else { 0.45 };
+        let cap = 2_400.0;
         let delta = -ev.dy;
-        let velocity = (delta / dt * scale).clamp(-cap, cap);
+        let velocity = (delta / dt).clamp(-cap, cap);
         if k.last_wheel == 0.0 || (k.velocity != 0.0 && k.velocity.signum() != velocity.signum()) {
             k.velocity = velocity;
         } else {
