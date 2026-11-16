@@ -47,7 +47,7 @@ use crate::plugins::{
 use crate::progress::ago;
 use crate::screens::{auth_screen, shell, source_reader};
 use crate::source_index::SourceIndex;
-use crate::store::{Profile, Progress, SourceChapterRef, SourceRef, Store, now_ms};
+use crate::store::{Profile, Progress, SourceChapterRef, SourceRef, Store, ThemeMode, now_ms};
 use crate::ui::paint;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +55,7 @@ pub enum Screen {
     Auth,
     Library,
     Account,
+    Settings,
     Discover,
     SourceBrowse,
     SourceNovel,
@@ -237,9 +238,10 @@ pub struct State {
 impl State {
     pub fn new(store: Store, server: Option<String>) -> State {
         let (mut profile, warning) = store.load();
+        let theme_mode_missing = profile.theme_mode.is_none();
         profile.ensure_identity();
         let removed_seeded = profile.remove_seeded_data();
-        let mut dirty = removed_seeded;
+        let mut dirty = removed_seeded || theme_mode_missing;
         // Older profiles predate shelf sync and the cached chapter count. Give existing members a
         // stable membership timestamp (old enough to lose to a later remote removal) and derive
         // the count from whatever chapter list is already cached.
@@ -1717,6 +1719,13 @@ impl State {
         }
     }
 
+    fn set_theme_mode(&mut self, mode: ThemeMode) {
+        if self.profile.theme_mode() != mode || !self.profile.theme_set {
+            self.profile.set_theme_mode(mode);
+            self.persist();
+        }
+    }
+
     fn sign_out(&mut self) {
         self.profile.username = None;
         self.profile.token = None;
@@ -1925,7 +1934,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // truth. Crossing 760 pt re-runs the view, so resizing the window lands on the phone
     // layout and back again without restarting.
     let [width, height] = cx.layout_size("app").unwrap_or([1180.0, 780.0]);
-    let p = paint(s.profile.dark, width, height, cx.env().scale);
+    let dark = s.profile.theme_mode().resolve(cx.system_dark());
+    let p = paint(dark, width, height, cx.env().scale);
     cx.reduced_motion(false);
     let body = match s.screen {
         Screen::Auth => auth_screen(s, p),
@@ -1993,6 +2003,18 @@ fn scene_library_sources(s: &mut State) {
 fn scene_account(s: &mut State) {
     scene_library(s);
     s.screen = Screen::Account;
+}
+
+fn scene_settings(s: &mut State) {
+    scene_library(s);
+    s.screen = Screen::Settings;
+}
+
+fn scene_settings_light(s: &mut State) {
+    scene_settings(s);
+    s.profile.theme_mode = Some(ThemeMode::Light);
+    s.profile.theme_set = true;
+    s.profile.dark = false;
 }
 
 fn scene_discover(s: &mut State) {
@@ -2261,6 +2283,8 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
         ("library-list", scene_library_list),
         ("library-sources", scene_library_sources),
         ("account", scene_account),
+        ("settings", scene_settings),
+        ("settings-light", scene_settings_light),
         ("discover", scene_discover),
         ("source-browse", scene_source_browse),
         ("source-novel", scene_source_novel),

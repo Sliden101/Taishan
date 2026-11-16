@@ -165,7 +165,7 @@ pub(crate) fn reader_glyph_button(
     icon: &'static rune::Icon,
     key: &str,
     p: Paint,
-    on: fn(&mut State),
+    on: impl Fn(&mut State) + 'static,
 ) -> El {
     el().key(key)
         .role("button")

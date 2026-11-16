@@ -8,6 +8,8 @@
 - Eleven bundled web sources published through the reader domain. The browser build requires WebGPU.
 - Eleven English source ports are in `plugins/`; every one also builds as a browser wasm source.
   The deployed web curated index lists all eleven.
+- A Settings screen with System/Light/Dark appearance and mirrored library view/sort/filter
+  controls.
 - Library grid/list switching, sort/filter, continue reading, and cover-cache pruning.
 - Per-chapter read state, chapter search, bulk mark-read, and source-level sort/filter/latest
   preferences.

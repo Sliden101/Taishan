@@ -55,6 +55,25 @@ pub enum LibraryFilter {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    System,
+    Light,
+    #[default]
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn resolve(self, system_dark: bool) -> bool {
+        match self {
+            ThemeMode::System => system_dark,
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SourceSort {
     #[default]
     Source,
@@ -141,6 +160,9 @@ pub struct Profile {
     /// Whether the reader has chosen a theme. Before the first choice, Taishan starts dark.
     #[serde(default)]
     pub theme_set: bool,
+    /// Missing on profiles written before theme modes existed; `theme_set`/`dark` migrate it.
+    #[serde(default)]
+    pub theme_mode: Option<ThemeMode>,
     #[serde(default = "default_font_scale")]
     pub font_scale: f32,
     #[serde(default)]
@@ -187,6 +209,7 @@ impl Default for Profile {
             device_name: String::new(),
             dark: true,
             theme_set: false,
+            theme_mode: None,
             font_scale: 1.0,
             progress: BTreeMap::new(),
             library_view: LibraryView::default(),
@@ -216,6 +239,27 @@ impl Profile {
         if self.server.trim().is_empty() {
             self.server = DEFAULT_SYNC_URL.to_string();
         }
+        if self.theme_mode.is_none() {
+            self.theme_mode = Some(if self.theme_set && !self.dark {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            });
+        }
+    }
+
+    pub fn theme_mode(&self) -> ThemeMode {
+        self.theme_mode.unwrap_or(if self.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        })
+    }
+
+    pub fn set_theme_mode(&mut self, mode: ThemeMode) {
+        self.theme_mode = Some(mode);
+        self.theme_set = true;
+        self.dark = mode.resolve(self.dark);
     }
 
     pub fn signed_in(&self) -> bool {

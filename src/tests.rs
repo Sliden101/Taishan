@@ -2736,6 +2736,124 @@ fn library_view_sort_filter_and_continue_rail_persist() {
     );
 }
 
+#[test]
+fn theme_mode_resolves_system_and_explicit_choices() {
+    assert!(!ThemeMode::System.resolve(false));
+    assert!(ThemeMode::System.resolve(true));
+    assert!(!ThemeMode::Light.resolve(true));
+    assert!(ThemeMode::Dark.resolve(false));
+}
+
+#[test]
+fn legacy_theme_choice_migrates_to_a_theme_mode() {
+    let dir = TempDir::new("legacy-theme");
+    let legacy = serde_json::json!({
+        "dark": false,
+        "theme_set": true
+    });
+    std::fs::write(
+        Store::at(dir.path()).path(),
+        serde_json::to_vec_pretty(&legacy).unwrap(),
+    )
+    .expect("write legacy profile");
+
+    let state = State::new(Store::at(dir.path()), None);
+    assert_eq!(state.profile.theme_mode(), ThemeMode::Light);
+    assert!(!state.profile.dark);
+}
+
+#[test]
+fn settings_theme_and_library_controls_persist() {
+    let dir = TempDir::new("settings");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state.screen = Screen::Settings;
+    rt.set_viewport((1180.0, 1000.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert!(rt.find("settings-theme-system").is_some());
+    tap(&mut rt, "settings-theme-light");
+    assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Light);
+    assert!(!rt.state.profile.dark);
+
+    tap(&mut rt, "settings-theme-system");
+    assert_eq!(rt.state.profile.theme_mode(), ThemeMode::System);
+    tap(&mut rt, "settings-theme-dark");
+    assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Dark);
+    assert!(rt.state.profile.dark);
+
+    tap(&mut rt, "settings-view-list");
+    assert_eq!(
+        rt.state.profile.library_view,
+        crate::store::LibraryView::List
+    );
+    tap(&mut rt, "settings-sort-title");
+    assert_eq!(
+        rt.state.profile.library_sort,
+        crate::store::LibrarySort::Title
+    );
+    tap(&mut rt, "settings-filter-reading");
+    assert_eq!(
+        rt.state.profile.library_filter,
+        crate::store::LibraryFilter::Reading
+    );
+
+    let before = rt.state.profile.font_scale;
+    tap(&mut rt, "settings-font-up");
+    assert!(rt.state.profile.font_scale > before);
+    drop(rt);
+
+    let reopened = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    assert_eq!(reopened.state.profile.theme_mode(), ThemeMode::Dark);
+    assert_eq!(
+        reopened.state.profile.library_view,
+        crate::store::LibraryView::List
+    );
+    assert_eq!(
+        reopened.state.profile.library_sort,
+        crate::store::LibrarySort::Title
+    );
+    assert_eq!(
+        reopened.state.profile.library_filter,
+        crate::store::LibraryFilter::Reading
+    );
+}
+
+#[test]
+fn account_theme_switch_sets_an_explicit_mode() {
+    let dir = TempDir::new("account-theme");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.screen = Screen::Account;
+    rt.set_viewport((1180.0, 900.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    tap(&mut rt, "prefs-theme");
+    assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Light);
+    assert!(!rt.state.profile.dark);
+    tap(&mut rt, "prefs-theme");
+    assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Dark);
+    assert!(rt.state.profile.dark);
+}
+
+#[test]
+fn settings_is_reachable_from_the_phone_header() {
+    let dir = TempDir::new("settings-phone");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.set_viewport((390.0, 844.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "header-settings");
+    assert_eq!(rt.state.screen, Screen::Settings);
+    assert!(rt.find("settings-scroll").is_some());
+}
+
 #[cfg(unix)]
 #[test]
 fn chapter_search_bulk_mark_read_and_opening_mark_read_state() {

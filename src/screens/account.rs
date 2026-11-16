@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::store::ThemeMode;
 use crate::ui::*;
 
 pub(crate) fn account(s: &State, p: Paint) -> El {
@@ -102,12 +103,15 @@ pub(crate) fn account(s: &State, p: Paint) -> El {
                 .child(switch(
                     "prefs-theme",
                     "Dark reader",
-                    s.profile.dark,
+                    p.dark,
                     p,
-                    |s: &mut State| {
-                        s.profile.dark = !s.profile.dark;
-                        s.profile.theme_set = true;
-                        s.persist();
+                    {
+                        let target = if p.dark {
+                            ThemeMode::Light
+                        } else {
+                            ThemeMode::Dark
+                        };
+                        move |s: &mut State| s.set_theme_mode(target)
                     },
                 )),
         )

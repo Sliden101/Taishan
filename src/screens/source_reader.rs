@@ -3,6 +3,7 @@ use std::cell::Cell;
 use rune::{Live, Spring};
 
 use crate::prelude::*;
+use crate::store::ThemeMode;
 use crate::ui::*;
 
 pub(crate) fn source_reader(s: &State, p: Paint) -> El {
@@ -200,10 +201,13 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                     if p.dark { &SUN } else { &MOON },
                     "source-theme",
                     p,
-                    |s: &mut State| {
-                        s.profile.dark = !s.profile.dark;
-                        s.profile.theme_set = true;
-                        s.persist();
+                    {
+                        let target = if p.dark {
+                            ThemeMode::Light
+                        } else {
+                            ThemeMode::Dark
+                        };
+                        move |s: &mut State| s.set_theme_mode(target)
                     },
                 )),
         );

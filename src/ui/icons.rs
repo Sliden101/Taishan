@@ -73,6 +73,12 @@ pub(crate) static DISCOVER: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M10.4 5.6 9.2 9.2 5.6 10.4 6.8 6.8z" fill="currentColor"/>"#,
 };
 
+pub(crate) static SETTINGS: Icon = Icon {
+    name: "taishan-settings",
+    view: 16.0,
+    body: r#"<path d="M3 5h10M3 11h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="6" cy="5" r="1.7" fill="currentColor"/><circle cx="10" cy="11" r="1.7" fill="currentColor"/>"#,
+};
+
 pub(crate) static ACCOUNT: Icon = Icon {
     name: "taishan-account",
     view: 16.0,

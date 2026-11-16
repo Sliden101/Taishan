@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use crate::screens::{account, discover, library, source_browse, source_novel, source_reader};
+use crate::screens::{account, discover, library, settings, source_browse, source_novel, source_reader};
 use crate::ui::*;
 
 pub(crate) fn shell(s: &State, p: Paint) -> El {
@@ -40,6 +40,7 @@ fn mobile_header(s: &State, p: Paint) -> El {
     let (title, leading) = match s.screen {
         Screen::Library => ("My library".to_string(), None),
         Screen::Account => ("Account & sync".to_string(), None),
+        Screen::Settings => ("Settings".to_string(), None),
         Screen::Discover => ("Discover sources".to_string(), None),
         Screen::SourceBrowse => (
             s.source
@@ -99,6 +100,13 @@ fn mobile_header(s: &State, p: Paint) -> El {
         .center_y()
         .fill(p.t.bg)
         .child(left)
+        .child(reader_glyph_button(
+            "Settings",
+            &SETTINGS,
+            "header-settings",
+            p,
+            |s: &mut State| s.screen = Screen::Settings,
+        ))
         .child(dot)
         .child(avatar_button(s, p))
 }
@@ -107,6 +115,7 @@ fn mobile_body(s: &State, p: Paint) -> El {
     let body = match s.screen {
         Screen::Library => library(s, p),
         Screen::Account => account(s, p),
+        Screen::Settings => settings(s, p),
         Screen::Discover => discover(s, p),
         Screen::SourceBrowse => source_browse(s, p),
         Screen::SourceNovel => source_novel(s, p),
@@ -254,6 +263,13 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
         s.screen == Screen::Account,
         p,
         |s: &mut State| s.screen = Screen::Account,
+    ));
+    nav = nav.child(nav_row(
+        "Settings",
+        "nav-settings",
+        s.screen == Screen::Settings,
+        p,
+        |s: &mut State| s.screen = Screen::Settings,
     ));
 
     let account = if signed_in {
@@ -403,6 +419,7 @@ pub(crate) fn main(s: &State, p: Paint) -> El {
                 s.screen = Screen::Library
             })),
         ),
+        Screen::Settings => ("Settings".to_string(), None),
         Screen::Discover => ("Discover sources".to_string(), None),
         Screen::SourceBrowse => (
             s.source
@@ -467,6 +484,7 @@ pub(crate) fn main(s: &State, p: Paint) -> El {
     let body = match s.screen {
         Screen::Library => library(s, p),
         Screen::Account => account(s, p),
+        Screen::Settings => settings(s, p),
         Screen::Discover => discover(s, p),
         Screen::SourceBrowse => source_browse(s, p),
         Screen::SourceNovel => source_novel(s, p),
