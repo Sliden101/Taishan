@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  bootBytes,
+  pickSlowest,
+  summarizeRun,
+  wasmSummary,
+} from './web-perf.mjs';
+
+test('bootBytes counts only boot assets', () => {
+  const requests = [
+    { url: 'https://taishan.barei.cc/', encodedDataLength: 100 },
+    { url: 'https://taishan.barei.cc/config.js', encodedDataLength: 20 },
+    { url: 'https://taishan.barei.cc/app.js?v=abc', encodedDataLength: 200 },
+    { url: 'https://taishan.barei.cc/snippets/rune/bridge.js', encodedDataLength: 300 },
+    { url: 'https://taishan.barei.cc/app_bg.wasm', encodedDataLength: 4000 },
+    { url: 'https://taishan.barei.cc/Inter-Regular.ttf', encodedDataLength: 500 },
+    { url: 'https://taishan.barei.cc/sources/index.json', encodedDataLength: 600 },
+  ];
+
+  assert.equal(bootBytes(requests), 4620);
+});
+
+test('wasmSummary distinguishes a cached module from a revalidation', () => {
+  assert.deepEqual(
+    wasmSummary([
+      {
+        url: 'https://taishan.barei.cc/app_bg.wasm',
+        status: 200,
+        encodedDataLength: 4953899,
+        fromDiskCache: true,
+      },
+    ]),
+    {
+      found: true,
+      status: 200,
+      bodyBytes: 4953899,
+      fromDiskCache: true,
+      fromPrefetchCache: false,
+      servedFromCache: false,
+      revalidated: false,
+    },
+  );
+
+  assert.deepEqual(
+    wasmSummary([
+      {
+        url: 'https://taishan.barei.cc/app_bg.wasm',
+        status: 304,
+        encodedDataLength: 0,
+        fromDiskCache: true,
+      },
+    ]),
+    {
+      found: true,
+      status: 304,
+      bodyBytes: 0,
+      fromDiskCache: true,
+      fromPrefetchCache: false,
+      servedFromCache: false,
+      revalidated: true,
+    },
+  );
+});
+
+test('summarizeRun reports the measured footprint without double-counting covers', () => {
+  const run = summarizeRun({
+    profile: 'desktop',
+    presentAtMs: 1234,
+    requests: [
+      { url: 'https://taishan.barei.cc/', encodedDataLength: 100 },
+      { url: 'https://taishan.barei.cc/app_bg.wasm', encodedDataLength: 4000, status: 200 },
+    ],
+    heap: { usedSize: 1000, totalSize: 2000 },
+    wasm: {
+      compileMs: 54,
+      initialBytes: 5570560,
+      memoryBytes: 10485760,
+    },
+    covers: { bitmaps: 3, decodedBytes: 6291456 },
+    gpu: { textureBytes: 8388608, bufferBytes: 1024 },
+  });
+
+  assert.equal(run.firstUsableFrameMs, 1234);
+  assert.equal(run.bootPayloadBytes, 4100);
+  assert.equal(run.wasm.bodyBytes, 4000);
+  assert.equal(run.wasmMemoryGrowthBytes, 4915200);
+  assert.equal(run.measuredFootprintBytes, 10486760);
+  assert.equal(run.decodedCoverBytes, 6291456);
+  assert.equal(run.gpuBytes, 8389632);
+});
+
+test('summarizeRun uses resource transfer size to identify a cached wasm body', () => {
+  const run = summarizeRun({
+    profile: 'desktop',
+    presentAtMs: 1800,
+    requests: [
+      { url: 'https://taishan.barei.cc/app_bg.wasm', encodedDataLength: 435, status: 200 },
+    ],
+    heap: { usedSize: 1000, totalSize: 2000 },
+    wasm: {
+      compileMs: 200,
+      transferBytes: 300,
+      encodedBodyBytes: 4959036,
+      initialBytes: 5570560,
+      memoryBytes: 10485760,
+    },
+    covers: { bitmaps: 0, decodedBytes: 0 },
+    gpu: { textureBytes: 0, bufferBytes: 0 },
+  });
+
+  assert.equal(run.wasm.bodyBytes, 300);
+  assert.equal(run.wasm.networkBodyBytes, 435);
+  assert.equal(run.wasm.encodedBodyBytes, 4959036);
+  assert.equal(run.wasm.servedFromCache, true);
+});
+
+test('pickSlowest identifies the slower profile by first usable frame', () => {
+  assert.equal(
+    pickSlowest([
+      { profile: 'desktop', cold: { firstUsableFrameMs: 12000 } },
+      { profile: 'phone', cold: { firstUsableFrameMs: 18000 } },
+    ]),
+    'phone',
+  );
+});

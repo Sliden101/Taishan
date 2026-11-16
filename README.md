@@ -94,6 +94,20 @@ That command also rebuilds every bundled wasm source with
 `scripts/build-web-sources.py` and regenerates `web/sources/plugins.min.json` and
 `web/sources/index.json`.
 
+### Performance baseline
+
+The dev-only web performance harness drives headless Chromium over CDP at 1.5 Mbps, 400 ms RTT,
+and 4× CPU throttling. It records the boot payload, first usable frame, warm-repeat wasm behavior,
+wasm heap growth, decoded-cover memory, and GPU allocation estimates:
+
+```sh
+node scripts/web-perf.mjs
+```
+
+It writes `target/web-perf/baseline.json` and `baseline.md`. Pass `--url` to measure a local
+build, `--profile` to seed a browser profile (for example, a 20-cover library), or `--out` to
+choose another directory. It adds no production telemetry.
+
 See [`web/README.md`](web/README.md) for runtime configuration and deployment.
 
 ### Deploy from GitHub
