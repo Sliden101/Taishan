@@ -9,6 +9,17 @@ while (($#)); do
     *) break ;;
   esac
 done
+opt=1
+for arg in "$@"; do
+  [[ $arg == --dev || $arg == --opt ]] && opt=0
+done
+if [[ $opt == 1 ]]; then
+  if ! command -v wasm-opt >/dev/null; then
+    echo "wasm-opt is required for the optimized web build; enter nix-shell or install binaryen." >&2
+    exit 2
+  fi
+  set -- "$@" --opt
+fi
 PATH="$HOME/.cargo/bin:$PATH" ../rune/scripts/web-build.sh taishan --out "$out" --no-html "$@"
 mkdir -p "$out"
 cp web/index.html "$out"/

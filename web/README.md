@@ -7,12 +7,13 @@ executed in the browser; browser sources are WebAssembly modules running in a We
 ## Build
 
 The web target depends on the sibling `../rune` checkout. Prepare it once, then install the wasm
-target and the wasm-bindgen CLI version pinned by `Cargo.lock`:
+target, the wasm-bindgen CLI version pinned by `Cargo.lock`, and Binaryen's `wasm-opt`:
 
 ```sh
 scripts/ci-rune.sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
+# wasm-opt comes from the nix-shell, or install Binaryen for your platform.
 ```
 
 Development build:

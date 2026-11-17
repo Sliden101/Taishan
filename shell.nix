@@ -1,6 +1,6 @@
 { pkgs ? import <nixpkgs> { } }:
 let
-  libs = with pkgs; [ libxkbcommon wayland vulkan-loader ];
+  libs = with pkgs; [ libxkbcommon wayland vulkan-loader binaryen ];
 in
 pkgs.mkShell {
   packages = libs;

@@ -32,8 +32,6 @@ name = "taishan-catalog"
 path = "src/bin/taishan-catalog.rs"
 
 [dependencies]
-# The local Rune checkout carries the touch-scroll physics this app tunes.
-rune = { path = "../rune/crates/rune" }
 taishan-plugin-api = { path = "plugin-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -45,9 +43,14 @@ getrandom = "0.3"
 base64 = "0.22"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The local Rune checkout carries the touch-scroll physics this app tunes.
+rune = { path = "../rune/crates/rune" }
 ureq = { version = "2.12", features = ["json"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# The web build keeps only what the browser reader uses. Native accessibility adapters, audio,
+# SVG rasterisation, D-Bus, Metal, and the WebGL fallback stay in the native profile.
+rune = { path = "../rune/crates/rune", default-features = false, features = ["embedded-fonts"] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
