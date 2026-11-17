@@ -111,6 +111,7 @@ export function summarizeRun({
       .filter((sample) => sample.value != null)
       .every((sample, index, values) => index === 0 || sample.value >= values[index - 1].value),
     measuredFootprintBytes: jsHeapUsedBytes + memoryBytes,
+    coverCache: coverCacheSummary(requests),
     requests: requests
       .map((request) => ({
         url: request.url,
@@ -120,6 +121,7 @@ export function summarizeRun({
         fromPrefetchCache: Boolean(request.fromPrefetchCache),
         servedFromCache: Boolean(request.servedFromCache),
         hasIfNoneMatch: Boolean(request.hasIfNoneMatch),
+        coverCache: request.coverCache ?? null,
       }))
       .sort((a, b) => a.url.localeCompare(b.url)),
   };
@@ -131,6 +133,31 @@ export function pickSlowest(runs) {
       ? run
       : slowest,
   ).profile;
+}
+
+function coverCacheSummary(requests) {
+  const covers = requests.filter((request) => request.url.includes("/api/cover"));
+  const latency = (request) =>
+    typeof request.responseAt === "number" && typeof request.startedAt === "number"
+      ? (request.responseAt - request.startedAt) * 1000
+      : null;
+  const average = (values) => {
+    const known = values.filter((value) => typeof value === "number");
+    return known.length
+      ? known.reduce((sum, value) => sum + value, 0) / known.length
+      : null;
+  };
+  return {
+    requests: covers.length,
+    hits: covers.filter((request) => request.coverCache === "hit").length,
+    misses: covers.filter((request) => request.coverCache === "miss").length,
+    hitLatencyMs: average(
+      covers.filter((request) => request.coverCache === "hit").map(latency),
+    ),
+    missLatencyMs: average(
+      covers.filter((request) => request.coverCache === "miss").map(latency),
+    ),
+  };
 }
 
 function isWasm(url) {
@@ -380,9 +407,15 @@ function attachNetwork(cdp, records) {
     const record = records.get(event.requestId);
     if (!record) return;
     record.status = event.response?.status ?? 0;
+    record.responseAt = event.timestamp;
     record.fromDiskCache = Boolean(event.response?.fromDiskCache);
     record.fromPrefetchCache = Boolean(event.response?.fromPrefetchCache);
     record.fromServiceWorker = Boolean(event.response?.fromServiceWorker);
+    const headers = event.response?.headers ?? {};
+    const cacheHeader = Object.keys(headers).find(
+      (key) => key.toLowerCase() === "x-taishan-cover-cache",
+    );
+    if (cacheHeader) record.coverCache = String(headers[cacheHeader]).toLowerCase();
   };
   const onFinished = (event) => {
     const record = records.get(event.requestId);
@@ -559,6 +592,11 @@ function formatMarkdown(report) {
     ...report.profiles.map(
       (run) =>
         `- **${run.profile}**: adapter requests cold ${run.cold.adapterRequests ?? '—'} · warm ${run.warm.adapterRequests ?? '—'}`,
+    ),
+    '',
+    ...report.profiles.map(
+      (run) =>
+        `- **${run.profile}**: cover cache hits/misses cold ${run.cold.coverCache.hits}/${run.cold.coverCache.misses} · warm ${run.warm.coverCache.hits}/${run.warm.coverCache.misses}`,
     ),
     '',
     'Covers live inside the wasm heap; `Covers` is a reported component, not added to `Wasm heap`.',

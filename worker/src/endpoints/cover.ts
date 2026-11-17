@@ -4,6 +4,10 @@ import type { AppContext } from "../types";
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const TIMEOUT_MS = 15_000;
+const CACHE_PATH = "/__taishan_cover_cache";
+const CACHE_VERSION = "v1";
+const CACHE_CONTROL = "public, max-age=86400";
+const CACHE_STATUS = "X-Taishan-Cover-Cache";
 
 export async function coverProxy(c: AppContext) {
   const source = (c.req.query("source") ?? "").trim();
@@ -28,6 +32,15 @@ export async function coverProxy(c: AppContext) {
     validateUrl(current, hosts);
   } catch (error) {
     return fail(c, 400, error instanceof Error ? error.message : "The cover URL is invalid");
+  }
+
+  const cacheKey = coverCacheKey(c.req.url, source, current.toString());
+  const cached = await cachedCover(cacheKey);
+  if (cached) {
+    return c.body(cached.bytes, 200, {
+      ...cached.headers,
+      [CACHE_STATUS]: "hit",
+    });
   }
 
   const controller = new AbortController();
@@ -65,10 +78,13 @@ export async function coverProxy(c: AppContext) {
       }
       const bytes = await readBytes(response);
       if (bytes === null) return fail(c, 413, "The cover is too large");
-      return c.body(bytes, 200, {
+      const headers = {
         "Content-Type": contentType,
-        "Cache-Control": "public, max-age=86400",
-      });
+        "Cache-Control": CACHE_CONTROL,
+        [CACHE_STATUS]: "miss",
+      };
+      await storeCover(cacheKey, bytes, contentType);
+      return c.body(bytes, 200, headers);
     }
     return fail(c, 502, "The cover redirected too many times");
   } catch (error) {
@@ -79,6 +95,51 @@ export async function coverProxy(c: AppContext) {
     return fail(c, 502, message);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function coverCacheKey(requestUrl: string, source: string, url: string): Request {
+  const key = new URL(CACHE_PATH, requestUrl);
+  key.searchParams.set("v", CACHE_VERSION);
+  key.searchParams.set("source", source);
+  key.searchParams.set("url", url);
+  return new Request(key.toString(), { method: "GET" });
+}
+
+async function cachedCover(
+  key: Request,
+): Promise<{ bytes: ArrayBuffer; headers: Record<string, string> } | null> {
+  try {
+    const response = await caches.default.match(key);
+    if (!response) return null;
+    return {
+      bytes: await response.arrayBuffer(),
+      headers: {
+        "Content-Type": response.headers.get("Content-Type") ?? "image/*",
+        "Cache-Control": CACHE_CONTROL,
+      },
+    };
+  } catch (error) {
+    console.error("taishan-cover-cache-read:", error);
+    return null;
+  }
+}
+
+async function storeCover(key: Request, bytes: ArrayBuffer, contentType: string): Promise<void> {
+  try {
+    await caches.default.put(
+      key,
+      new Response(bytes, {
+        status: 200,
+        headers: {
+          "Content-Type": contentType,
+          "Cache-Control": CACHE_CONTROL,
+        },
+      }),
+    );
+  } catch (error) {
+    // A cache write failure must not fail a usable cover response.
+    console.error("taishan-cover-cache-write:", error);
   }
 }
 

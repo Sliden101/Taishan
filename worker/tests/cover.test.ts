@@ -1,5 +1,5 @@
 import { SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const base = "https://taishan.test";
 
@@ -27,5 +27,96 @@ describe("cover proxy", () => {
   it("requires both a source and a URL", async () => {
     const missing = await SELF.fetch(`${base}/api/cover?source=asurascans`);
     expect(missing.status).toBe(400);
+  });
+});
+
+describe("cover cache", () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  function imageResponse() {
+    return new Response(png, {
+      status: 200,
+      headers: {
+        "content-type": "image/png",
+        "cache-control": "public, max-age=86400",
+      },
+    });
+  }
+
+  function unique(host = "cdn.asurascans.com") {
+    return `https://${host}/${crypto.randomUUID()}.png`;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("serves a cached cover without fetching upstream twice", async () => {
+    const upstream = unique();
+    const fetchMock = vi.fn(async () => imageResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    const request = (origin: string) =>
+      SELF.fetch(
+        `${base}/api/cover?source=asurascans&url=${encodeURIComponent(upstream)}`,
+        { headers: { Origin: origin } },
+      );
+
+    const first = await request("https://taishan.barei.cc");
+    expect(first.status).toBe(200);
+    expect(new Uint8Array(await first.arrayBuffer())).toEqual(png);
+    expect(first.headers.get("x-taishan-cover-cache")).toBe("miss");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const second = await request("http://localhost:8000");
+    expect(second.status).toBe(200);
+    expect(new Uint8Array(await second.arrayBuffer())).toEqual(png);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(second.headers.get("x-taishan-cover-cache")).toBe("hit");
+    expect(second.headers.get("access-control-allow-origin")).toBe(
+      "http://localhost:8000",
+    );
+    expect(second.headers.get("cache-control")).toBe("public, max-age=86400");
+  });
+
+  it("separates cache entries by source and URL", async () => {
+    const asura = unique();
+    const novelhi = unique("img.novelhi.com");
+    const fetchMock = vi.fn(async () => imageResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    const request = (source: string, url: string) =>
+      SELF.fetch(
+        `${base}/api/cover?source=${source}&url=${encodeURIComponent(url)}`,
+      );
+
+    expect((await request("asurascans", asura)).status).toBe(200);
+    expect((await request("asurascans", asura)).status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    expect((await request("novelhi", novelhi)).status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const other = unique();
+    expect((await request("asurascans", other)).status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not cache upstream failures", async () => {
+    const url = unique();
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response("nope", { status: 500 })
+        : imageResponse();
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const request = () =>
+      SELF.fetch(
+        `${base}/api/cover?source=asurascans&url=${encodeURIComponent(url)}`,
+      );
+
+    expect((await request()).status).toBe(502);
+    expect((await request()).status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
