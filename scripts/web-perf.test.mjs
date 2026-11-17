@@ -14,7 +14,7 @@ test('bootBytes counts only boot assets', () => {
     { url: 'https://taishan.barei.cc/config.js', encodedDataLength: 20 },
     { url: 'https://taishan.barei.cc/app.js?v=abc', encodedDataLength: 200 },
     { url: 'https://taishan.barei.cc/snippets/rune/bridge.js', encodedDataLength: 300 },
-    { url: 'https://taishan.barei.cc/app_bg.wasm', encodedDataLength: 4000 },
+    { url: 'https://taishan.barei.cc/app_bg.abcdef.wasm', encodedDataLength: 4000 },
     { url: 'https://taishan.barei.cc/Inter-Regular.ttf', encodedDataLength: 500 },
     { url: 'https://taishan.barei.cc/sources/index.json', encodedDataLength: 600 },
   ];
@@ -26,7 +26,7 @@ test('wasmSummary distinguishes a cached module from a revalidation', () => {
   assert.deepEqual(
     wasmSummary([
       {
-        url: 'https://taishan.barei.cc/app_bg.wasm',
+        url: 'https://taishan.barei.cc/app_bg.abcdef.wasm',
         status: 200,
         encodedDataLength: 4953899,
         fromDiskCache: true,
@@ -46,7 +46,7 @@ test('wasmSummary distinguishes a cached module from a revalidation', () => {
   assert.deepEqual(
     wasmSummary([
       {
-        url: 'https://taishan.barei.cc/app_bg.wasm',
+        url: 'https://taishan.barei.cc/app_bg.abcdef.wasm',
         status: 304,
         encodedDataLength: 0,
         fromDiskCache: true,
@@ -70,7 +70,7 @@ test('summarizeRun reports the measured footprint without double-counting covers
     presentAtMs: 1234,
     requests: [
       { url: 'https://taishan.barei.cc/', encodedDataLength: 100 },
-      { url: 'https://taishan.barei.cc/app_bg.wasm', encodedDataLength: 4000, status: 200 },
+      { url: 'https://taishan.barei.cc/app_bg.abcdef.wasm', encodedDataLength: 4000, status: 200 },
     ],
     heap: { usedSize: 1000, totalSize: 2000 },
     wasm: {
@@ -96,7 +96,7 @@ test('summarizeRun uses resource transfer size to identify a cached wasm body', 
     profile: 'desktop',
     presentAtMs: 1800,
     requests: [
-      { url: 'https://taishan.barei.cc/app_bg.wasm', encodedDataLength: 435, status: 200 },
+      { url: 'https://taishan.barei.cc/app_bg.abcdef.wasm', encodedDataLength: 435, status: 200 },
     ],
     heap: { usedSize: 1000, totalSize: 2000 },
     wasm: {

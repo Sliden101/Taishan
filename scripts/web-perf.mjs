@@ -101,6 +101,7 @@ export function summarizeRun({
     gpuTextureBytes: gpu.textureBytes ?? 0,
     gpuBufferBytes: gpu.bufferBytes ?? 0,
     gpuBytes: (gpu.textureBytes ?? 0) + (gpu.bufferBytes ?? 0),
+    adapterRequests: gpu.adapterRequests ?? null,
     measuredFootprintBytes: jsHeapUsedBytes + memoryBytes,
     requests: requests
       .map((request) => ({
@@ -125,7 +126,8 @@ export function pickSlowest(runs) {
 }
 
 function isWasm(url) {
-  return pathname(url).endsWith('/app_bg.wasm');
+  const path = pathname(url);
+  return path.includes('/app_bg.') && path.endsWith('.wasm');
 }
 
 function isBootAsset(url) {
@@ -135,7 +137,7 @@ function isBootAsset(url) {
     path === '/index.html' ||
     path === '/config.js' ||
     path.endsWith('/app.js') ||
-    path.endsWith('/app_bg.wasm') ||
+    (path.includes('/app_bg.') && path.endsWith('.wasm')) ||
     path.includes('/snippets/')
   );
 }
@@ -326,8 +328,8 @@ async function measure(cdp, { profile, url, cache, timeoutMs, settleMs, navigate
       readyMs: perf.wasmReadyMs,
       downloadMs: perf.wasmDownloadMs,
       streamBytes: perf.wasmStreamBytes,
-      transferBytes: resourceFor(perf.resources, 'app_bg.wasm')?.transferSize,
-      encodedBodyBytes: resourceFor(perf.resources, 'app_bg.wasm')?.encodedBodySize,
+      transferBytes: resourceFor(perf.resources, 'app_bg.')?.transferSize,
+      encodedBodyBytes: resourceFor(perf.resources, 'app_bg.')?.encodedBodySize,
       initialBytes: perf.wasmInitialBytes,
       memoryBytes: perf.wasmMemoryBytes,
     },
@@ -340,6 +342,7 @@ async function measure(cdp, { profile, url, cache, timeoutMs, settleMs, navigate
     gpu: {
       textureBytes: perf.gpuTextureBytes,
       bufferBytes: perf.gpuBufferBytes,
+      adapterRequests: perf.adapterRequests,
     },
   });
 }
@@ -532,6 +535,11 @@ function formatMarkdown(report) {
     ...report.profiles.map(
       (run) =>
         `- **${run.profile}**: ${run.warm.wasm.status || 'none'} · transfer ${bytes(run.warm.wasm.bodyBytes)} · network ${bytes(run.warm.wasm.networkBodyBytes ?? run.warm.wasm.bodyBytes)} · cache ${run.warm.wasm.servedFromCache} · revalidated ${run.warm.wasm.revalidated} · disk ${run.warm.wasm.fromDiskCache}`,
+    ),
+    '',
+    ...report.profiles.map(
+      (run) =>
+        `- **${run.profile}**: adapter requests cold ${run.cold.adapterRequests ?? '—'} · warm ${run.warm.adapterRequests ?? '—'}`,
     ),
     '',
     'Covers live inside the wasm heap; `Covers` is a reported component, not added to `Wasm heap`.',

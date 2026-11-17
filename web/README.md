@@ -40,7 +40,8 @@ The wrapper runs Rune's `web-build.sh`, installs the page shell and fonts, and c
 
 ## Configuration
 
-`web/config.js` sets `window.TAISHAN_CONFIG` before the wasm app starts:
+`web/config.js` is the deployment configuration source. The build inlines it into the page shell,
+so loading the reader does not make a parser-blocking config request:
 
 ```js
 window.TAISHAN_CONFIG = {
@@ -50,7 +51,8 @@ window.TAISHAN_CONFIG = {
 ```
 
 `syncUrl` is both the sync backend and the fetch-proxy origin. `indexUrl` is the curated index
-shown by Discover.
+shown by Discover. The build also content-hashes the wasm and emits an immutable cache rule for
+the hashed file; old hashed wasm files remain deployable for pages still holding an older app.js.
 
 ## Deployed sources
 

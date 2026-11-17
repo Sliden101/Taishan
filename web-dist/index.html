@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#151515">
+  <link rel="modulepreload" href="./app.js?v=989d035c12ff">
+  <link rel="preload" href="./app_bg.c37413076d5545c7.wasm" as="fetch" type="application/wasm" crossorigin="anonymous">
+  <link rel="preconnect" href="https://taishan-sync.barei.cc" crossorigin>
   <title>Taishan — web serial reader</title>
   <style>
     :root { color-scheme: dark; }
@@ -17,7 +20,13 @@
     .boot-card p { margin: 0; color: #b9b3ab; line-height: 1.5; }
     #unsupported { display: none; }
   </style>
-  <script src="./config.js"></script>
+  <script>
+// Deployment-time configuration. No secrets belong here.
+window.TAISHAN_CONFIG = {
+  syncUrl: "https://taishan-sync.barei.cc",
+  indexUrl: "https://taishan.barei.cc/sources/index.json"
+};
+</script>
 </head>
 <body>
   <div id="boot">
@@ -32,10 +41,18 @@
     const copy = document.getElementById('boot-copy');
     const unsupported = document.getElementById('unsupported');
     const title = document.getElementById('boot-title');
+    // The page probe and Rune's wgpu both ask for an adapter; cache the first request so
+    // Rune reuses it instead of creating a second one.
+    let adapterPromise;
+    if (navigator.gpu) {
+      const requestAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu);
+      navigator.gpu.requestAdapter = (...args) =>
+        (adapterPromise ??= requestAdapter(...args));
+    }
     async function hasAdapter() {
       if (!navigator.gpu) return false;
       try {
-        return !!(await navigator.gpu.requestAdapter());
+        return !!(await navigator.gpu.requestAdapter({ powerPreference: 'low-power' }));
       } catch (_) {
         return false;
       }
@@ -47,7 +64,7 @@
     } else {
       document.addEventListener('runepresent', () => { boot.hidden = true; }, { once: true });
       try {
-        const { default: init, start_web } = await import('./app.js?v=201eef0b9901');
+        const { default: init, start_web } = await import('./app.js?v=989d035c12ff');
         await init();
         await start_web();
       } catch (error) {

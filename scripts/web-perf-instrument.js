@@ -15,8 +15,17 @@
     decodedImageBytes: 0,
     gpuTextureBytes: 0,
     gpuBufferBytes: 0,
+    adapterRequests: 0,
     resources: [],
   });
+
+  if (navigator.gpu?.requestAdapter) {
+    const requestAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu);
+    navigator.gpu.requestAdapter = function (...args) {
+      perf.adapterRequests += 1;
+      return requestAdapter(...args);
+    };
+  }
 
   document.addEventListener(
     'runepresent',
@@ -197,6 +206,7 @@
     decodedImageBytes: perf.decodedImageBytes,
     gpuTextureBytes: perf.gpuTextureBytes,
     gpuBufferBytes: perf.gpuBufferBytes,
+    adapterRequests: perf.adapterRequests,
     resources: performance.getEntriesByType('resource').map((entry) => ({
       name: entry.name,
       transferSize: entry.transferSize,
