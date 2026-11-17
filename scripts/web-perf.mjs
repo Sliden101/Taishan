@@ -64,6 +64,7 @@ export function summarizeRun({
   wasm,
   covers,
   gpu,
+  progress = [],
 }) {
   const wasmInfo = { ...wasmSummary(requests) };
   if (typeof wasm.transferBytes === 'number') {
@@ -102,6 +103,11 @@ export function summarizeRun({
     gpuBufferBytes: gpu.bufferBytes ?? 0,
     gpuBytes: (gpu.textureBytes ?? 0) + (gpu.bufferBytes ?? 0),
     adapterRequests: gpu.adapterRequests ?? null,
+    progress,
+    progressReached100: progress.some((sample) => sample.value === 100),
+    progressMonotonic: progress
+      .filter((sample) => sample.value != null)
+      .every((sample, index, values) => index === 0 || sample.value >= values[index - 1].value),
     measuredFootprintBytes: jsHeapUsedBytes + memoryBytes,
     requests: requests
       .map((request) => ({
@@ -344,6 +350,7 @@ async function measure(cdp, { profile, url, cache, timeoutMs, settleMs, navigate
       bufferBytes: perf.gpuBufferBytes,
       adapterRequests: perf.adapterRequests,
     },
+    progress: perf.progress,
   });
 }
 

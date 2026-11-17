@@ -52,7 +52,7 @@ config = config_path.read_text()
 sync = re.search(r'syncUrl\s*:\s*"([^"]+)"', config)
 preload = [
     f'<link rel="modulepreload" href="./app.js?v={app_digest}">',
-    f'<link rel="preload" href="./{hashed_wasm.name}" as="fetch" type="application/wasm" crossorigin="anonymous">',
+    f'<link rel="preload" href="./{hashed_wasm.name}" as="fetch" type="application/wasm" data-wasm-bytes="{hashed_wasm.stat().st_size}" crossorigin="anonymous">',
 ]
 if sync:
     preload.append(f'<link rel="preconnect" href="{sync.group(1)}" crossorigin>')

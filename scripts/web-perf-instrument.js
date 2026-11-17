@@ -16,6 +16,7 @@
     gpuTextureBytes: 0,
     gpuBufferBytes: 0,
     adapterRequests: 0,
+    progress: [],
     resources: [],
   });
 
@@ -26,6 +27,29 @@
       return requestAdapter(...args);
     };
   }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    const bar = document.getElementById('boot-progress');
+    if (!bar) return;
+    let last = '';
+    const sample = () => {
+      const value = bar.getAttribute('aria-valuenow');
+      const state = bar.dataset.state ?? '';
+      const key = `${state}:${value}`;
+      if (key === last) return;
+      last = key;
+      perf.progress.push({
+        at: performance.now(),
+        state,
+        value: value == null ? null : Number(value),
+      });
+    };
+    new MutationObserver(sample).observe(bar, {
+      attributes: true,
+      attributeFilter: ['aria-valuenow', 'data-state'],
+    });
+    sample();
+  });
 
   document.addEventListener(
     'runepresent',
@@ -207,6 +231,7 @@
     gpuTextureBytes: perf.gpuTextureBytes,
     gpuBufferBytes: perf.gpuBufferBytes,
     adapterRequests: perf.adapterRequests,
+    progress: perf.progress,
     resources: performance.getEntriesByType('resource').map((entry) => ({
       name: entry.name,
       transferSize: entry.transferSize,

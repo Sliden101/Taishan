@@ -80,6 +80,12 @@ test('summarizeRun reports the measured footprint without double-counting covers
     },
     covers: { bitmaps: 3, decodedBytes: 6291456 },
     gpu: { textureBytes: 8388608, bufferBytes: 1024 },
+    progress: [
+      { at: 0, state: 'indeterminate', value: null },
+      { at: 10, state: 'determinate', value: 0 },
+      { at: 20, state: 'determinate', value: 50 },
+      { at: 30, state: 'determinate', value: 100 },
+    ],
   });
 
   assert.equal(run.firstUsableFrameMs, 1234);
@@ -89,6 +95,8 @@ test('summarizeRun reports the measured footprint without double-counting covers
   assert.equal(run.measuredFootprintBytes, 10486760);
   assert.equal(run.decodedCoverBytes, 6291456);
   assert.equal(run.gpuBytes, 8389632);
+  assert.equal(run.progressReached100, true);
+  assert.equal(run.progressMonotonic, true);
 });
 
 test('summarizeRun uses resource transfer size to identify a cached wasm body', () => {
