@@ -12,14 +12,39 @@ use taishan_plugin_api::cover;
 /// one source must not hide another source's working cover.
 type Key = (String, String);
 
+/// Decoded cover bytes kept for the shelf and story header. The wasm heap also holds Rune's
+/// glyph and image atlases, so this budget leaves room under the 32 MB tab-footprint gate.
+const COVER_BUDGET_BYTES: u64 = 20 * 1024 * 1024;
+/// A hard cap on the decoded cover's longest side. It stays above the device-pixel size of the
+/// cards and header while keeping a 20-cover shelf inside the tab-footprint gate.
+const COVER_MAX_SIDE_PX: f32 = 352.0;
+const MAX_FAILED: usize = 192;
+
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+fn cover_target(size_pt: f32, scale: f32) -> f32 {
+    (size_pt * 2.0)
+        .min(COVER_MAX_SIDE_PX / scale.max(0.1))
+        .max(1.0)
+}
+
 fn key(source: &str, url: &str) -> Key {
     (source.to_string(), url.to_string())
+}
+
+/// The RGBA bytes and mip chain an image retains. Rune keeps the full mip chain, about 4/3 of
+/// the base level; this is a byte-budget estimate, not a new allocation.
+fn decoded_bytes(image: &Image) -> u64 {
+    image.size().map_or(0, |[width, height]| {
+        u64::from(width) * u64::from(height) * 4 * 4 / 3
+    })
 }
 
 #[derive(Default)]
 pub(crate) struct CoverCache {
     cache: Option<Arc<ImageCache>>,
     images: BTreeMap<Key, Image>,
+    bytes: BTreeMap<Key, u64>,
+    total_bytes: u64,
     pending: BTreeSet<Key>,
     failed: BTreeSet<Key>,
     /// Last use order for the decoded and failed maps, so a long session can evict covers it no
@@ -99,12 +124,13 @@ impl CoverCache {
         let url = sanitize_cover(Some(url))?;
         let key = key(source, &url);
         if self.images.contains_key(&key) {
+            self.refresh(&key);
             self.touch(&key);
             let image = self.images.get(&key).expect("cover image");
             if image.error().is_some() {
                 // The bytes downloaded but did not decode. Treat it as failed so the gradient
                 // stays and the broken handle is never treated as a cached cover.
-                self.images.remove(&key);
+                self.remove(&key);
                 self.failed.insert(key);
                 return None;
             }
@@ -117,11 +143,13 @@ impl CoverCache {
         {
             let cache = self.cache.as_ref()?.clone();
             let url = crate::web_config::cover_proxy_url(source, &url)?;
-            let image = cache.url(&url, size, scale);
+            // Covers draw at `size` points; decode at twice that before readback so cards and
+            // the story header stay sharp without retaining a poster-sized source image. The
+            // 512-pixel cap keeps a full shelf under the tab-footprint budget.
+            let image = cache.url(&url, cover_target(size, scale), scale);
             // Key by the raw cover URL: the proxy URL is an implementation detail, and keying by
             // it would make every view build request the same image again.
-            self.images.insert(key.clone(), image.clone());
-            self.touch(&key);
+            self.insert(key.clone(), image.clone());
             Some(image)
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -160,8 +188,7 @@ impl CoverCache {
                 self.pending.remove(&key);
                 match event.image {
                     Some(image) if image.error().is_none() => {
-                        self.images.insert(key.clone(), image);
-                        self.touch(&key);
+                        self.insert(key.clone(), image);
                         changed = true;
                     }
                     _ => {
@@ -170,12 +197,14 @@ impl CoverCache {
                     }
                 }
             }
-            changed |= self.prune(192);
+            self.refresh_all();
+            changed |= self.prune();
             changed
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.prune(192)
+            self.refresh_all();
+            self.prune()
         }
     }
 }
@@ -186,11 +215,54 @@ impl CoverCache {
         self.used.insert(key.clone(), self.tick);
     }
 
-    /// Bound decoded and failed covers; least recently requested go first. Pending downloads stay
-    /// until they land, so a burst of newly visible cards is not cancelled.
-    fn prune(&mut self, max: usize) -> bool {
+    fn insert(&mut self, key: Key, image: Image) {
+        let bytes = decoded_bytes(&image);
+        if let Some(previous) = self.bytes.insert(key.clone(), bytes) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.images.insert(key.clone(), image);
+        self.touch(&key);
+    }
+
+    fn remove(&mut self, key: &Key) {
+        self.images.remove(key);
+        if let Some(bytes) = self.bytes.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(bytes);
+        }
+        self.used.remove(key);
+    }
+
+    fn refresh(&mut self, key: &Key) {
+        let Some(bytes) = self.images.get(key).map(decoded_bytes) else {
+            return;
+        };
+        if bytes == 0 {
+            return;
+        }
+        if let Some(previous) = self.bytes.insert(key.clone(), bytes) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+    }
+
+    fn refresh_all(&mut self) {
+        let keys = self.images.keys().cloned().collect::<Vec<_>>();
+        for key in keys {
+            self.refresh(&key);
+        }
+    }
+
+    /// Bound decoded covers by bytes and failed entries by count; least recently requested go
+    /// first. Pending downloads stay until they land, so a burst of newly visible cards is not
+    /// cancelled.
+    fn prune(&mut self) -> bool {
+        self.prune_to(COVER_BUDGET_BYTES)
+    }
+
+    fn prune_to(&mut self, budget: u64) -> bool {
         let mut changed = false;
-        while self.images.len() > max {
+        while self.total_bytes > budget {
             let Some(key) = self
                 .images
                 .keys()
@@ -199,11 +271,10 @@ impl CoverCache {
             else {
                 break;
             };
-            self.images.remove(&key);
-            self.used.remove(&key);
+            self.remove(&key);
             changed = true;
         }
-        while self.failed.len() > max {
+        while self.failed.len() > MAX_FAILED {
             let Some(key) = self
                 .failed
                 .iter()
@@ -420,6 +491,46 @@ mod tests {
         let [width, height] = image.wait().expect("the cover decodes");
         assert!(width > 0 && height > 0);
         assert!(!cache.failed.contains(&key("novelhi", URL)));
+    }
+
+    #[test]
+    fn cover_target_keeps_two_display_pixels_with_a_hard_cap() {
+        assert_eq!(cover_target(44.0, 2.0), 88.0);
+        assert_eq!(cover_target(96.0, 2.0), COVER_MAX_SIDE_PX / 2.0);
+        assert_eq!(cover_target(300.0, 1.0), COVER_MAX_SIDE_PX);
+        for (size, scale) in [(44.0, 2.0), (96.0, 2.0), (300.0, 1.0), (20.0, 3.0)] {
+            let px = (cover_target(size, scale) * scale).ceil();
+            assert!(px <= COVER_MAX_SIDE_PX);
+            assert!(px >= size * scale);
+        }
+    }
+
+    #[test]
+    fn byte_budget_evicts_the_least_recently_used_cover() {
+        let mut cache = CoverCache::default();
+        cache.init(Arc::new(|| {}));
+        let image_cache = cache.cache.as_ref().expect("image cache").clone();
+        let image = |fill: u8| {
+            let image = image_cache.rgba(4, 4, vec![fill; 4 * 4 * 4]);
+            image.wait().expect("test image");
+            image
+        };
+        let a = key("source", "https://cdn.example.com/a.jpg");
+        let b = key("source", "https://cdn.example.com/b.jpg");
+        let c = key("source", "https://cdn.example.com/c.jpg");
+        cache.insert(a.clone(), image(1));
+        cache.insert(b.clone(), image(2));
+        cache.insert(c.clone(), image(3));
+        let each = cache.bytes[&a];
+        assert!(each > 0);
+        assert_eq!(cache.total_bytes, each * 3);
+
+        cache.touch(&a);
+        assert!(cache.prune_to(each * 2));
+        assert!(cache.images.contains_key(&a), "recently used cover stays");
+        assert!(cache.images.contains_key(&c), "newest cover stays");
+        assert!(!cache.images.contains_key(&b), "least recently used cover goes");
+        assert_eq!(cache.total_bytes, each * 2);
     }
 
     #[test]

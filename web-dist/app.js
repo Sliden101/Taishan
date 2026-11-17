@@ -402,8 +402,8 @@ function __wbg_get_imports() {
             const ret = fetchBytes(getStringFromWasm0(arg0, arg1));
             return ret;
         },
-        __wbg_fetchImage_bb6de0b744177b66: function(arg0, arg1, arg2) {
-            const ret = fetchImage(getStringFromWasm0(arg0, arg1), arg2 >>> 0);
+        __wbg_fetchImage_15feeba1952f974e: function(arg0, arg1, arg2, arg3) {
+            const ret = fetchImage(getStringFromWasm0(arg0, arg1), arg2 >>> 0, arg3 >>> 0);
             return ret;
         },
         __wbg_fetch_21015a0a4570ab44: function(arg0, arg1, arg2, arg3) {
@@ -2738,7 +2738,7 @@ async function __wbg_init_once(module_or_path) {
     }
 
     if (module_or_path === undefined) {
-        module_or_path = new URL('app_bg.2d55023c825321bc.wasm', import.meta.url);
+        module_or_path = new URL('app_bg.3c26270f99b479e8.wasm', import.meta.url);
     }
     const imports = __wbg_get_imports();
 

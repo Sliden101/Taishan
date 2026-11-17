@@ -13,6 +13,8 @@
     decodedCoverBytes: 0,
     imageBitmaps: 0,
     decodedImageBytes: 0,
+    readbackBytes: 0,
+    readbackCalls: 0,
     gpuTextureBytes: 0,
     gpuBufferBytes: 0,
     adapterRequests: 0,
@@ -142,6 +144,21 @@
     };
   }
 
+  const wrapGetImageData = (proto) => {
+    if (!proto || typeof proto.getImageData !== 'function') return;
+    const original = proto.getImageData;
+    proto.getImageData = function (...args) {
+      const data = original.apply(this, args);
+      if (data) {
+        perf.readbackBytes += data.width * data.height * 4;
+        perf.readbackCalls += 1;
+      }
+      return data;
+    };
+  };
+  wrapGetImageData(globalThis.CanvasRenderingContext2D?.prototype);
+  wrapGetImageData(globalThis.OffscreenCanvasRenderingContext2D?.prototype);
+
   if (typeof globalThis.createImageBitmap === 'function') {
     const original = globalThis.createImageBitmap;
     globalThis.createImageBitmap = async function (...args) {
@@ -228,6 +245,8 @@
     decodedCoverBytes: perf.decodedCoverBytes,
     imageBitmaps: perf.imageBitmaps,
     decodedImageBytes: perf.decodedImageBytes,
+    readbackBytes: perf.readbackBytes,
+    readbackCalls: perf.readbackCalls,
     gpuTextureBytes: perf.gpuTextureBytes,
     gpuBufferBytes: perf.gpuBufferBytes,
     adapterRequests: perf.adapterRequests,

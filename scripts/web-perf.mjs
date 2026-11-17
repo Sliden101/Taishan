@@ -95,10 +95,12 @@ export function summarizeRun({
     jsHeapUsedBytes,
     jsHeapTotalBytes: heap.totalSize ?? 0,
     // Covers live inside the wasm heap, so this is a component, not an addition.
-    decodedCoverBytes: covers.decodedBytes ?? 0,
+    decodedCoverBytes: covers.readbackBytes ?? 0,
     coverBitmaps: covers.bitmaps ?? 0,
     decodedImageBytes: covers.imageBytes ?? 0,
     imageBitmaps: covers.imageBitmaps ?? 0,
+    readbackBytes: covers.readbackBytes ?? 0,
+    readbackCalls: covers.readbackCalls ?? 0,
     gpuTextureBytes: gpu.textureBytes ?? 0,
     gpuBufferBytes: gpu.bufferBytes ?? 0,
     gpuBytes: (gpu.textureBytes ?? 0) + (gpu.bufferBytes ?? 0),
@@ -344,6 +346,8 @@ async function measure(cdp, { profile, url, cache, timeoutMs, settleMs, navigate
       decodedBytes: perf.decodedCoverBytes,
       imageBitmaps: perf.imageBitmaps,
       imageBytes: perf.decodedImageBytes,
+      readbackBytes: perf.readbackBytes,
+      readbackCalls: perf.readbackCalls,
     },
     gpu: {
       textureBytes: perf.gpuTextureBytes,
@@ -506,10 +510,18 @@ async function launchChromium(binary) {
     pageWsUrl: page.webSocketDebuggerUrl,
     async close() {
       if (child.exitCode == null) {
+        const exited = new Promise((resolve) => child.once('exit', resolve));
         child.kill('SIGTERM');
-        await new Promise((resolve) => child.once('exit', resolve));
+        const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
+        await Promise.race([exited, sleep(7_000)]);
+        clearTimeout(timer);
       }
-      await rm(userDataDir, { recursive: true, force: true });
+      await rm(userDataDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 200,
+      });
     },
   };
 }

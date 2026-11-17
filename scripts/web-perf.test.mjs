@@ -78,7 +78,7 @@ test('summarizeRun reports the measured footprint without double-counting covers
       initialBytes: 5570560,
       memoryBytes: 10485760,
     },
-    covers: { bitmaps: 3, decodedBytes: 6291456 },
+    covers: { bitmaps: 3, decodedBytes: 6291456, readbackBytes: 6291456 },
     gpu: { textureBytes: 8388608, bufferBytes: 1024 },
     progress: [
       { at: 0, state: 'indeterminate', value: null },
