@@ -207,6 +207,9 @@ pub struct State {
     scroll: Rc<RefCell<ScrollKinetics>>,
     want_y: Rc<Cell<Option<f32>>>,
     restore: Rc<Cell<Option<f32>>>,
+    reader_restoring: Rc<Cell<bool>>,
+    reader_chrome_hidden: Rc<Cell<bool>>,
+    reader_last_offset: Rc<Cell<f32>>,
     progress: Live<f32>,
     last_saved_frac: f32,
     last_tick: f64,
@@ -317,6 +320,9 @@ impl State {
             scroll: Rc::new(RefCell::new(ScrollKinetics::default())),
             want_y: Rc::new(Cell::new(None)),
             restore: Rc::new(Cell::new(None)),
+            reader_restoring: Rc::new(Cell::new(false)),
+            reader_chrome_hidden: Rc::new(Cell::new(false)),
+            reader_last_offset: Rc::new(Cell::new(0.0)),
             progress: Live::new(0.0),
             last_saved_frac: -1.0,
             last_tick: -10.0,
@@ -399,6 +405,31 @@ impl State {
         tx.scroll_to_instant(key, 0.0, next);
         tx.wake_after(Duration::from_millis(8));
         true
+    }
+
+    fn scroll_reader(&mut self, delta: f32, tx: &mut Tx) {
+        if self.screen != Screen::SourceReader {
+            return;
+        }
+        let Some(reader) = self.source.reader.as_ref() else {
+            return;
+        };
+        let key = format!("source-reader-scroll-{}", reader.chapter_index);
+        let mut k = self.scroll.borrow_mut();
+        k.stop();
+        if k.key != key {
+            k.key = key.clone();
+            k.offset = 0.0;
+            k.max = 0.0;
+        }
+        if k.max <= 0.0 {
+            k.offset = 0.0;
+            return;
+        }
+        let next = (k.offset + delta).clamp(0.0, k.max);
+        k.offset = next;
+        tx.live_only();
+        tx.scroll_to_instant(key, 0.0, next);
     }
 
     fn tick_kinetic(&mut self, tx: &mut Tx) {
@@ -1157,6 +1188,8 @@ impl State {
                             self.last_saved_frac = -1.0;
                             self.want_y.set(None);
                             self.restore.set((offset > 0.005).then_some(offset));
+                            self.reader_chrome_hidden.set(false);
+                            self.reader_last_offset.set(0.0);
                             self.progress
                                 .set((index as f32 + offset) / chapter_count as f32);
                             self.screen = Screen::SourceReader;
@@ -1820,6 +1853,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             _ => None,
         };
         if let Some(key) = key {
+            if (s.scroll.borrow().offset - y).abs() > 0.5 {
+                s.reader_restoring.set(true);
+            }
             tx.scroll_to_instant(&key, 0.0, y.max(0.0));
         }
     }
@@ -1918,6 +1954,18 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 s.source_step_chapter(1);
                 return true;
             }
+            (Screen::SourceReader, Key::Up)
+                if !event.mods.ctrl && !event.mods.alt && !event.mods.shift =>
+            {
+                s.scroll_reader(-40.0, tx);
+                return true;
+            }
+            (Screen::SourceReader, Key::Down)
+                if !event.mods.ctrl && !event.mods.alt && !event.mods.shift =>
+            {
+                s.scroll_reader(40.0, tx);
+                return true;
+            }
             _ => {}
         }
     }
@@ -1927,7 +1975,6 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     ) {
         s.scroll.borrow_mut().stop();
     }
-    let _ = tx;
     false
 }
 

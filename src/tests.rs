@@ -1341,6 +1341,355 @@ fn reader_chrome_hides_while_scrolling_down_and_returns_on_scroll_up() {
     );
 }
 
+#[test]
+fn reader_arrow_keys_scroll_and_reveal_chrome_at_the_chapter_end() {
+    let dir = TempDir::new("reader-arrows");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let reader = state.source.reader.as_mut().expect("reader");
+    reader.paragraphs = vec![
+        "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
+            .into();
+        28
+    ];
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.on_key = Some(on_key);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let start = rt.state.scroll.borrow().offset;
+    let max = rt.state.scroll.borrow().max;
+    let shown_top = rt.presented("source-reader-back").expect("back button").0[1];
+    let shown_footer = rt.presented("source-next-chapter").expect("next").0[1];
+    assert!(max > 200.0, "the fixture chapter scrolls");
+    assert!(shown_top > -1.0, "the title bar starts visible");
+
+    rt.state.scroll.borrow_mut().coasting = true;
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        (rt.state.scroll.borrow().offset - start - 40.0).abs() < 0.01,
+        "down moves one reading step"
+    );
+    assert!(
+        !rt.state.scroll.borrow().coasting,
+        "a reading key stops any wheel coast first"
+    );
+    assert_eq!(
+        rt.state.source.reader.as_ref().unwrap().chapter_index,
+        3,
+        "scrolling never changes the chapter"
+    );
+
+    let after_down = rt.state.scroll.borrow().offset;
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.scroll.borrow().offset,
+        after_down,
+        "only unmodified arrows scroll the reader"
+    );
+
+    for _ in 0..8 {
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let hidden_top = rt.presented("source-reader-back").expect("back button").0[1];
+    let hidden_footer = rt.presented("source-next-chapter").expect("next").0[1];
+    assert!(
+        hidden_top < shown_top - 20.0 && hidden_footer > shown_footer + 20.0,
+        "chrome hides in the middle: top {shown_top} -> {hidden_top}, footer {shown_footer} -> {hidden_footer}"
+    );
+
+    rt.key(KeyEvent {
+        key: Key::Up,
+        mods: Mods::default(),
+    });
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let after_up = rt.presented("source-reader-back").expect("back button").0[1];
+    assert!(
+        after_up > hidden_top + 20.0,
+        "up returns the chrome in the middle: {hidden_top} -> {after_up} at {}",
+        rt.state.scroll.borrow().offset
+    );
+
+    let mut presses = 0;
+    while rt.state.scroll.borrow().offset < max - 1.0 && presses < 200 {
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        presses += 1;
+    }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.state.scroll.borrow().offset >= max - 0.01,
+        "down clamps at the chapter end"
+    );
+    let end_top = rt.presented("source-reader-back").expect("back button").0[1];
+    let end_footer = rt.presented("source-next-chapter").expect("next").0[1];
+    assert!(
+        end_top > hidden_top + 20.0 && end_footer < hidden_footer - 20.0,
+        "the chapter end reveals chrome: top {hidden_top} -> {end_top}, footer {hidden_footer} -> {end_footer}"
+    );
+
+    rt.key(KeyEvent {
+        key: Key::Up,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        (max - rt.state.scroll.borrow().offset - 40.0).abs() < 0.01,
+        "up moves one reading step"
+    );
+    assert!(
+        rt.presented("source-reader-back").expect("back button").0[1] > -1.0,
+        "up keeps the chrome visible at the chapter end"
+    );
+}
+
+#[test]
+fn phone_reader_arrow_keys_and_chrome_use_the_same_boundaries() {
+    let dir = TempDir::new("phone-reader-arrows");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let reader = state.source.reader.as_mut().expect("reader");
+    reader.paragraphs = vec![
+        "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
+            .into();
+        28
+    ];
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (390.0, 844.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.on_key = Some(on_key);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let start = rt.state.scroll.borrow().offset;
+    let max = rt.state.scroll.borrow().max;
+    let shown_top = rt.presented("source-reader-back").expect("back button").0[1];
+    let shown_footer = rt.presented("source-next-chapter").expect("next").0[1];
+    assert!(max > 200.0, "the phone fixture chapter scrolls");
+
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        (rt.state.scroll.borrow().offset - start - 40.0).abs() < 0.01,
+        "the phone reader takes the same reading step"
+    );
+
+    for _ in 0..8 {
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let hidden_top = rt.presented("source-reader-back").expect("back button").0[1];
+    let hidden_footer = rt.presented("source-next-chapter").expect("next").0[1];
+    assert!(
+        hidden_top < shown_top - 20.0 && hidden_footer > shown_footer + 20.0,
+        "phone chrome hides in the middle: top {shown_top} -> {hidden_top}, footer {shown_footer} -> {hidden_footer}"
+    );
+
+    let mut presses = 0;
+    while rt.state.scroll.borrow().offset < max - 1.0 && presses < 200 {
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        presses += 1;
+    }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.state.scroll.borrow().offset >= max - 0.01,
+        "the phone reader clamps at the chapter end"
+    );
+    let end_top = rt.presented("source-reader-back").expect("back button").0[1];
+    let end_footer = rt.presented("source-next-chapter").expect("next").0[1];
+    assert!(
+        end_top > hidden_top + 20.0 && end_footer < hidden_footer - 20.0,
+        "the phone chapter end reveals chrome: top {hidden_top} -> {end_top}, footer {hidden_footer} -> {end_footer}"
+    );
+}
+
+#[test]
+fn short_reader_chapter_keeps_chrome_visible() {
+    let dir = TempDir::new("short-reader");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    state.source.reader.as_mut().unwrap().paragraphs = vec!["A short chapter.".into()];
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.on_key = Some(on_key);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert_eq!(rt.state.scroll.borrow().max, 0.0);
+    let shown_top = rt.presented("source-reader-back").expect("back button").0[1];
+    let shown_footer = rt.presented("source-next-chapter").expect("next").0[1];
+    assert!(shown_top > -1.0, "the title bar starts visible");
+    assert!(shown_footer < 421.0, "the footer starts visible");
+
+    for key in [Key::Down, Key::Up] {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.scroll.borrow().offset, 0.0);
+        assert!(
+            rt.presented("source-reader-back").expect("back button").0[1] > -1.0,
+            "away from the only boundary the chrome would hide"
+        );
+    }
+}
+
+#[test]
+fn restored_reader_position_keeps_chrome_visible_until_the_first_manual_scroll() {
+    let dir = TempDir::new("reader-restore-chrome");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let reader = state.source.reader.as_mut().expect("reader");
+    reader.paragraphs = vec![
+        "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
+            .into();
+        28
+    ];
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let max = rt.state.scroll.borrow().max;
+    assert!(max > 200.0, "the fixture chapter scrolls");
+    rt.state.want_y.set(Some(max * 0.6));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.state.scroll.borrow().offset > max * 0.5,
+        "the restore moved the viewport"
+    );
+    assert!(
+        rt.presented("source-reader-back").expect("back button").0[1] > -1.0,
+        "a restored mid-chapter position starts with the title bar visible"
+    );
+
+    for _ in 0..8 {
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.presented("source-reader-back").expect("back button").0[1] < -20.0,
+        "the first manual scroll after a restore still hides chrome"
+    );
+}
+
+#[test]
+fn arrow_keys_do_not_scroll_outside_the_reader() {
+    let dir = TempDir::new("library-arrows");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.screen = Screen::Library;
+    for i in 0..18 {
+        let key = format!("fixture-{i}");
+        rt.state.profile.source_refs.insert(
+            key.clone(),
+            SourceRef {
+                key,
+                plugin_id: "fixture".into(),
+                path: String::new(),
+                title: format!("Story {i}"),
+                in_library: true,
+                added_at: i as u64,
+                ..SourceRef::default()
+            },
+        );
+    }
+    rt.invalidate();
+    rt.frame(0.0);
+    rt.find("library-scroll").expect("library scroll");
+    let before = rt.state.scroll.borrow().offset;
+
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        rt.state.scroll.borrow().offset,
+        before,
+        "the reader shortcut stays in the reader"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn reader_chapter_buttons_navigate_and_disable_at_bounds() {
@@ -1414,6 +1763,33 @@ fn reader_chapter_buttons_navigate_and_disable_at_bounds() {
                 .is_some_and(|r| r.chapter_index == 0)
         }),
         "previous opens the preceding chapter"
+    );
+
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: Mods::default(),
+    });
+    assert!(
+        pump_until(&mut rt, Duration::from_secs(5), |s| {
+            s.source
+                .reader
+                .as_ref()
+                .is_some_and(|r| r.chapter_index == 1)
+        }),
+        "right still opens the next chapter"
+    );
+    rt.key(KeyEvent {
+        key: Key::Left,
+        mods: Mods::default(),
+    });
+    assert!(
+        pump_until(&mut rt, Duration::from_secs(5), |s| {
+            s.source
+                .reader
+                .as_ref()
+                .is_some_and(|r| r.chapter_index == 0)
+        }),
+        "left still opens the previous chapter"
     );
 }
 

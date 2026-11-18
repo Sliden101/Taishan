@@ -1,5 +1,3 @@
-use std::cell::Cell;
-
 use rune::{Live, Spring};
 
 use crate::prelude::*;
@@ -18,20 +16,22 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
         .map_or(1, |n| n.chapters.len().max(1));
     let top_h = if p.mobile { 52.0 } else { 56.0 };
     let bottom_h = if p.mobile { 56.0 } else { 58.0 };
-    let chrome_top = Live::new([0.0, 0.0]);
-    let chrome_bottom = Live::new([0.0, 0.0]);
+    let chrome_hidden = s.reader_chrome_hidden.clone();
+    let chrome_top = Live::new([0.0, if chrome_hidden.get() { -top_h } else { 0.0 }]);
+    let chrome_bottom = Live::new([0.0, if chrome_hidden.get() { bottom_h } else { 0.0 }]);
     let key = format!("source-reader-scroll-{}", reader.chapter_index);
     let wheel_key = key.clone();
     let track_key = key.clone();
     let motion = s.scroll.clone();
     let frac = s.scroll_frac.clone();
+    let restoring = s.reader_restoring.clone();
     let restore = s.restore.clone();
     let want = s.want_y.clone();
     let live = s.progress.clone();
     let live_bar = s.progress.clone();
     let top_motion = chrome_top.clone();
     let bottom_motion = chrome_bottom.clone();
-    let last_offset = Rc::new(Cell::new(0.0f32));
+    let last_offset = s.reader_last_offset.clone();
     let base = reader.chapter_index as f32 / count as f32;
     let span = 1.0 / count as f32;
     let mut paragraphs = col().w_full().gap(20.0 * scale);
@@ -116,15 +116,21 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
             let y = at.offset[1];
             let previous = last_offset.replace(y);
             let (by_hand, _, _) = rune::scroll_watch_state();
-            let hidden = top_motion.get()[1] < -1.0;
-            let hide = if !by_hand {
+            let hidden = chrome_hidden.get();
+            let restoring = restoring.replace(false);
+            let at_start = y <= 2.0;
+            let at_end = at.max[1] <= 0.0 || y >= at.max[1] - 2.0;
+            let hide = if restoring || at_start || at_end {
+                false
+            } else if !by_hand {
                 hidden
-            } else if y <= 2.0 || y < previous - 4.0 {
+            } else if y < previous - 4.0 {
                 false
             } else {
                 hidden || (y > previous + 6.0 && y > top_h)
             };
             if hide != hidden {
+                chrome_hidden.set(hide);
                 top_motion.set([0.0, if hide { -top_h } else { 0.0 }]);
                 bottom_motion.set([0.0, if hide { bottom_h } else { 0.0 }]);
             }
