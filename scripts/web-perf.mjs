@@ -199,7 +199,7 @@ function coverCacheSummary(requests) {
 
 function isWasm(url) {
   const path = pathname(url);
-  return path.includes('/app_bg.') && path.endsWith('.wasm');
+  return path.includes('/app_bg.') && (path.endsWith('.wasm') || path.endsWith('.wasm.br'));
 }
 
 function isBootAsset(url) {
@@ -209,7 +209,7 @@ function isBootAsset(url) {
     path === '/index.html' ||
     path === '/config.js' ||
     path.endsWith('/app.js') ||
-    (path.includes('/app_bg.') && path.endsWith('.wasm')) ||
+    (path.includes('/app_bg.') && (path.endsWith('.wasm') || path.endsWith('.wasm.br'))) ||
     path.includes('/snippets/')
   );
 }

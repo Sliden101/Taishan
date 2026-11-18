@@ -66,6 +66,9 @@ export async function coverProxy(c: AppContext) {
           Accept: "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
           ...sourceHeaders,
         },
+        // Cloudflare's shared edge cache absorbs repeats across colos before they reach this
+        // Worker; the per-colo Cache API below still serves the assembled response.
+        cf: { cacheEverything: true, cacheTtl: 604800 },
       });
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get("location");

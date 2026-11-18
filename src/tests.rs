@@ -3909,6 +3909,16 @@ fn leaving_the_reader_saves_the_place_and_drops_the_chapter() {
 fn wasm_memory_pressure_has_a_soft_limit() {
     assert!(!over_memory_soft_limit(WASM_SOFT_LIMIT_BYTES));
     assert!(over_memory_soft_limit(WASM_SOFT_LIMIT_BYTES + 1));
+    let over = WASM_SOFT_LIMIT_BYTES + 1;
+    assert!(
+        !should_shed_covers(over, 0, Screen::Library),
+        "the shelf's visible covers survive pressure"
+    );
+    assert!(should_shed_covers(over, 0, Screen::SourceReader));
+    assert!(
+        !should_shed_covers(over, over, Screen::SourceReader),
+        "one growth step sheds once"
+    );
 }
 
 #[test]

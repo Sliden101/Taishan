@@ -74,7 +74,7 @@ preload_wasm = compressed if compressed.exists() else hashed_wasm
 preload_bytes = preload_wasm.stat().st_size
 preload = [
     f'<link rel="modulepreload" href="./app.js?v={app_digest}">',
-    f'<link rel="preload" href="./{preload_wasm.name}" as="fetch" type="application/wasm" data-wasm-bytes="{preload_bytes}" crossorigin="anonymous">',
+    f'<link rel="preload" href="./{preload_wasm.name}" as="fetch" type="application/wasm" data-wasm-bytes="{preload_bytes}" data-wasm-decoded-bytes="{hashed_wasm.stat().st_size}" crossorigin="anonymous">',
 ]
 if sync:
     preload.append(f'<link rel="preconnect" href="{sync.group(1)}" crossorigin>')

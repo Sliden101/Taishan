@@ -59,6 +59,12 @@ fn over_memory_soft_limit(bytes: usize) -> bool {
     bytes > WASM_SOFT_LIMIT_BYTES
 }
 
+/// Covers are the first cache to shed, but never the shelf's visible covers. A `Library` frame
+/// keeps them; elsewhere a 16 MiB growth step earns one shed, not a wipe on every poll.
+fn should_shed_covers(bytes: usize, last_shed: usize, screen: Screen) -> bool {
+    screen != Screen::Library && bytes > last_shed.saturating_add(16 * 1024 * 1024)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Auth,
@@ -275,6 +281,8 @@ pub struct State {
     reader_anchor_target: Rc<Cell<Option<usize>>>,
     reader_last_scroll: Rc<Cell<f64>>,
     reader_save_now: Rc<Cell<bool>>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    memory_shed_bytes: usize,
     progress: Live<f32>,
     last_saved_frac: f32,
     plugin_host: PluginHost,
@@ -391,6 +399,7 @@ impl State {
             reader_anchor_target: Rc::new(Cell::new(None)),
             reader_last_scroll: Rc::new(Cell::new(0.0)),
             reader_save_now: Rc::new(Cell::new(false)),
+            memory_shed_bytes: 0,
             progress: Live::new(0.0),
             last_saved_frac: -1.0,
             plugin_host,
@@ -2028,8 +2037,10 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         let bytes = core::arch::wasm32::memory_size(0) * 65_536;
-        if over_memory_soft_limit(bytes) {
+        if over_memory_soft_limit(bytes) && should_shed_covers(bytes, s.memory_shed_bytes, s.screen)
+        {
             // Covers are the first cache to shed; the visible frame's text and layout stay.
+            s.memory_shed_bytes = bytes;
             s.covers.borrow_mut().clear_for_reader();
         }
     }
