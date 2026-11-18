@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   bootBytes,
+  percentile,
   pickSlowest,
   summarizeRun,
   wasmSummary,
@@ -123,6 +124,50 @@ test('summarizeRun uses resource transfer size to identify a cached wasm body', 
   assert.equal(run.wasm.networkBodyBytes, 435);
   assert.equal(run.wasm.encodedBodyBytes, 4959036);
   assert.equal(run.wasm.servedFromCache, true);
+});
+
+test('percentile uses the nearest rank and ignores an empty sample', () => {
+  assert.equal(percentile([], 0.95), null);
+  assert.equal(percentile([16], 0.95), 16);
+  assert.equal(percentile([10, 20, 30, 40], 0.95), 40);
+  assert.equal(percentile([10, 20, 30, 40], 0.5), 20);
+});
+
+test('summarizeRun reports idle, scroll, mirror, and auth counters', () => {
+  const run = summarizeRun({
+    profile: 'desktop',
+    presentAtMs: 1234,
+    requests: [],
+    heap: { usedSize: 1000, totalSize: 2000 },
+    wasm: { initialBytes: 100, memoryBytes: 200 },
+    covers: {},
+    gpu: {},
+    interaction: {
+      idle: { frames: 120, gaps: [16, 16, 17, 18, 20], durationMs: 2000 },
+      scroll: { frames: 90, gaps: [16, 18, 20, 24, 40], durationMs: 1500 },
+      mirror: { nodes: 42, mountedParagraphs: 12 },
+      auth: { beforeBytes: 10485760, afterBytes: 20971520 },
+    },
+  });
+
+  assert.deepEqual(run.idle, {
+    frames: 120,
+    p95Ms: 20,
+    p99Ms: 20,
+    durationMs: 2000,
+  });
+  assert.deepEqual(run.scroll, {
+    frames: 90,
+    p95Ms: 40,
+    p99Ms: 40,
+    durationMs: 1500,
+  });
+  assert.deepEqual(run.mirror, { nodes: 42, mountedParagraphs: 12 });
+  assert.deepEqual(run.auth, {
+    beforeBytes: 10485760,
+    afterBytes: 20971520,
+    growthBytes: 10485760,
+  });
 });
 
 test('pickSlowest identifies the slower profile by first usable frame', () => {

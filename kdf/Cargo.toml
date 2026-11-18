@@ -1,0 +1,13 @@
+[package]
+name = "taishan-kdf"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A tiny Argon2id verifier wasm module for Taishan's browser sign-in"
+
+[lib]
+name = "taishan_kdf"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+argon2 = "0.5"

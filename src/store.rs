@@ -24,6 +24,12 @@ pub struct Progress {
     pub offset: f32,
     #[serde(default)]
     pub updated_at: u64,
+    /// Local paragraph anchor for this chapter. Sync keeps using `offset` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraph: Option<usize>,
+    /// Fraction into the anchored paragraph, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraph_offset: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

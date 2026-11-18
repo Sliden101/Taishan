@@ -22,6 +22,10 @@ if [[ $opt == 1 ]]; then
 fi
 PATH="$HOME/.cargo/bin:$PATH" ../rune/scripts/web-build.sh taishan --out "$out" --no-html "$@"
 mkdir -p "$out"
+# The sign-in verifier gets its own tiny wasm module so Argon2's 64 MiB workspace grows a
+# short-lived Worker's memory, never the reader's main wasm heap.
+PATH="$HOME/.cargo/bin:$PATH" cargo build -p taishan-kdf --target wasm32-unknown-unknown --release
+cp target/wasm32-unknown-unknown/release/taishan_kdf.wasm "$out/kdf.wasm"
 cp web/index.html "$out"/
 if [[ -f web/_headers ]]; then
   cp web/_headers "$out"/

@@ -1,4 +1,4 @@
-// Taishan browser source worker. Runs one wasm plugin call, then exits.
+// Taishan browser source worker. Reuses one compiled plugin wasm module across chapter calls.
 // The plugin sees only `taishan.http_get`; credentials stay in this worker.
 
 let memory;
@@ -82,24 +82,26 @@ self.onmessage = async (event) => {
     hosts = data.hosts || [];
     base = String(data.base || "").replace(/\/+$/, "");
     token = data.token;
-    const result = await WebAssembly.instantiate(data.wasm, {
-      taishan: { http_get: httpGet },
-    });
-    instance = result.instance;
-    memory = instance.exports.memory;
-    if (
-      !memory ||
-      !instance.exports.taishan_alloc ||
-      !instance.exports.taishan_dealloc ||
-      !instance.exports.taishan_dispatch
-    ) {
-      throw new Error("source does not implement the Taishan web ABI");
-    }
-    if (memory.buffer.byteLength > 256 * 1024 * 1024) {
-      throw new Error("source memory limit exceeded");
-    }
-    if (instance.exports.taishan_abi_version() !== 1) {
-      throw new Error("source web ABI is incompatible");
+    if (!instance || data.wasm) {
+      const result = await WebAssembly.instantiate(data.wasm, {
+        taishan: { http_get: httpGet },
+      });
+      instance = result.instance;
+      memory = instance.exports.memory;
+      if (
+        !memory ||
+        !instance.exports.taishan_alloc ||
+        !instance.exports.taishan_dealloc ||
+        !instance.exports.taishan_dispatch
+      ) {
+        throw new Error("source does not implement the Taishan web ABI");
+      }
+      if (memory.buffer.byteLength > 256 * 1024 * 1024) {
+        throw new Error("source memory limit exceeded");
+      }
+      if (instance.exports.taishan_abi_version() !== 1) {
+        throw new Error("source web ABI is incompatible");
+      }
     }
     const request = encoder.encode(data.request);
     const requestPtr = instance.exports.taishan_alloc(request.length);
@@ -107,11 +109,19 @@ self.onmessage = async (event) => {
     new Uint8Array(memory.buffer, requestPtr, request.length).set(request);
     const packed = instance.exports.taishan_dispatch(requestPtr, request.length);
     instance.exports.taishan_dealloc(requestPtr, request.length);
+    if (memory.buffer.byteLength > 256 * 1024 * 1024) {
+      throw new Error("source memory limit exceeded");
+    }
     const [ptr, len] = unpack(packed);
     const response = readString(ptr, len);
     instance.exports.taishan_dealloc(ptr, len);
-    self.postMessage(JSON.stringify({ ok: true, response }));
+    const parsed = JSON.parse(response);
+    if (!parsed || parsed.ok !== true) {
+      self.postMessage({ ok: false, error: String(parsed?.error || "The source failed") });
+      return;
+    }
+    self.postMessage({ ok: true, data: parsed.data ?? null });
   } catch (error) {
-    self.postMessage(JSON.stringify({ ok: false, error: String(error) }));
+    self.postMessage({ ok: false, error: String(error) });
   }
 };

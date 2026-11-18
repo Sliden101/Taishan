@@ -1,8 +1,16 @@
+use std::borrow::Cow;
+
 use rune::{Live, Spring};
 
 use crate::prelude::*;
 use crate::store::ThemeMode;
 use crate::ui::*;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READER_BODY_BUILDS: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(0) };
+}
 
 pub(crate) fn source_reader(s: &State, p: Paint) -> El {
     let Some(reader) = s.source.reader.as_ref() else {
@@ -34,60 +42,109 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
     let last_offset = s.reader_last_offset.clone();
     let base = reader.chapter_index as f32 / count as f32;
     let span = 1.0 / count as f32;
-    let mut paragraphs = col().w_full().gap(20.0 * scale);
-    for (i, para) in reader.paragraphs.iter().enumerate() {
-        paragraphs = paragraphs.child(
-            text(para.clone())
-                .font(if i == 0 {
-                    TextStyle::new(19.0 * scale, 450.0).lh(31.0 * scale)
-                } else {
-                    body_font(scale)
-                })
-                .color(if i == 0 {
-                    p.t.text
-                } else if p.dark {
-                    oklch(0.88, 0.004, 72.0)
-                } else {
-                    oklch(0.30, 0.007, 70.0)
-                })
-                .w_full()
-                .wrap()
-                .selectable(true),
-        );
-    }
     let page_w = if p.mobile {
         (p.width - 40.0).max(260.0)
     } else {
         700.0
     };
-    let content = col()
-        .w(page_w)
-        .max_w(page_w)
-        .gap(0.0)
-        .child(
-            text(reader.novel_title.to_uppercase())
-                .font(TextStyle::new(10.5, 700.0).tracking(1.1))
-                .color(p.accent),
-        )
-        .child(el().h(10.0))
-        .child(
-            text(reader.chapter_title.clone())
-                .font(title_font(30.0 * scale))
-                .color(p.t.text)
-                .wrap()
-                .w_full(),
-        )
-        .child(el().h(12.0))
-        .child(
-            text(format!("Chapter {} of {}", reader.chapter_index + 1, count))
-                .font(TextStyle::new(11.5, 450.0))
-                .color(p.t.text_secondary),
-        )
-        .child(el().h(22.0))
-        .child(el().h(1.0).w_full().fill(p.line))
-        .child(el().h(28.0))
-        .child(paragraphs)
-        .child(el().h(40.0));
+    let paragraph_gap = 20.0 * scale;
+    let body_version = (
+        reader.key.clone(),
+        reader.chapter_index,
+        scale.to_bits(),
+        p.dark,
+        page_w.to_bits(),
+    );
+    let body = rune::memo(
+        format!("reader-body-{}", reader.key),
+        body_version,
+        move || {
+            #[cfg(test)]
+            READER_BODY_BUILDS.with(|builds| builds.set(builds.get() + 1));
+            let paragraph_count = reader.paragraph_count();
+            let paragraphs = col()
+                .key("reader-paragraphs")
+                .w_full()
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    paragraph_count,
+                    31.0 * scale + paragraph_gap,
+                    move |s: &State, i| {
+                        let chapter = s
+                            .source
+                            .reader
+                            .as_ref()
+                            .map_or("none", |reader| reader.key.as_str());
+                        Cow::Owned(format!("{chapter}-para-{i}"))
+                    },
+                    move |s: &State, i| {
+                        let Some(reader) = s.source.reader.as_ref() else {
+                            return el().w_full().h(1.0);
+                        };
+                        let para = reader.paragraph(i).to_string();
+                        let text_key = format!("{}-text-{i}", reader.key);
+                        col().w_full().pb(paragraph_gap).child(
+                            text(para)
+                                .key(text_key)
+                                .font(if i == 0 {
+                                    TextStyle::new(19.0 * scale, 450.0).lh(31.0 * scale)
+                                } else {
+                                    body_font(scale)
+                                })
+                                .color(if i == 0 {
+                                    p.t.text
+                                } else if p.dark {
+                                    oklch(0.88, 0.004, 72.0)
+                                } else {
+                                    oklch(0.30, 0.007, 70.0)
+                                })
+                                .w_full()
+                                .wrap()
+                                .selectable(true),
+                        )
+                    },
+                )
+                .on_visible_rows(|s: &mut State, range| {
+                    s.reader_visible_start.set(range.start);
+                    false
+                });
+            col()
+                .w(page_w)
+                .max_w(page_w)
+                .gap(0.0)
+                .child(
+                    text(reader.novel_title.to_uppercase())
+                        .font(TextStyle::new(10.5, 700.0).tracking(1.1))
+                        .color(p.accent),
+                )
+                .child(el().h(10.0))
+                .child(
+                    text(reader.chapter_title.clone())
+                        .font(title_font(30.0 * scale))
+                        .color(p.t.text)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(el().h(12.0))
+                .child(
+                    text(format!("Chapter {} of {}", reader.chapter_index + 1, count))
+                        .font(TextStyle::new(11.5, 450.0))
+                        .color(p.t.text_secondary),
+                )
+                .child(el().h(22.0))
+                .child(el().h(1.0).w_full().fill(p.line))
+                .child(el().h(28.0))
+                .child(paragraphs)
+                .child(el().h(40.0))
+        },
+    )
+    .on_layout_tx(|s: &mut State, _rect, tx| {
+        // A layout that moves while the reader scrolls arms the one short wake that persists
+        // the place once motion stops. No fixed interval runs while the tab is idle.
+        s.reader_last_scroll.set(crate::store::now_ms() as f64);
+        tx.wake_after(std::time::Duration::from_millis(250));
+        tx.live_only();
+    });
     let scroll = col()
         .key(key)
         .w_full()
@@ -135,6 +192,14 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                 bottom_motion.set([0.0, if hide { bottom_h } else { 0.0 }]);
             }
         })
+        .on_layout_tx(|s: &mut State, _rect, tx| {
+            if let Some(anchor) = s.reader_anchor_target.take()
+                && let Some(reader) = s.source.reader.as_ref()
+            {
+                s.reader_restoring.set(true);
+                tx.scroll_into_view(format!("{}-para-{anchor}", reader.key));
+            }
+        })
         .child(
             col()
                 .w_full()
@@ -142,7 +207,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                 .pt(top_h + if p.mobile { 28.0 } else { 34.0 } * scale)
                 .pb(bottom_h + if p.mobile { 28.0 } else { 34.0 } * scale)
                 .px(if p.mobile { 20.0 } else { 28.0 })
-                .child(content),
+                .child(body),
         );
     let top = row()
         .w_full()
@@ -154,15 +219,11 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
         .fill(p.paper)
         .child(if p.mobile {
             back_icon("source-reader-back", "Story", p, |s: &mut State| {
-                s.save_reading_place();
-                s.screen = Screen::SourceNovel;
-                s.request_sync();
+                s.leave_reader();
             })
         } else {
             back_button("Story", "source-reader-back", p, |s: &mut State| {
-                s.save_reading_place();
-                s.screen = Screen::SourceNovel;
-                s.request_sync();
+                s.leave_reader();
             })
         })
         .child(

@@ -7,9 +7,11 @@ use std::io::Read;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::store::{hex, unhex};
 
 pub const DEFAULT_SYNC_URL: &str = "https://taishan-sync.barei.cc";
@@ -26,7 +28,9 @@ pub fn default_sync_url() -> String {
 }
 
 pub const KDF_ID: &str = "argon2id-v1";
+#[cfg(not(target_arch = "wasm32"))]
 const KDF_MEMORY_KIB: u32 = 64 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const KDF_ITERATIONS: u32 = 3;
 
 /// The reading position one device has for one novel. `updated_at` is Unix milliseconds; the
@@ -245,6 +249,12 @@ impl Api {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn derive_verifier(password: &str, salt_hex: &str) -> Result<String, String> {
+    crate::web_kdf::derive_verifier(password, salt_hex)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn derive_verifier(password: &str, salt_hex: &str) -> Result<String, String> {
     let salt = unhex(salt_hex).ok_or("The sync server sent an invalid salt")?;
     if salt.len() != 16 {

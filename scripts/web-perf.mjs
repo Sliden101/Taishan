@@ -32,6 +32,13 @@ export function bootBytes(requests) {
     .reduce((sum, request) => sum + (request.encodedDataLength ?? 0), 0);
 }
 
+export function percentile(values, p) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.ceil(Math.max(0, Math.min(1, p)) * sorted.length) - 1;
+  return sorted[Math.max(0, rank)];
+}
+
 export function wasmSummary(requests) {
   const wasm = requests.find((request) => isWasm(request.url));
   if (!wasm) {
@@ -65,6 +72,7 @@ export function summarizeRun({
   covers,
   gpu,
   progress = [],
+  interaction = {},
 }) {
   const wasmInfo = { ...wasmSummary(requests) };
   if (typeof wasm.transferBytes === 'number') {
@@ -79,6 +87,14 @@ export function summarizeRun({
   const initialBytes = wasm.initialBytes ?? 0;
   const memoryBytes = wasm.memoryBytes ?? 0;
   const jsHeapUsedBytes = heap.usedSize ?? 0;
+  const idle = interaction.idle ?? {};
+  const scroll = interaction.scroll ?? {};
+  const mirror = interaction.mirror ?? {};
+  const auth = interaction.auth ?? {};
+  const authGrowth =
+    typeof auth.beforeBytes === "number" && typeof auth.afterBytes === "number"
+      ? Math.max(0, auth.afterBytes - auth.beforeBytes)
+      : null;
   return {
     profile,
     firstUsableFrameMs: presentAtMs,
@@ -111,6 +127,27 @@ export function summarizeRun({
       .filter((sample) => sample.value != null)
       .every((sample, index, values) => index === 0 || sample.value >= values[index - 1].value),
     measuredFootprintBytes: jsHeapUsedBytes + memoryBytes,
+    idle: {
+      frames: idle.frames ?? 0,
+      p95Ms: percentile(idle.gaps ?? [], 0.95),
+      p99Ms: percentile(idle.gaps ?? [], 0.99),
+      durationMs: idle.durationMs ?? 0,
+    },
+    scroll: {
+      frames: scroll.frames ?? 0,
+      p95Ms: percentile(scroll.gaps ?? [], 0.95),
+      p99Ms: percentile(scroll.gaps ?? [], 0.99),
+      durationMs: scroll.durationMs ?? 0,
+    },
+    mirror: {
+      nodes: mirror.nodes ?? 0,
+      mountedParagraphs: mirror.mountedParagraphs ?? 0,
+    },
+    auth: {
+      beforeBytes: auth.beforeBytes ?? null,
+      afterBytes: auth.afterBytes ?? null,
+      growthBytes: authGrowth,
+    },
     coverCache: coverCacheSummary(requests),
     requests: requests
       .map((request) => ({
@@ -349,6 +386,20 @@ async function measure(cdp, { profile, url, cache, timeoutMs, settleMs, navigate
 
   const presentAtMs = await waitForPresent(cdp, timeoutMs);
   await sleep(settleMs);
+  const idle = await evaluate(cdp, "window.__taishanPerf?.sampleFrames?.(2000)", {
+    frames: 0,
+    gaps: [],
+    durationMs: 0,
+  });
+  const scroll = await evaluate(cdp, "window.__taishanPerf?.scrollSample?.(1500)", {
+    frames: 0,
+    gaps: [],
+    durationMs: 0,
+  });
+  const mirror = await evaluate(cdp, "window.__taishanPerf?.mirrorSummary?.()", {
+    nodes: 0,
+    mountedParagraphs: 0,
+  });
   const perf = await snapshot(cdp);
   const heap = await cdp.send('Runtime.getHeapUsage');
   detachNetwork(cdp, networkHandlers);
@@ -382,6 +433,15 @@ async function measure(cdp, { profile, url, cache, timeoutMs, settleMs, navigate
       adapterRequests: perf.adapterRequests,
     },
     progress: perf.progress,
+    interaction: {
+      idle,
+      scroll,
+      mirror,
+      auth: {
+        beforeBytes: perf.authBeforeBytes,
+        afterBytes: perf.authAfterBytes,
+      },
+    },
   });
 }
 
@@ -485,6 +545,19 @@ function resourceFor(resources, suffix) {
   return resources?.find((entry) => entry.name.includes(suffix));
 }
 
+async function evaluate(cdp, expression, fallback) {
+  try {
+    const result = await cdp.send('Runtime.evaluate', {
+      expression: `(async () => (${expression}) ?? ${JSON.stringify(fallback)})()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    return result.result?.value ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 async function snapshot(cdp) {
   const result = await cdp.send('Runtime.evaluate', {
     expression: 'JSON.stringify(window.__taishanPerf?.snapshot?.() ?? {})',
@@ -567,8 +640,8 @@ function formatMarkdown(report) {
     `Network: ${report.network.downloadKbps} kbps, ${report.network.latencyMs} ms RTT, ${report.network.cpuThrottle}× CPU`,
     `Slowest profile: **${report.slowestProfile}**`,
     '',
-    '| Profile | Run | First usable frame | Boot payload | Wasm body | Wasm compile | Wasm download | Wasm heap | JS heap | Covers | GPU est. |',
-    '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
+    '| Profile | Run | First usable frame | Boot payload | Wasm body | Wasm compile | Wasm download | Wasm heap | JS heap | Covers | GPU est. | Idle p95 | Scroll p95 | Scroll p99 | Mirror nodes | Mounted paragraphs | Auth Δ |',
+    '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
   ];
   for (const run of report.profiles) {
     for (const [name, metric] of [
@@ -576,7 +649,7 @@ function formatMarkdown(report) {
       ['warm', run.warm],
     ]) {
       lines.push(
-        `| ${run.profile} | ${name} | ${ms(metric.firstUsableFrameMs)} | ${bytes(metric.bootPayloadBytes)} | ${bytes(metric.wasm.bodyBytes)} | ${ms(metric.wasmCompileMs)} | ${ms(metric.wasmDownloadMs)} | ${bytes(metric.wasmMemoryBytes)} | ${bytes(metric.jsHeapUsedBytes)} | ${bytes(metric.decodedCoverBytes)} | ${bytes(metric.gpuBytes)} |`,
+        `| ${run.profile} | ${name} | ${ms(metric.firstUsableFrameMs)} | ${bytes(metric.bootPayloadBytes)} | ${bytes(metric.wasm.bodyBytes)} | ${ms(metric.wasmCompileMs)} | ${ms(metric.wasmDownloadMs)} | ${bytes(metric.wasmMemoryBytes)} | ${bytes(metric.jsHeapUsedBytes)} | ${bytes(metric.decodedCoverBytes)} | ${bytes(metric.gpuBytes)} | ${ms(metric.idle?.p95Ms)} | ${ms(metric.scroll?.p95Ms)} | ${ms(metric.scroll?.p99Ms)} | ${metric.mirror?.nodes ?? '—'} | ${metric.mirror?.mountedParagraphs ?? '—'} | ${bytes(metric.auth?.growthBytes)} |`,
       );
     }
   }

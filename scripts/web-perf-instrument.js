@@ -18,9 +18,83 @@
     gpuTextureBytes: 0,
     gpuBufferBytes: 0,
     adapterRequests: 0,
+    authBeforeBytes: null,
+    authAfterBytes: null,
     progress: [],
     resources: [],
   });
+
+  // The app marks these around a sign-in attempt; the harness reads the wasm memory delta.
+  perf.markAuth = (phase) => {
+    const bytes = perf.wasmMemory?.buffer?.byteLength ?? null;
+    if (phase === 'start') perf.authBeforeBytes = bytes;
+    else if (phase === 'end') perf.authAfterBytes = bytes;
+  };
+
+  perf.sampleFrames = (durationMs = 1000) =>
+    new Promise((resolve) => {
+      const start = performance.now();
+      let last = start;
+      const gaps = [];
+      const step = (now) => {
+        if (now - start >= durationMs) {
+          resolve({ frames: gaps.length, gaps, durationMs: now - start });
+          return;
+        }
+        gaps.push(now - last);
+        last = now;
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+
+  perf.scrollSample = (durationMs = 1500) =>
+    new Promise((resolve) => {
+      const canvas = document.querySelector('canvas');
+      const target = canvas ?? window;
+      const rect = canvas?.getBoundingClientRect();
+      const start = performance.now();
+      let last = start;
+      let direction = -1;
+      const gaps = [];
+      const timer = setInterval(() => {
+        const x = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+        const y = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
+        target.dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaY: direction * 160,
+            deltaMode: 0,
+            clientX: x,
+            clientY: y,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        direction *= -1;
+      }, 16);
+      const step = (now) => {
+        if (now - start >= durationMs) {
+          clearInterval(timer);
+          resolve({ frames: gaps.length, gaps, durationMs: now - start });
+          return;
+        }
+        gaps.push(now - last);
+        last = now;
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+
+  perf.mirrorSummary = () => {
+    const root = document.querySelector('[data-rune-a11y]');
+    if (!root) return { nodes: 0, mountedParagraphs: 0 };
+    return {
+      nodes: root.querySelectorAll('*').length,
+      mountedParagraphs: [...root.querySelectorAll('p')].filter(
+        (node) => node.textContent.trim().length > 0,
+      ).length,
+    };
+  };
 
   if (navigator.gpu?.requestAdapter) {
     const requestAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu);
@@ -250,6 +324,8 @@
     gpuTextureBytes: perf.gpuTextureBytes,
     gpuBufferBytes: perf.gpuBufferBytes,
     adapterRequests: perf.adapterRequests,
+    authBeforeBytes: perf.authBeforeBytes,
+    authAfterBytes: perf.authAfterBytes,
     progress: perf.progress,
     resources: performance.getEntriesByType('resource').map((entry) => ({
       name: entry.name,

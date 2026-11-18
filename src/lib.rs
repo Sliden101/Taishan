@@ -21,6 +21,8 @@ mod ui;
 #[cfg(target_arch = "wasm32")]
 mod web_config;
 #[cfg(target_arch = "wasm32")]
+mod web_kdf;
+#[cfg(target_arch = "wasm32")]
 mod web_plugins;
 
 use std::cell::{Cell, RefCell};
@@ -126,7 +128,59 @@ struct SourceReaderView {
     novel_title: String,
     chapter_index: usize,
     chapter_title: String,
-    paragraphs: Vec<String>,
+    /// The chapter's normalized text, stored once. `ranges` are its paragraphs.
+    text: String,
+    ranges: Vec<std::ops::Range<usize>>,
+}
+
+impl SourceReaderView {
+    fn from_text(
+        key: String,
+        novel_title: String,
+        chapter_index: usize,
+        chapter_title: String,
+        text: &str,
+    ) -> Self {
+        let mut reader = Self {
+            key,
+            novel_title,
+            chapter_index,
+            chapter_title,
+            text: String::new(),
+            ranges: Vec::new(),
+        };
+        reader.set_text(text);
+        reader
+    }
+
+    fn set_text(&mut self, text: &str) {
+        self.text.clear();
+        self.ranges.clear();
+        for paragraph in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+            if !self.text.is_empty() {
+                self.text.push_str("\n\n");
+            }
+            let start = self.text.len();
+            self.text.push_str(paragraph);
+            self.ranges.push(start..self.text.len());
+        }
+    }
+
+    fn set_paragraphs(&mut self, paragraphs: Vec<String>) {
+        let text = paragraphs.join("\n\n");
+        self.set_text(&text);
+    }
+
+    fn paragraph_count(&self) -> usize {
+        self.ranges.len()
+    }
+
+    fn paragraph(&self, index: usize) -> &str {
+        self.ranges
+            .get(index)
+            .and_then(|range| self.text.get(range.clone()))
+            .unwrap_or("")
+    }
 }
 
 #[derive(Default)]
@@ -210,9 +264,12 @@ pub struct State {
     reader_restoring: Rc<Cell<bool>>,
     reader_chrome_hidden: Rc<Cell<bool>>,
     reader_last_offset: Rc<Cell<f32>>,
+    reader_visible_start: Rc<Cell<usize>>,
+    reader_anchor_target: Rc<Cell<Option<usize>>>,
+    reader_last_scroll: Rc<Cell<f64>>,
+    reader_save_now: Rc<Cell<bool>>,
     progress: Live<f32>,
     last_saved_frac: f32,
-    last_tick: f64,
     plugin_host: PluginHost,
     plugin_catalog: Vec<PluginMeta>,
     plugin_origins: BTreeMap<String, String>,
@@ -323,9 +380,12 @@ impl State {
             reader_restoring: Rc::new(Cell::new(false)),
             reader_chrome_hidden: Rc::new(Cell::new(false)),
             reader_last_offset: Rc::new(Cell::new(0.0)),
+            reader_visible_start: Rc::new(Cell::new(0)),
+            reader_anchor_target: Rc::new(Cell::new(None)),
+            reader_last_scroll: Rc::new(Cell::new(0.0)),
+            reader_save_now: Rc::new(Cell::new(false)),
             progress: Live::new(0.0),
             last_saved_frac: -1.0,
-            last_tick: -10.0,
             plugin_host,
             plugin_catalog: Vec::new(),
             plugin_origins: BTreeMap::new(),
@@ -504,12 +564,20 @@ impl State {
 
     fn set_progress(&mut self, novel: &str, chapter: usize, offset: f32) {
         let stamp = now_ms().max(self.profile.progress.get(novel).map_or(0, |p| p.updated_at) + 1);
+        let anchor = self
+            .source
+            .reader
+            .as_ref()
+            .filter(|reader| reader.key == novel && reader.chapter_index == chapter)
+            .map(|_| self.reader_visible_start.get());
         self.profile.progress.insert(
             novel.to_string(),
             Progress {
                 chapter,
                 offset: offset.clamp(0.0, 1.0),
                 updated_at: stamp,
+                paragraph: anchor,
+                paragraph_offset: anchor.map(|_| 0.0),
             },
         );
     }
@@ -532,6 +600,8 @@ impl State {
                         chapter: row.chapter,
                         offset: row.offset.clamp(0.0, 1.0),
                         updated_at: row.updated_at,
+                        paragraph: None,
+                        paragraph_offset: None,
                     },
                 );
             }
@@ -593,6 +663,42 @@ impl State {
         }
     }
 
+    /// Prepare the reader for a saved place: prefer the local paragraph anchor, fall back to
+    /// the sync-safe fractional offset. Returns the fractional offset.
+    fn restore_reader_place(&mut self, key: &str, chapter: usize) -> f32 {
+        let saved = self
+            .profile
+            .progress
+            .get(key)
+            .filter(|p| p.chapter == chapter)
+            .cloned();
+        let offset = saved
+            .as_ref()
+            .map_or(0.0, |p| p.offset.clamp(0.0, 0.96));
+        let paragraph_count = self
+            .source
+            .reader
+            .as_ref()
+            .map_or(0, |reader| reader.paragraph_count());
+        let anchor = saved
+            .as_ref()
+            .and_then(|p| p.paragraph)
+            .filter(|index| *index < paragraph_count);
+        self.scroll_frac.set(offset);
+        self.last_saved_frac = offset;
+        self.want_y.set(None);
+        self.reader_anchor_target.set(anchor);
+        self.reader_visible_start.set(anchor.unwrap_or(0));
+        self.restore.set(if anchor.is_some() {
+            None
+        } else {
+            (offset > 0.005).then_some(offset)
+        });
+        self.reader_chrome_hidden.set(false);
+        self.reader_last_offset.set(0.0);
+        offset
+    }
+
     fn save_reading_place(&mut self) {
         let (key, chapter) = match self.screen {
             Screen::SourceReader => {
@@ -615,6 +721,24 @@ impl State {
         self.set_progress(&key, chapter, frac);
         self.last_saved_frac = frac;
         self.persist();
+    }
+
+    /// Save the place, then drop the open chapter's text and layout state. Reopening the
+    /// chapter restores from the saved place as it does after a restart.
+    fn leave_reader(&mut self) {
+        if self.screen != Screen::SourceReader {
+            return;
+        }
+        self.save_reading_place();
+        self.source.reader = None;
+        self.reader_anchor_target.set(None);
+        self.reader_visible_start.set(0);
+        self.reader_restoring.set(false);
+        self.reader_chrome_hidden.set(false);
+        self.reader_last_offset.set(0.0);
+        self.scroll.borrow_mut().stop();
+        self.screen = Screen::SourceNovel;
+        self.request_sync();
     }
 
     fn request_sync(&mut self) {
@@ -1165,31 +1289,15 @@ impl State {
                             let key = novel.key.clone();
                             let novel_title = novel.meta.name.clone();
                             let chapter_count = novel.chapters.len().max(1);
-                            let paragraphs = text
-                                .split("\n\n")
-                                .map(str::trim)
-                                .filter(|p| !p.is_empty())
-                                .map(str::to_string)
-                                .collect::<Vec<_>>();
-                            self.source.reader = Some(SourceReaderView {
-                                key: key.clone(),
+                            self.source.reader = Some(SourceReaderView::from_text(
+                                key.clone(),
                                 novel_title,
-                                chapter_index: index,
+                                index,
                                 chapter_title,
-                                paragraphs,
-                            });
-                            let offset = self
-                                .profile
-                                .progress
-                                .get(&key)
-                                .filter(|p| p.chapter == index)
-                                .map_or(0.0, |p| p.offset.clamp(0.0, 0.96));
-                            self.scroll_frac.set(offset);
-                            self.last_saved_frac = -1.0;
-                            self.want_y.set(None);
-                            self.restore.set((offset > 0.005).then_some(offset));
-                            self.reader_chrome_hidden.set(false);
-                            self.reader_last_offset.set(0.0);
+                                &text,
+                            ));
+                            self.covers.borrow_mut().clear_for_reader();
+                            let offset = self.restore_reader_place(&key, index);
                             self.progress
                                 .set((index as f32 + offset) / chapter_count as f32);
                             self.screen = Screen::SourceReader;
@@ -1691,6 +1799,7 @@ impl State {
         self.auth.error = None;
         self.pending = Some(Pending::Auth);
         self.sync_state = SyncState::SigningIn;
+        mark_auth("start");
         self.sync.request(
             (mode, base, username, password, device, rows, library),
             |(mode, base, username, password, device, rows, library)| {
@@ -1705,6 +1814,9 @@ impl State {
 
     fn finish_request(&mut self, result: Result<SyncReply, String>) -> bool {
         let pending = self.pending.take();
+        if matches!(&pending, Some(Pending::Auth)) {
+            mark_auth("end");
+        }
         match (pending, result) {
             (Some(Pending::Auth), Ok(reply)) => {
                 let Some(token) = reply.token else {
@@ -1795,6 +1907,14 @@ pub(crate) fn task_wait(promise: &js_sys::Promise) -> Result<wasm_bindgen::JsVal
         .map_err(|e| format!("Browser request failed: {e:?}"))
 }
 
+/// Dev-only performance instrumentation sees the wasm heap before and after the KDF worker.
+fn mark_auth(phase: &str) {
+    #[cfg(target_arch = "wasm32")]
+    crate::web_config::mark_auth(phase);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = phase;
+}
+
 fn store_plugins_dir(store: &Store) -> std::path::PathBuf {
     store.dir().join("plugins")
 }
@@ -1809,20 +1929,31 @@ pub fn init() -> State {
 }
 
 pub fn setup(s: &mut State, waker: rune::Waker) {
-    // Rune's wasm Latest currently lands answers without invoking the waker. Poll on a short
-    // timer so browser sync, index, and plugin results reach the UI promptly.
+    // Rune's wasm Latest invokes the waker when an answer lands, so the app has no polling
+    // timer. Page hide and visibility changes only ask `poll` to save the reading place.
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::JsCast;
-        let poll_waker = waker.clone();
-        let callback = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || poll_waker());
+        let save_now = s.reader_save_now.clone();
+        let hide = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || save_now.set(true));
         if let Some(window) = web_sys::window() {
-            let _ = window.set_interval_with_callback_and_timeout_and_arguments_0(
-                callback.as_ref().unchecked_ref(),
-                100,
+            let _ = window.add_event_listener_with_callback(
+                "pagehide",
+                hide.as_ref().unchecked_ref(),
+            );
+            let _ = window
+                .add_event_listener_with_callback("blur", hide.as_ref().unchecked_ref());
+        }
+        hide.forget();
+        let save_now = s.reader_save_now.clone();
+        let visible = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || save_now.set(true));
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            let _ = document.add_event_listener_with_callback(
+                "visibilitychange",
+                visible.as_ref().unchecked_ref(),
             );
         }
-        callback.forget();
+        visible.forget();
     }
     s.covers.borrow_mut().init(waker.clone());
     s.sync.set_waker(waker.clone());
@@ -1839,7 +1970,7 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
     }
 }
 
-pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
     if let Some(y) = s.want_y.take() {
@@ -1872,16 +2003,20 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         _ => None,
     };
     if let Some((key, chapter)) = progress_target {
-        if clock - s.last_tick >= 1.5 {
-            s.last_tick = clock;
+        if s.reader_anchor_target.get().is_some() {
+            tx.wake_after(Duration::from_millis(16));
+        } else {
             let frac = s.scroll_frac.get().clamp(0.0, 1.0);
-            if (frac - s.last_saved_frac).abs() > 0.004 {
+            let idle = now_ms() as f64 - s.reader_last_scroll.get() >= 250.0;
+            if idle && (frac - s.last_saved_frac).abs() > 0.004 {
                 s.last_saved_frac = frac;
                 s.set_progress(&key, chapter, frac);
                 s.persist();
             }
         }
-        tx.wake_after(Duration::from_millis(1_500));
+    }
+    if s.reader_save_now.replace(false) {
+        s.save_reading_place();
     }
 
     if let Some(result) = s.sync.take() {
@@ -1911,9 +2046,7 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 true
             }
             Screen::SourceReader => {
-                s.save_reading_place();
-                s.screen = Screen::SourceNovel;
-                s.request_sync();
+                s.leave_reader();
                 true
             }
             Screen::SourceNovel => {
@@ -1987,6 +2120,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let [width, height] = cx.layout_size("app").unwrap_or([1180.0, 780.0]);
     let dark = s.profile.theme_mode().resolve(cx.system_dark());
     let p = paint(dark, width, height, cx.env().scale);
+    s.covers.borrow_mut().set_device(p.mobile);
     cx.reduced_motion(false);
     let body = match s.screen {
         Screen::Auth => auth_screen(s, p),
@@ -2192,6 +2326,8 @@ fn scene_library_added(s: &mut State) {
                     chapter: 3,
                     offset: 0.35,
                     updated_at: 2,
+                    paragraph: None,
+                    paragraph_offset: None,
                 },
             );
         }
@@ -2292,17 +2428,48 @@ fn scene_source_reader(s: &mut State) {
     else {
         return;
     };
-    s.source.reader = Some(SourceReaderView {
-        key: novel.key.clone(),
-        novel_title: novel.meta.name.clone(),
-        chapter_index: index,
-        chapter_title: chapter,
-        paragraphs: vec![
-            "The road had been gone for three days before the map noticed.".into(),
-            "Mira walked until the hills flattened, then until they did not. The paper in her coat whispered against its folds, still certain of a country that had stopped answering.".into(),
-            "At dusk she found a signpost with no sign and a bench with no road. She sat, because the bench asked nothing of her.".into(),
-        ],
-    });
+    s.source.reader = Some(SourceReaderView::from_text(
+        novel.key.clone(),
+        novel.meta.name.clone(),
+        index,
+        chapter,
+        "The road had been gone for three days before the map noticed.\n\nMira walked until the hills flattened, then until they did not. The paper in her coat whispered against its folds, still certain of a country that had stopped answering.\n\nAt dusk she found a signpost with no sign and a bench with no road. She sat, because the bench asked nothing of her.",
+    ));
+    s.screen = Screen::SourceReader;
+}
+
+/// The repeatable long-chapter fixture: 3,000 paragraphs, used by reader virtualization and
+/// progress tests so their cost is a property of the fixture, not of a real source.
+fn scene_source_reader_long(s: &mut State) {
+    scene_source_novel(s);
+    let Some(novel) = s.source.novel.as_ref() else {
+        return;
+    };
+    let index = 3;
+    let Some(chapter) = novel
+        .chapters
+        .get(index)
+        .map(|chapter| chapter.name.clone())
+    else {
+        return;
+    };
+    let paragraphs = (0..3_000)
+        .map(|i| {
+            format!(
+                "Paragraph {}. Mira followed the road until the map forgot it, then kept walking because the page kept turning. The hills flattened, then did not, and the paper in her coat whispered against its folds.",
+                i + 1
+            )
+        })
+        .collect();
+    let mut reader = SourceReaderView::from_text(
+        novel.key.clone(),
+        novel.meta.name.clone(),
+        index,
+        chapter,
+        "",
+    );
+    reader.set_paragraphs(paragraphs);
+    s.source.reader = Some(reader);
     s.screen = Screen::SourceReader;
 }
 
@@ -2341,6 +2508,7 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
         ("source-novel", scene_source_novel),
         ("source-novel-added", scene_source_novel_added),
         ("source-reader", scene_source_reader),
+        ("source-reader-long", scene_source_reader_long),
         ("offline", scene_offline),
     ]
 }

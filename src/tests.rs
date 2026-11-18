@@ -85,6 +85,18 @@ fn pump_until(
     done(&rt.state)
 }
 
+
+fn mounted_paragraph_rows(rt: &Runtime<State>) -> usize {
+    rt.elements()
+        .iter()
+        .filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|key| key.contains("-para-") && !key.contains("-text-"))
+        })
+        .count()
+}
+
 #[cfg(unix)]
 fn write_plugin_repo(dir: &std::path::Path, version: &str, title: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -1275,7 +1287,7 @@ esac
         == Screen::SourceReader));
     let reader = rt.state.source.reader.as_ref().expect("reader");
     assert_eq!(reader.chapter_index, 0);
-    assert_eq!(reader.paragraphs.len(), 2);
+    assert_eq!(reader.paragraph_count(), 2);
 
     rt.state.scroll_frac.set(0.4);
     rt.frame(1.0);
@@ -1298,11 +1310,11 @@ fn reader_chrome_hides_while_scrolling_down_and_returns_on_scroll_up() {
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
     let reader = state.source.reader.as_mut().expect("reader");
-    reader.paragraphs = vec![
+    reader.set_paragraphs(vec![
         "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
             .into();
         28
-    ];
+    ]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -1347,11 +1359,11 @@ fn reader_arrow_keys_scroll_and_reveal_chrome_at_the_chapter_end() {
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
     let reader = state.source.reader.as_mut().expect("reader");
-    reader.paragraphs = vec![
+    reader.set_paragraphs(vec![
         "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
             .into();
         28
-    ];
+    ]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -1439,7 +1451,14 @@ fn reader_arrow_keys_scroll_and_reveal_chrome_at_the_chapter_end() {
     );
 
     let mut presses = 0;
-    while rt.state.scroll.borrow().offset < max - 1.0 && presses < 200 {
+    loop {
+        let (offset, limit) = {
+            let k = rt.state.scroll.borrow();
+            (k.offset, k.max)
+        };
+        if offset >= limit - 1.0 || presses >= 200 {
+            break;
+        }
         rt.key(KeyEvent {
             key: Key::Down,
             mods: Mods::default(),
@@ -1451,7 +1470,7 @@ fn reader_arrow_keys_scroll_and_reveal_chrome_at_the_chapter_end() {
         rt.frame(1.0 / 60.0);
     }
     assert!(
-        rt.state.scroll.borrow().offset >= max - 0.01,
+        rt.state.scroll.borrow().offset >= rt.state.scroll.borrow().max - 0.01,
         "down clamps at the chapter end"
     );
     let end_top = rt.presented("source-reader-back").expect("back button").0[1];
@@ -1461,13 +1480,14 @@ fn reader_arrow_keys_scroll_and_reveal_chrome_at_the_chapter_end() {
         "the chapter end reveals chrome: top {hidden_top} -> {end_top}, footer {hidden_footer} -> {end_footer}"
     );
 
+    let end_max = rt.state.scroll.borrow().max;
     rt.key(KeyEvent {
         key: Key::Up,
         mods: Mods::default(),
     });
     rt.frame(1.0 / 60.0);
     assert!(
-        (max - rt.state.scroll.borrow().offset - 40.0).abs() < 0.01,
+        (end_max - rt.state.scroll.borrow().offset - 40.0).abs() < 0.01,
         "up moves one reading step"
     );
     assert!(
@@ -1482,11 +1502,11 @@ fn phone_reader_arrow_keys_and_chrome_use_the_same_boundaries() {
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
     let reader = state.source.reader.as_mut().expect("reader");
-    reader.paragraphs = vec![
+    reader.set_paragraphs(vec![
         "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
             .into();
         28
-    ];
+    ]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -1534,7 +1554,14 @@ fn phone_reader_arrow_keys_and_chrome_use_the_same_boundaries() {
     );
 
     let mut presses = 0;
-    while rt.state.scroll.borrow().offset < max - 1.0 && presses < 200 {
+    loop {
+        let (offset, limit) = {
+            let k = rt.state.scroll.borrow();
+            (k.offset, k.max)
+        };
+        if offset >= limit - 1.0 || presses >= 200 {
+            break;
+        }
         rt.key(KeyEvent {
             key: Key::Down,
             mods: Mods::default(),
@@ -1546,7 +1573,7 @@ fn phone_reader_arrow_keys_and_chrome_use_the_same_boundaries() {
         rt.frame(1.0 / 60.0);
     }
     assert!(
-        rt.state.scroll.borrow().offset >= max - 0.01,
+        rt.state.scroll.borrow().offset >= rt.state.scroll.borrow().max - 0.01,
         "the phone reader clamps at the chapter end"
     );
     let end_top = rt.presented("source-reader-back").expect("back button").0[1];
@@ -1562,7 +1589,12 @@ fn short_reader_chapter_keeps_chrome_visible() {
     let dir = TempDir::new("short-reader");
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
-    state.source.reader.as_mut().unwrap().paragraphs = vec!["A short chapter.".into()];
+    state
+        .source
+        .reader
+        .as_mut()
+        .unwrap()
+        .set_paragraphs(vec!["A short chapter.".into()]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -1602,11 +1634,11 @@ fn restored_reader_position_keeps_chrome_visible_until_the_first_manual_scroll()
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
     let reader = state.source.reader.as_mut().expect("reader");
-    reader.paragraphs = vec![
+    reader.set_paragraphs(vec![
         "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
             .into();
         28
-    ];
+    ]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -2188,6 +2220,8 @@ fn library_shows_only_explicit_members_and_filters_them() {
             chapter: 1,
             offset: 0.0,
             updated_at: 1,
+            paragraph: None,
+            paragraph_offset: None,
         },
     );
     rt.state.screen = Screen::Library;
@@ -3121,6 +3155,8 @@ fn library_view_sort_filter_and_continue_rail_persist() {
             chapter: 1,
             offset: 0.25,
             updated_at: 10,
+            paragraph: None,
+            paragraph_offset: None,
         },
     );
     rt.state.screen = Screen::Library;
@@ -3557,4 +3593,314 @@ fn artifact_hashes_reject_tampered_manifest_downloads() {
             .unwrap_err()
             .contains("invalid SHA-256")
     );
+}
+
+#[test]
+fn long_reader_fixture_has_three_thousand_paragraphs() {
+    let dir = TempDir::new("long-reader-fixture");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+
+    let reader = state.source.reader.as_ref().expect("long reader");
+    assert_eq!(reader.paragraph_count(), 3_000);
+    assert_eq!(state.screen, Screen::SourceReader);
+    assert!(
+        reader.paragraph(0).len() > 40,
+        "the fixture paragraphs are long enough to wrap"
+    );
+}
+
+#[test]
+fn long_chapter_mounts_only_a_viewport_window_and_scrolls_to_the_end() {
+    let dir = TempDir::new("long-reader-window");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let mounted = mounted_paragraph_rows(&rt);
+    assert!(
+        (4..80).contains(&mounted),
+        "a 3,000-paragraph chapter mounts a viewport window, not the chapter: {mounted}"
+    );
+    assert!(
+        rt.elements().len() < 300,
+        "the semantic tree stays bounded to mounted rows: {}",
+        rt.elements().len()
+    );
+
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    for _ in 0..8 {
+        rt.wheel(scroll[0] + scroll[2] / 2.0, scroll[1] + scroll[3] / 2.0, -200_000.0);
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    let max = rt.state.scroll.borrow().max;
+    assert!(max > 100_000.0, "the fixture is a long chapter: {max}");
+    assert!(
+        rt.state.scroll.borrow().offset >= max - 1.0,
+        "scrolling reaches the chapter end: {} / {max}",
+        rt.state.scroll.borrow().offset
+    );
+    assert!(
+        mounted_paragraph_rows(&rt) < 80,
+        "the mounted window stays bounded at the end"
+    );
+}
+
+#[test]
+fn mounted_text_can_be_selected_without_unvirtualizing_the_chapter() {
+    let dir = TempDir::new("long-reader-selection");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let text_key = format!("{key}-text-0");
+    rt.update(|_, tx| tx.select_text(text_key.clone(), 0..9));
+    rt.frame(0.0);
+    let selected = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(text_key.as_str()))
+        .and_then(|e| e.selected);
+    assert_eq!(selected.as_deref(), Some("Paragraph"));
+    assert!(
+        mounted_paragraph_rows(&rt) < 80,
+        "selecting a mounted paragraph does not mount the whole chapter"
+    );
+}
+
+#[test]
+fn long_chapter_navigation_saves_progress_and_opens_the_next_chapter() {
+    let dir = TempDir::new("long-reader-navigation");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = runtime(state);
+    let installed = install_fixture_source(&mut rt);
+    rt.state.source.plugin = Some(installed);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    rt.state.scroll_frac.set(0.5);
+    rt.state.source_step_chapter(1);
+    assert!(
+        pump_until(&mut rt, Duration::from_secs(5), |s| s
+            .source
+            .reader
+            .as_ref()
+            .is_some_and(|r| r.chapter_index == 4)),
+        "next chapter did not open: {:?}",
+        rt.state.source.error
+    );
+    let progress = rt
+        .state
+        .profile
+        .progress
+        .get(&key)
+        .expect("saved progress");
+    assert_eq!(progress.chapter, 4, "the new chapter becomes the saved place");
+    assert!(
+        rt.state.profile.source_refs[&key].read_chapters.contains(&3),
+        "the chapter left behind is marked read"
+    );
+}
+
+#[test]
+fn reader_body_reuses_its_memo_and_keeps_the_place_across_typography_changes() {
+    use crate::screens::READER_BODY_BUILDS;
+
+    let dir = TempDir::new("reader-memo");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let before = READER_BODY_BUILDS.with(|builds| builds.replace(0));
+    assert!(before >= 1, "the first frame built the reader body");
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(
+        READER_BODY_BUILDS.with(|builds| builds.get()),
+        0,
+        "an unrelated commit reuses the memoized reader body"
+    );
+
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    rt.wheel(scroll[0] + scroll[2] / 2.0, scroll[1] + scroll[3] / 2.0, -20_000.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let place = rt.state.scroll_frac.get();
+    assert!(place > 0.05, "the fixture scrolled away from the top: {place}");
+
+    rt.state.notice = Some("sync finished".into());
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(
+        READER_BODY_BUILDS.with(|builds| builds.get()),
+        0,
+        "a notice commit reuses the body"
+    );
+
+    rt.state.profile.font_scale = 1.1;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(
+        READER_BODY_BUILDS.with(|builds| builds.get()),
+        1,
+        "a font change builds the body once"
+    );
+    assert!(
+        (rt.state.scroll_frac.get() - place).abs() < 0.05,
+        "a font change keeps the reading place: {place} -> {}",
+        rt.state.scroll_frac.get()
+    );
+}
+
+#[test]
+fn reading_progress_saves_the_visible_paragraph_anchor() {
+    let dir = TempDir::new("reader-anchor-save");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let mut rt = runtime(state);
+    rt.set_viewport((900.0, 420.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    rt.wheel(scroll[0] + scroll[2] / 2.0, scroll[1] + scroll[3] / 2.0, -20_000.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let key = rt.state.source.reader.as_ref().unwrap().key.clone();
+    rt.state.save_reading_place();
+    let place = rt.state.profile.progress.get(&key).expect("saved place");
+    let anchor = place.paragraph.expect("paragraph anchor");
+    assert!(
+        (4..3_000).contains(&anchor),
+        "the anchor names a visible paragraph: {anchor}"
+    );
+    assert_eq!(place.chapter, 3);
+    assert!(place.offset > 0.01);
+}
+
+#[test]
+fn restoring_a_paragraph_anchor_reveals_that_row() {
+    let dir = TempDir::new("reader-anchor-restore");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = runtime(state);
+    rt.set_viewport((900.0, 420.0), 2.0);
+    rt.state.profile.progress.insert(
+        key.clone(),
+        Progress {
+            chapter: 3,
+            offset: 0.2,
+            updated_at: 1,
+            paragraph: Some(500),
+            paragraph_offset: Some(0.0),
+        },
+    );
+    rt.state.restore_reader_place(&key, 3);
+    rt.invalidate();
+    rt.frame(0.0);
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
+    let row_key = format!("{key}-para-500");
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(row_key.as_str()))
+        .unwrap_or_else(|| panic!("paragraph 500 is not mounted; window starts at {}", rt.state.reader_visible_start.get()));
+    assert!(
+        row.visible[2] > 0.0 && row.visible[3] > 0.0,
+        "the restore reveals paragraph 500: {:?}",
+        row.visible
+    );
+}
+
+#[test]
+fn restoring_without_an_anchor_falls_back_to_the_fraction() {
+    let dir = TempDir::new("reader-anchor-fallback");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = runtime(state);
+    rt.set_viewport((900.0, 420.0), 2.0);
+    rt.state.profile.progress.insert(
+        key.clone(),
+        Progress {
+            chapter: 3,
+            offset: 0.5,
+            updated_at: 1,
+            paragraph: None,
+            paragraph_offset: None,
+        },
+    );
+    rt.state.restore_reader_place(&key, 3);
+    rt.invalidate();
+    rt.frame(0.0);
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        (rt.state.scroll_frac.get() - 0.5).abs() < 0.05,
+        "fractional restore lands within one screen: {}",
+        rt.state.scroll_frac.get()
+    );
+}
+
+#[test]
+fn leaving_the_reader_saves_the_place_and_drops_the_chapter() {
+    let dir = TempDir::new("reader-exit");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    state.scroll_frac.set(0.42);
+    state.leave_reader();
+
+    assert_eq!(state.screen, Screen::SourceNovel);
+    assert!(state.source.reader.is_none(), "the chapter text is released");
+    let place = state.profile.progress.get(&key).expect("saved place");
+    assert_eq!(place.chapter, 3);
+    assert!((place.offset - 0.42).abs() < 0.01);
 }

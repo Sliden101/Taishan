@@ -15,6 +15,8 @@ type Key = (String, String);
 /// Decoded cover bytes kept for the shelf and story header. The wasm heap also holds Rune's
 /// glyph and image atlases, so this budget leaves room under the 32 MB tab-footprint gate.
 const COVER_BUDGET_BYTES: u64 = 20 * 1024 * 1024;
+/// Phones keep less decoded cover memory; the 20-cover gate still fits.
+const PHONE_COVER_BUDGET_BYTES: u64 = 14 * 1024 * 1024;
 /// A hard cap on the decoded cover's longest side. It stays above the device-pixel size of the
 /// cards and header while keeping a 20-cover shelf inside the tab-footprint gate.
 const COVER_MAX_SIDE_PX: f32 = 352.0;
@@ -51,6 +53,8 @@ pub(crate) struct CoverCache {
     /// longer shows instead of growing without bound.
     used: BTreeMap<Key, u64>,
     tick: u64,
+    /// `None` uses the desktop budget; a phone view sets the smaller budget.
+    budget_bytes: Option<u64>,
     #[cfg(not(target_arch = "wasm32"))]
     jobs: Option<std::sync::mpsc::Sender<CoverJob>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -171,6 +175,29 @@ impl CoverCache {
         }
     }
 
+    /// The reader draws no covers: drop the shelf's decoded covers before its chapter mounts.
+    pub(crate) fn clear_for_reader(&mut self) {
+        self.images.clear();
+        self.bytes.clear();
+        self.used.clear();
+        self.total_bytes = 0;
+    }
+
+    /// Pick the budget for the viewport's device class and evict down to it immediately.
+    pub(crate) fn set_device(&mut self, mobile: bool) {
+        let budget = if mobile {
+            PHONE_COVER_BUDGET_BYTES
+        } else {
+            COVER_BUDGET_BYTES
+        };
+        if self.budget_bytes != Some(budget) {
+            self.budget_bytes = Some(budget);
+            if self.total_bytes > budget {
+                self.prune_to(budget);
+            }
+        }
+    }
+
     /// Drains completed native fetches. The image cache's own waker handles decode completion;
     /// this only makes the new handle visible to the next view build.
     pub(crate) fn poll(&mut self) -> bool {
@@ -257,7 +284,7 @@ impl CoverCache {
     /// first. Pending downloads stay until they land, so a burst of newly visible cards is not
     /// cancelled.
     fn prune(&mut self) -> bool {
-        self.prune_to(COVER_BUDGET_BYTES)
+        self.prune_to(self.budget_bytes.unwrap_or(COVER_BUDGET_BYTES))
     }
 
     fn prune_to(&mut self, budget: u64) -> bool {
@@ -531,6 +558,16 @@ mod tests {
         assert!(cache.images.contains_key(&c), "newest cover stays");
         assert!(!cache.images.contains_key(&b), "least recently used cover goes");
         assert_eq!(cache.total_bytes, each * 2);
+    }
+
+    #[test]
+    fn phone_views_use_a_smaller_cover_budget() {
+        let mut cache = CoverCache::default();
+        cache.set_device(false);
+        assert_eq!(cache.budget_bytes, Some(COVER_BUDGET_BYTES));
+        cache.set_device(true);
+        assert_eq!(cache.budget_bytes, Some(PHONE_COVER_BUDGET_BYTES));
+        assert!(PHONE_COVER_BUDGET_BYTES < COVER_BUDGET_BYTES);
     }
 
     #[test]
