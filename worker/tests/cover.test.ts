@@ -75,7 +75,7 @@ describe("cover cache", () => {
     expect(second.headers.get("access-control-allow-origin")).toBe(
       "http://localhost:8000",
     );
-    expect(second.headers.get("cache-control")).toBe("public, max-age=86400");
+    expect(second.headers.get("cache-control")).toBe("public, max-age=604800");
   });
 
   it("separates cache entries by source and URL", async () => {
@@ -119,4 +119,27 @@ describe("cover cache", () => {
     expect((await request()).status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
-});
+
+
+  it("answers a matching If-None-Match with 304", async () => {
+    const upstream = unique();
+    const fetchMock = vi.fn(async () => imageResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    const request = (headers: Record<string, string> = {}) =>
+      SELF.fetch(
+        `${base}/api/cover?source=asurascans&url=${encodeURIComponent(upstream)}`,
+        { headers },
+      );
+
+    const first = await request();
+    expect(first.status).toBe(200);
+    const etag = first.headers.get("etag");
+    expect(etag).toBeTruthy();
+
+    const second = await request({ "if-none-match": etag! });
+    expect(second.status).toBe(304);
+    expect(second.headers.get("etag")).toBe(etag);
+    expect(second.headers.get("x-taishan-cover-cache")).toBe("hit");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+})

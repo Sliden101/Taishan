@@ -36,8 +36,10 @@ The production reader is the committed `web-dist/` directory. Cloudflare Pages p
 scripts/update-web-dist.sh
 ```
 
-The wrapper runs Rune's `web-build.sh`, installs the page shell and fonts, and copies
-`web/sources/` beside the app.
+The wrapper runs Rune's `web-build.sh`, installs the page shell and fonts, builds the tiny
+`taishan-kdf` wasm module, precompresses the app wasm with Brotli, and copies `web/sources/`
+beside the app. `web/_headers` gives every content-hashed asset an immutable rule; HTML
+revalidates, while source manifests use a short TTL with stale-while-revalidate.
 
 ## Configuration
 
@@ -57,7 +59,9 @@ the hashed file; old hashed wasm files remain deployable for pages still holding
 
 ## Deployed sources
 
-`web/sources/plugins.min.json` lists every bundled source with its wasm artifact and proxy hosts.
+`web/sources/plugins.min.json` lists every bundled source with its content-hashed wasm artifact
+and proxy hosts. Old hashed artifacts stay in `web/sources/` so a page holding an older manifest
+can still load its source.
 `web/sources/index.json` is the curated web index Discover reads. Rebuild both, and every wasm
 artifact, with:
 
@@ -82,8 +86,11 @@ hardware acceleration/WebGPU; Chrome and Edge expose diagnostics at `chrome://gp
 experimental flag at `chrome://flags/#enable-unsafe-webgpu`.
 
 JSPI is used for network-backed source calls; current Chromium and other current browsers
-support it. The app polls pending browser jobs on a short timer because Rune's wasm `Latest`
-currently lands answers without invoking its waker.
+support it. Rune's wasm `Latest` wakes the app when an answer lands, so the reader has no polling
+timer; a settled tab schedules no periodic view rebuilds. Sign-in derives its verifier in a
+short-lived worker with its own wasm module, keeping the 64 MiB Argon2 workspace out of the
+reader's heap. Installed sources keep a warm Worker and reuse its compiled module; their bytes
+live in the Cache API and migrate once from the old base64-in-localStorage store.
 
 ## Deployment
 

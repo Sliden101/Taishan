@@ -52,6 +52,13 @@ use crate::source_index::SourceIndex;
 use crate::store::{Profile, Progress, SourceChapterRef, SourceRef, Store, ThemeMode, now_ms};
 use crate::ui::paint;
 
+/// A wasm heap above this is under pressure: shed caches before the hard ceiling fails the tab.
+const WASM_SOFT_LIMIT_BYTES: usize = 128 * 1024 * 1024;
+
+fn over_memory_soft_limit(bytes: usize) -> bool {
+    bytes > WASM_SOFT_LIMIT_BYTES
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Auth,
@@ -2017,6 +2024,14 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     }
     if s.reader_save_now.replace(false) {
         s.save_reading_place();
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let bytes = core::arch::wasm32::memory_size(0) * 65_536;
+        if over_memory_soft_limit(bytes) {
+            // Covers are the first cache to shed; the visible frame's text and layout stay.
+            s.covers.borrow_mut().clear_for_reader();
+        }
     }
 
     if let Some(result) = s.sync.take() {

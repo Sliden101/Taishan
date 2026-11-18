@@ -3904,3 +3904,24 @@ fn leaving_the_reader_saves_the_place_and_drops_the_chapter() {
     assert_eq!(place.chapter, 3);
     assert!((place.offset - 0.42).abs() < 0.01);
 }
+
+#[test]
+fn wasm_memory_pressure_has_a_soft_limit() {
+    assert!(!over_memory_soft_limit(WASM_SOFT_LIMIT_BYTES));
+    assert!(over_memory_soft_limit(WASM_SOFT_LIMIT_BYTES + 1));
+}
+
+#[test]
+fn a_page_hide_save_request_persists_the_reader_place() {
+    let dir = TempDir::new("reader-pagehide");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = runtime(state);
+    rt.state.scroll_frac.set(0.31);
+    rt.state.reader_save_now.set(true);
+    rt.frame(1.0 / 60.0);
+    let place = rt.state.profile.progress.get(&key).expect("saved place");
+    assert!((place.offset - 0.31).abs() < 0.01);
+    assert!(!rt.state.reader_save_now.get(), "the request is consumed");
+}

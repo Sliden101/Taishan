@@ -19,6 +19,9 @@ jobs:
       - name: Build and test
         run: cargo test --workspace
 
+      - name: Script tests
+        run: node --test scripts/web-perf.test.mjs scripts/kdf.test.mjs
+
   worker:
     runs-on: ubuntu-latest
     defaults:

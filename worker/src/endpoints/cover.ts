@@ -6,7 +6,7 @@ const MAX_REDIRECTS = 3;
 const TIMEOUT_MS = 15_000;
 const CACHE_PATH = "/__taishan_cover_cache";
 const CACHE_VERSION = "v1";
-const CACHE_CONTROL = "public, max-age=86400";
+const CACHE_CONTROL = "public, max-age=604800";
 const CACHE_STATUS = "X-Taishan-Cover-Cache";
 
 export async function coverProxy(c: AppContext) {
@@ -37,8 +37,17 @@ export async function coverProxy(c: AppContext) {
   const cacheKey = coverCacheKey(c.req.url, source, current.toString());
   const cached = await cachedCover(cacheKey);
   if (cached) {
+    const etag = cached.etag ?? etagFor(cached.bytes);
+    if (c.req.header("if-none-match") === etag) {
+      return c.body(null, 304, {
+        "Cache-Control": CACHE_CONTROL,
+        ETag: etag,
+        [CACHE_STATUS]: "hit",
+      });
+    }
     return c.body(cached.bytes, 200, {
       ...cached.headers,
+      ETag: etag,
       [CACHE_STATUS]: "hit",
     });
   }
@@ -78,12 +87,14 @@ export async function coverProxy(c: AppContext) {
       }
       const bytes = await readBytes(response);
       if (bytes === null) return fail(c, 413, "The cover is too large");
+      const etag = etagFor(bytes);
       const headers = {
         "Content-Type": contentType,
         "Cache-Control": CACHE_CONTROL,
+        ETag: etag,
         [CACHE_STATUS]: "miss",
       };
-      await storeCover(cacheKey, bytes, contentType);
+      await storeCover(cacheKey, bytes, contentType, etag);
       return c.body(bytes, 200, headers);
     }
     return fail(c, 502, "The cover redirected too many times");
@@ -108,12 +119,17 @@ function coverCacheKey(requestUrl: string, source: string, url: string): Request
 
 async function cachedCover(
   key: Request,
-): Promise<{ bytes: ArrayBuffer; headers: Record<string, string> } | null> {
+): Promise<{
+  bytes: ArrayBuffer;
+  etag: string | null;
+  headers: Record<string, string>;
+} | null> {
   try {
     const response = await caches.default.match(key);
     if (!response) return null;
     return {
       bytes: await response.arrayBuffer(),
+      etag: response.headers.get("ETag"),
       headers: {
         "Content-Type": response.headers.get("Content-Type") ?? "image/*",
         "Cache-Control": CACHE_CONTROL,
@@ -125,7 +141,12 @@ async function cachedCover(
   }
 }
 
-async function storeCover(key: Request, bytes: ArrayBuffer, contentType: string): Promise<void> {
+async function storeCover(
+  key: Request,
+  bytes: ArrayBuffer,
+  contentType: string,
+  etag: string,
+): Promise<void> {
   try {
     await caches.default.put(
       key,
@@ -134,6 +155,7 @@ async function storeCover(key: Request, bytes: ArrayBuffer, contentType: string)
         headers: {
           "Content-Type": contentType,
           "Cache-Control": CACHE_CONTROL,
+          ETag: etag,
         },
       }),
     );
@@ -141,6 +163,18 @@ async function storeCover(key: Request, bytes: ArrayBuffer, contentType: string)
     // A cache write failure must not fail a usable cover response.
     console.error("taishan-cover-cache-write:", error);
   }
+}
+
+/// A cheap, stable validator for a cached image. The bytes are already in memory, so this costs
+/// one pass and stays deterministic across isolates.
+function etagFor(bytes: ArrayBuffer): string {
+  const data = new Uint8Array(bytes);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < data.length; i += 1) {
+    hash ^= data[i];
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `"taishan-${(hash >>> 0).toString(16).padStart(8, "0")}-${data.length}"`;
 }
 
 async function readBytes(response: Response): Promise<ArrayBuffer | null> {
