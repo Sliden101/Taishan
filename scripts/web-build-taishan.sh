@@ -93,4 +93,5 @@ if [[ -d web/sources ]]; then
 fi
 if [[ -d ../rune/crates/rune/assets/web ]]; then
   cp ../rune/crates/rune/assets/web/Inter-*.ttf "$out"/
+  python3 scripts/subset-web-fonts.py "$out"
 fi

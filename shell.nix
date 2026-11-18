@@ -1,6 +1,6 @@
 { pkgs ? import <nixpkgs> { } }:
 let
-  libs = with pkgs; [ libxkbcommon wayland vulkan-loader binaryen brotli ];
+  libs = with pkgs; [ libxkbcommon wayland vulkan-loader binaryen brotli python3Packages.fonttools ];
 in
 pkgs.mkShell {
   packages = libs;
