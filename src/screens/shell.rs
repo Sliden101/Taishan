@@ -159,7 +159,7 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
             p,
             |s: &mut State| {
                 s.screen = Screen::Discover;
-                if s.profile.sources.view().available().next().is_none()
+                if s.profile.sources.view().catalog_count() == 0
                     && !s.profile.sources.repositories().is_empty()
                 {
                     s.request_manifest();
@@ -256,7 +256,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
         p,
         |s: &mut State| {
             s.screen = Screen::Discover;
-            if s.profile.sources.view().available().next().is_none()
+            if s.profile.sources.view().catalog_count() == 0
                 && !s.profile.sources.repositories().is_empty()
             {
                 s.request_manifest();

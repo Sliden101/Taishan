@@ -333,7 +333,7 @@ pub struct Loaded {
 
 pub struct Store {
     dir: PathBuf,
-    forward: Cell<bool>,
+    refuse_save: Cell<bool>,
 }
 
 impl Store {
@@ -344,7 +344,7 @@ impl Store {
         {
             return Self {
                 dir: PathBuf::from("browser"),
-                forward: Cell::new(false),
+                refuse_save: Cell::new(false),
             };
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -352,14 +352,14 @@ impl Store {
             if let Some(dir) = std::env::var_os("TAISHAN_DATA_DIR") {
                 return Self {
                     dir: PathBuf::from(dir),
-                    forward: Cell::new(false),
+                    refuse_save: Cell::new(false),
                 };
             }
             if headless() {
                 return Self {
                     dir: std::env::temp_dir()
                         .join(format!("{APP_ID}-headless-{}", std::process::id())),
-                    forward: Cell::new(false),
+                    refuse_save: Cell::new(false),
                 };
             }
             let dir = rune::dirs::AppDirs::new(APP_ID)
@@ -367,7 +367,7 @@ impl Store {
                 .unwrap_or_else(|| std::env::temp_dir().join(APP_ID));
             Self {
                 dir,
-                forward: Cell::new(false),
+                refuse_save: Cell::new(false),
             }
         }
     }
@@ -375,7 +375,7 @@ impl Store {
     pub fn at(dir: impl AsRef<Path>) -> Store {
         Self {
             dir: dir.as_ref().to_path_buf(),
-            forward: Cell::new(false),
+            refuse_save: Cell::new(false),
         }
     }
 
@@ -450,7 +450,7 @@ impl Store {
 
     fn finish(&self, mut profile: Profile, notice: Option<String>) -> Loaded {
         if profile.schema > SCHEMA_VERSION {
-            self.forward.set(true);
+            self.refuse_save.set(true);
             return Loaded {
                 profile,
                 notice: Some(
@@ -466,7 +466,7 @@ impl Store {
     }
 
     pub fn save(&self, profile: &Profile) -> Result<(), String> {
-        if self.forward.get() {
+        if self.refuse_save.get() {
             return Err(
                 "This profile was written by a newer Taishan build; it will not be overwritten."
                     .into(),

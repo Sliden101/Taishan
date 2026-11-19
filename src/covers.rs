@@ -94,7 +94,7 @@ pub(crate) struct CoverRequest<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoverScope {
     Drawing { phone: bool },
-    Bare,
+    Reader,
 }
 
 impl CoverCache {
@@ -109,7 +109,7 @@ impl CoverCache {
 
     pub(crate) fn tick(&mut self, scope: CoverScope) -> bool {
         match scope {
-            CoverScope::Bare => {
+            CoverScope::Reader => {
                 self.clear_for_reader();
                 false
             }
@@ -486,6 +486,27 @@ mod tests {
             sanitize_cover(Some("https://cdn.example.com/cover-not-available.png")),
             None
         );
+    }
+
+    #[test]
+    fn the_public_cover_interface_handles_url_rejection_and_empty_ticks() {
+        let mut cache = CoverCache::default();
+        cache.install(Arc::new(|| {}));
+        for url in ["", "/relative/cover.jpg", "data:image/png;base64,AAAA"] {
+            assert!(
+                cache
+                    .cover(CoverRequest {
+                        source: "novelhall",
+                        url: Some(url),
+                        size_pt: 48.0,
+                        scale: 1.0,
+                    })
+                    .is_none(),
+                "{url} must not produce pixels"
+            );
+        }
+        assert!(!cache.tick(CoverScope::Drawing { phone: false }));
+        assert!(!cache.tick(CoverScope::Reader));
     }
 
     #[test]

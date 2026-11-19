@@ -141,19 +141,25 @@ impl ReaderSession {
         }
     }
 
+    fn place_chrome(&self) {
+        let hidden = self.inner.chrome_hidden.get();
+        let top = self.inner.top_h.get();
+        let bottom = self.inner.bottom_h.get();
+        self.inner
+            .chrome_top
+            .set([0.0, if hidden { -top } else { 0.0 }]);
+        self.inner
+            .chrome_bottom
+            .set([0.0, if hidden { bottom } else { 0.0 }]);
+    }
+
     pub(crate) fn layout(&self, top_h: f32, bottom_h: f32) {
         let changed = (self.inner.top_h.get() - top_h).abs() > 0.01
             || (self.inner.bottom_h.get() - bottom_h).abs() > 0.01;
         self.inner.top_h.set(top_h);
         self.inner.bottom_h.set(bottom_h);
         if changed {
-            let hidden = self.inner.chrome_hidden.get();
-            self.inner
-                .chrome_top
-                .set([0.0, if hidden { -top_h } else { 0.0 }]);
-            self.inner
-                .chrome_bottom
-                .set([0.0, if hidden { bottom_h } else { 0.0 }]);
+            self.place_chrome();
         }
     }
 
@@ -195,14 +201,7 @@ impl ReaderSession {
         };
         if hide != hidden {
             self.inner.chrome_hidden.set(hide);
-            let top = self.inner.top_h.get();
-            let bottom = self.inner.bottom_h.get();
-            self.inner
-                .chrome_top
-                .set([0.0, if hide { -top } else { 0.0 }]);
-            self.inner
-                .chrome_bottom
-                .set([0.0, if hide { bottom } else { 0.0 }]);
+            self.place_chrome();
         }
     }
 
@@ -336,6 +335,11 @@ impl ReaderSession {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_motion_time(&self, at: f64) {
+        self.inner.last_motion.set(at);
+    }
+
+    #[cfg(test)]
     pub(crate) fn visible(&self) -> usize {
         self.inner.visible.get()
     }
@@ -412,6 +416,21 @@ mod tests {
         let save = session.poll_save(now_ms() as f64).expect("pagehide save");
         assert!((save.offset - 0.01).abs() < 0.001);
         assert!(session.poll_save(now_ms() as f64).is_none());
+    }
+
+    #[test]
+    fn idle_save_waits_for_the_threshold_and_dirty_place() {
+        let session = session();
+        let plan = Progress::first(Place::new(0, 0.0, 1), None).restore_plan(0, 3);
+        session.open("novel".into(), 0, 3, plan, 3, 52.0, 56.0);
+        session.set_place(0.5);
+        let now = now_ms() as f64;
+        session.set_motion_time(now);
+        assert!(session.poll_save(now).is_none());
+        session.set_motion_time(now - 300.0);
+        let save = session.poll_save(now).expect("idle save");
+        assert!((save.offset - 0.5).abs() < 0.001);
+        assert!(session.poll_save(now).is_none());
     }
 
     #[test]

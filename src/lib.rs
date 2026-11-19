@@ -343,6 +343,7 @@ pub struct State {
     memory_shed_bytes: usize,
     plugin_host: PluginHost,
     plugin_job: Latest<PluginEvent>,
+    manifest_job: Latest<PluginEvent>,
     update_job: Latest<PluginEvent>,
     link_job: Latest<PluginEvent>,
     source_index: Option<SourceIndex>,
@@ -406,6 +407,7 @@ impl State {
             memory_shed_bytes: 0,
             plugin_host,
             plugin_job: Latest::default(),
+            manifest_job: Latest::default(),
             update_job: Latest::default(),
             link_job: Latest::default(),
             source_index,
@@ -545,6 +547,35 @@ impl State {
             .record(place, anchor);
     }
 
+    fn open_reader_session(
+        &mut self,
+        key: &str,
+        chapter: usize,
+        count: usize,
+    ) -> crate::reader::Save {
+        let paragraphs = self
+            .source
+            .reader
+            .as_ref()
+            .map_or(0, |reader| reader.paragraph_count());
+        let plan = self
+            .profile
+            .progress
+            .get(key)
+            .map(|progress| progress.restore_plan(chapter, paragraphs))
+            .unwrap_or_default();
+        let total = ChapterTotal::of(count, self.chapter_total(key).get());
+        self.reader.open(
+            key.to_string(),
+            chapter,
+            total.get(),
+            plan,
+            paragraphs,
+            0.0,
+            0.0,
+        )
+    }
+
     fn record_save(&mut self, save: crate::reader::Save) {
         let stamp = now_ms().max(
             self.profile
@@ -637,28 +668,8 @@ impl State {
     /// Prepare the reader for a saved place: prefer the local paragraph anchor, fall back to
     /// the sync-safe fractional offset. Returns the fractional offset.
     fn restore_reader_place(&mut self, key: &str, chapter: usize) -> f32 {
-        let paragraph_count = self
-            .source
-            .reader
-            .as_ref()
-            .map_or(0, |reader| reader.paragraph_count());
-        let plan = self
-            .profile
-            .progress
-            .get(key)
-            .map(|progress| progress.restore_plan(chapter, paragraph_count))
-            .unwrap_or_default();
-        let offset = plan.offset.clamp(0.0, 0.96);
-        self.reader.open(
-            key.to_string(),
-            chapter,
-            self.chapter_total(key).get(),
-            plan,
-            paragraph_count,
-            0.0,
-            0.0,
-        );
-        offset
+        let count = self.chapter_total(key).get();
+        self.open_reader_session(key, chapter, count).offset
     }
 
     fn save_reading_place(&mut self) {
@@ -844,7 +855,7 @@ impl State {
 
     fn request_manifest_job(&mut self, urls: Vec<String>) {
         let dir = self.plugin_host.dir().to_path_buf();
-        self.plugin_job.request((dir, urls), |(dir, urls)| {
+        self.manifest_job.request((dir, urls), |(dir, urls)| {
             let host = PluginHost::new(dir);
             let result = host.fetch_manifests(&urls);
             PluginEvent {
@@ -930,22 +941,8 @@ impl State {
                 true
             }
             Landed::Chapter { key, index, count } => {
-                self.covers.borrow_mut().tick(CoverScope::Bare);
-                let paragraphs = self
-                    .source
-                    .reader
-                    .as_ref()
-                    .map_or(0, |reader| reader.paragraph_count());
-                let plan = self
-                    .profile
-                    .progress
-                    .get(&key)
-                    .map(|progress| progress.restore_plan(index, paragraphs))
-                    .unwrap_or_default();
-                let total = ChapterTotal::of(count, self.chapter_total(&key).get());
-                let save =
-                    self.reader
-                        .open(key.clone(), index, total.get(), plan, paragraphs, 0.0, 0.0);
+                self.covers.borrow_mut().tick(CoverScope::Reader);
+                let save = self.open_reader_session(&key, index, count);
                 self.record_save(save);
                 self.screen = Screen::SourceReader;
                 self.mark_chapter_read(&key, index);
@@ -1157,6 +1154,7 @@ impl State {
     }
 
     fn open_source(&mut self, plugin: InstalledPlugin) {
+        self.source.cancel();
         let latest = self.source_prefs(&plugin.id).latest;
         self.source.plugin = Some(plugin);
         self.source.browse.clear();
@@ -1255,6 +1253,7 @@ impl State {
     }
 
     fn open_source_ref(&mut self, key: &str) {
+        self.source.cancel();
         let Some(reference) = self.profile.source_refs.get(key).cloned() else {
             return;
         };
@@ -1536,6 +1535,7 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
     s.source.set_waker(waker.clone());
     s.sync.set_waker(waker.clone());
     s.plugin_job.set_waker(waker.clone());
+    s.manifest_job.set_waker(waker.clone());
     s.update_job.set_waker(waker.clone());
     s.link_job.set_waker(waker.clone());
     s.source_index_job.set_waker(waker);
@@ -1574,7 +1574,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         {
             // Covers are the first cache to shed; the visible frame's text and layout stay.
             s.memory_shed_bytes = bytes;
-            s.covers.borrow_mut().tick(CoverScope::Bare);
+            s.covers.borrow_mut().tick(CoverScope::Reader);
         }
     }
 
@@ -1582,6 +1582,9 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         changed |= s.finish_request(result);
     }
     if let Some(event) = s.plugin_job.take() {
+        changed |= s.finish_plugin(event);
+    }
+    if let Some(event) = s.manifest_job.take() {
         changed |= s.finish_plugin(event);
     }
     if let Some(event) = s.update_job.take() {
@@ -1597,7 +1600,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         changed |= s.apply_source(landed);
     }
     let cover_scope = if s.screen == Screen::SourceReader {
-        CoverScope::Bare
+        CoverScope::Reader
     } else {
         CoverScope::Drawing {
             phone: s.mobile.get(),

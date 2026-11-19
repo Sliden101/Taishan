@@ -17,15 +17,9 @@ pub(crate) struct SourceCatalog {
     #[serde(default, rename = "plugins")]
     installed: Vec<InstalledPlugin>,
     #[serde(skip)]
-    available: BTreeMap<String, AvailableSource>,
+    offers: BTreeMap<String, BTreeMap<String, PluginMeta>>,
     #[serde(skip)]
     pending: Option<PendingLink>,
-}
-
-#[derive(Clone, Debug)]
-struct AvailableSource {
-    meta: PluginMeta,
-    origin: String,
 }
 
 #[derive(Clone, Debug)]
@@ -75,14 +69,8 @@ pub(crate) struct CatalogView<'a> {
 }
 
 impl<'a> CatalogView<'a> {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn repositories(&self) -> &'a [String] {
-        &self.catalog.repositories
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn installed(&self) -> &'a [InstalledPlugin] {
-        &self.catalog.installed
+    pub(crate) fn catalog_count(&self) -> usize {
+        self.catalog.offers.len()
     }
 
     pub(crate) fn installed_source(&self, id: &str) -> Option<&'a InstalledPlugin> {
@@ -91,37 +79,31 @@ impl<'a> CatalogView<'a> {
 
     pub(crate) fn available(&self) -> impl Iterator<Item = &'a PluginMeta> + 'a {
         self.catalog
-            .available
-            .values()
-            .filter(|source| {
-                !self
-                    .catalog
-                    .installed
-                    .iter()
-                    .any(|p| p.id == source.meta.id)
-            })
-            .map(|source| &source.meta)
+            .offers
+            .iter()
+            .filter(|(id, _)| !self.catalog.installed.iter().any(|p| &p.id == *id))
+            .filter_map(|(id, _)| self.catalog.resolve(id))
     }
 
-    pub(crate) fn catalog_count(&self) -> usize {
-        self.catalog.available.len()
-    }
-
-    #[cfg(test)]
     pub(crate) fn meta(&self, id: &str) -> Option<&'a PluginMeta> {
-        self.catalog.available.get(id).map(|source| &source.meta)
+        self.catalog.resolve(id)
     }
 
     pub(crate) fn update_for(&self, plugin: &InstalledPlugin) -> Option<&'a PluginMeta> {
-        self.catalog
-            .available
-            .get(&plugin.id)
-            .filter(|source| version_is_newer(&source.meta.version, &plugin.version))
-            .map(|source| &source.meta)
+        self.meta(&plugin.id)
+            .filter(|meta| version_is_newer(&meta.version, &plugin.version))
     }
 }
 
 impl SourceCatalog {
+    fn resolve<'a>(&'a self, id: &str) -> Option<&'a PluginMeta> {
+        let offers = self.offers.get(id)?;
+        self.repositories
+            .iter()
+            .rev()
+            .find_map(|repository| offers.get(repository))
+    }
+
     pub(crate) fn view(&self) -> CatalogView<'_> {
         CatalogView { catalog: self }
     }
@@ -161,7 +143,10 @@ impl SourceCatalog {
             }
             CatalogChange::RemoveRepository(url) => {
                 self.repositories.retain(|existing| existing != &url);
-                self.available.retain(|_, source| source.origin != url);
+                for offers in self.offers.values_mut() {
+                    offers.remove(&url);
+                }
+                self.offers.retain(|_, offers| !offers.is_empty());
                 if self
                     .pending
                     .as_ref()
@@ -174,7 +159,7 @@ impl SourceCatalog {
             }
             CatalogChange::RefreshManifests => {
                 if self.repositories.is_empty() {
-                    self.available.clear();
+                    self.offers.clear();
                     flow.notice = Some("Add a source repository first.".into());
                 } else {
                     self.effect_manifests(&mut flow);
@@ -187,18 +172,15 @@ impl SourceCatalog {
                     }
                     return flow;
                 }
-                self.available.clear();
+                self.offers.clear();
                 for plugin in result.plugins {
                     if let Some(origin) = result.origins.get(&plugin.id)
                         && self.repositories.contains(origin)
                     {
-                        self.available.insert(
-                            plugin.id.clone(),
-                            AvailableSource {
-                                meta: plugin,
-                                origin: origin.clone(),
-                            },
-                        );
+                        self.offers
+                            .entry(plugin.id.clone())
+                            .or_default()
+                            .insert(origin.clone(), plugin);
                     }
                 }
                 if !result.errors.is_empty() {
@@ -270,17 +252,17 @@ impl SourceCatalog {
                     flow.notice = Some("A source link is already being installed.".into());
                     return flow;
                 }
-                let Some(source) = self.available.get(&id).cloned() else {
+                let Some(meta) = self.resolve(&id).cloned() else {
                     return flow;
                 };
                 if let Some(installed) = self.installed.iter().find(|plugin| plugin.id == id) {
-                    if version_is_newer(&source.meta.version, &installed.version) {
-                        flow.effects.push(CatalogEffect::Update(source.meta));
+                    if version_is_newer(&meta.version, &installed.version) {
+                        flow.effects.push(CatalogEffect::Update(meta));
                     } else {
-                        flow.notice = Some(format!("{} is already up to date.", source.meta.name));
+                        flow.notice = Some(format!("{} is already up to date.", meta.name));
                     }
                 } else {
-                    flow.effects.push(CatalogEffect::Install(source.meta));
+                    flow.effects.push(CatalogEffect::Install(meta));
                 }
             }
             CatalogChange::Installed(plugin) => {
@@ -359,13 +341,10 @@ impl SourceCatalog {
                 .cloned()
                 .unwrap_or_else(|| repository.to_string());
             if self.repositories.contains(&origin) {
-                self.available.insert(
-                    plugin.id.clone(),
-                    AvailableSource {
-                        meta: plugin.clone(),
-                        origin,
-                    },
-                );
+                self.offers
+                    .entry(plugin.id.clone())
+                    .or_default()
+                    .insert(origin, plugin.clone());
             }
         }
     }
@@ -390,5 +369,128 @@ impl SourceCatalog {
             self.installed.push(plugin);
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::PluginTarget;
+
+    fn meta(id: &str, version: &str) -> PluginMeta {
+        PluginMeta {
+            id: id.into(),
+            name: id.into(),
+            version: version.into(),
+            abi: 1,
+            ..PluginMeta::default()
+        }
+    }
+
+    fn installed(id: &str, version: &str) -> InstalledPlugin {
+        InstalledPlugin {
+            id: id.into(),
+            name: id.into(),
+            version: version.into(),
+            abi: 1,
+            target: PluginTarget::Native,
+            ..InstalledPlugin::default()
+        }
+    }
+
+    fn manifest(repo: &str, meta: PluginMeta) -> ManifestResult {
+        let mut origins = BTreeMap::new();
+        origins.insert(meta.id.clone(), repo.to_string());
+        ManifestResult {
+            plugins: vec![meta],
+            errors: Vec::new(),
+            fetched: 1,
+            origins,
+        }
+    }
+
+    #[test]
+    fn failed_link_install_leaves_no_catalog_residue() {
+        let mut catalog = SourceCatalog::default();
+        let link = SourceLink {
+            manifest: "file:///repo/plugins.min.json".into(),
+            id: "fixture".into(),
+        };
+        let start = catalog.apply(CatalogChange::StartLink(link.clone()));
+        assert!(
+            start
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, CatalogEffect::FetchLink(_)))
+        );
+        let fetched = catalog.apply(CatalogChange::LinkFetched {
+            link,
+            result: manifest(&source_policy_repo(), meta("fixture", "1.0.0")),
+        });
+        assert!(
+            fetched
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, CatalogEffect::Install(_)))
+        );
+        assert!(catalog.repositories().is_empty());
+        assert_eq!(catalog.view().catalog_count(), 0);
+        assert!(catalog.installed().is_empty());
+
+        catalog.apply(CatalogChange::InstallFailed {
+            id: "fixture".into(),
+            error: "boom".into(),
+        });
+        assert!(catalog.repositories().is_empty());
+        assert!(catalog.installed().is_empty());
+        let retry = catalog.apply(CatalogChange::StartLink(SourceLink {
+            manifest: "file:///repo/plugins.min.json".into(),
+            id: "fixture".into(),
+        }));
+        assert!(
+            retry
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("Looking for source"))
+        );
+    }
+
+    #[test]
+    fn removing_a_repository_keeps_another_repositorys_offer() {
+        let mut catalog = SourceCatalog::default();
+        let first = source_policy_repo();
+        let second = "file:///other/plugins.min.json";
+        catalog.apply(CatalogChange::AddRepository(first.clone()));
+        catalog.apply(CatalogChange::AddRepository(second.into()));
+        let mut result = manifest(&first, meta("fixture", "1.0.0"));
+        result.plugins.push(meta("fixture", "2.0.0"));
+        result.origins.insert("fixture".into(), second.into());
+        catalog.apply(CatalogChange::ManifestsFetched(result));
+        assert_eq!(catalog.view().meta("fixture").unwrap().version, "2.0.0");
+        catalog.apply(CatalogChange::RemoveRepository(first));
+        assert_eq!(catalog.view().meta("fixture").unwrap().version, "2.0.0");
+    }
+
+    #[test]
+    fn installed_link_commits_its_repository_and_offers() {
+        let mut catalog = SourceCatalog::default();
+        let link = SourceLink {
+            manifest: source_policy_repo(),
+            id: "fixture".into(),
+        };
+        catalog.apply(CatalogChange::StartLink(link.clone()));
+        catalog.apply(CatalogChange::LinkFetched {
+            link: link.clone(),
+            result: manifest(&link.manifest, meta("fixture", "1.0.0")),
+        });
+        let committed = catalog.apply(CatalogChange::Installed(installed("fixture", "1.0.0")));
+        assert!(committed.save);
+        assert!(catalog.repositories().contains(&link.manifest));
+        assert_eq!(catalog.installed().len(), 1);
+        assert_eq!(catalog.view().meta("fixture").unwrap().version, "1.0.0");
+    }
+
+    fn source_policy_repo() -> String {
+        "file:///repo/plugins.min.json".into()
     }
 }
