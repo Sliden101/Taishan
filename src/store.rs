@@ -1,7 +1,7 @@
 //! Local-first persistence. Everything Taishan knows lives in one JSON file in the app's data
 //! folder, so the reader keeps working with the sync server down and picks up where it left off.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,25 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::net::DEFAULT_SYNC_URL;
 use crate::plugins::InstalledPlugin;
+use crate::reading::{Progress, ReadChapters};
 
 pub const APP_ID: &str = "dev.taishan.reader";
 pub const PROFILE_FILE: &str = "profile.json";
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Progress {
-    #[serde(default)]
-    pub chapter: usize,
-    #[serde(default)]
-    pub offset: f32,
-    #[serde(default)]
-    pub updated_at: u64,
-    /// Local paragraph anchor for this chapter. Sync keeps using `offset` only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub paragraph: Option<usize>,
-    /// Fraction into the anchored paragraph, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub paragraph_offset: Option<f32>,
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -127,7 +112,7 @@ pub struct SourceRef {
     pub chapters: Vec<SourceChapterRef>,
     /// Chapter indices the reader has opened. Local to this device, like the cached chapter list.
     #[serde(default)]
-    pub read_chapters: BTreeSet<usize>,
+    pub read_chapters: ReadChapters,
     #[serde(default)]
     pub page: String,
     #[serde(default)]

@@ -19,3 +19,15 @@ _Avoid_: heap size, RAM usage
 **Cover cache**:
 Decoded cover images retained for library and story surfaces, bounded by decoded bytes.
 _Avoid_: image cache (Rune's lower-level decoded-image store)
+
+**Reading progress**:
+The place a device stopped reading plus the chapters it has finished.
+_Avoid_: progress row, sync offset
+
+**Reading place**:
+The chapter, within-chapter fraction, and optional local paragraph anchor where reading stopped.
+_Avoid_: position, scroll position
+
+**Read set**:
+The chapters a device has finished.
+_Avoid_: read chapters, read state

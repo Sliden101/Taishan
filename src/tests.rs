@@ -244,8 +244,8 @@ fn one_account_syncs_reading_progress() {
         .get("fixture-novel")
         .cloned()
         .expect("progress arrived on the phone");
-    assert_eq!(place.chapter, 2);
-    assert!((place.offset - 0.5).abs() < 0.01);
+    assert_eq!(place.place().chapter(), 2);
+    assert!((place.place().offset() - 0.5).abs() < 0.01);
     assert_eq!(
         phone.state.profile.last_sync_device.as_deref(),
         Some("laptop")
@@ -264,7 +264,7 @@ fn one_account_syncs_reading_progress() {
             .profile
             .progress
             .get("fixture-novel")
-            .map(|p| p.chapter),
+            .map(|p| p.place().chapter()),
         Some(2)
     );
     assert!(reopened.state.profile.token.is_some());
@@ -880,8 +880,8 @@ fn source_update_replaces_binary_and_keeps_reader_data() {
     }));
     assert!(rt.state.profile.source_refs[&key].in_library);
     let progress = rt.state.profile.progress.get(&key).expect("progress kept");
-    assert_eq!(progress.chapter, 0);
-    assert!((progress.offset - 0.4).abs() < 0.01);
+    assert_eq!(progress.place().chapter(), 0);
+    assert!((progress.place().offset() - 0.4).abs() < 0.01);
     assert!(
         rt.state
             .notice
@@ -903,8 +903,8 @@ fn source_update_replaces_binary_and_keeps_reader_data() {
     assert_eq!(reopened.profile.plugins[0].version, "1.1.0");
     assert!(reopened.profile.source_refs[&key].in_library);
     let progress = reopened.profile.progress.get(&key).expect("progress kept");
-    assert_eq!(progress.chapter, 0);
-    assert!((progress.offset - 0.4).abs() < 0.01);
+    assert_eq!(progress.place().chapter(), 0);
+    assert!((progress.place().offset() - 0.4).abs() < 0.01);
 }
 
 #[cfg(unix)]
@@ -1300,8 +1300,8 @@ esac
         .progress
         .get(&key)
         .expect("source progress");
-    assert_eq!(progress.chapter, 0);
-    assert!((progress.offset - 0.4).abs() < 0.05);
+    assert_eq!(progress.place().chapter(), 0);
+    assert!((progress.place().offset() - 0.4).abs() < 0.05);
 }
 
 #[test]
@@ -1862,7 +1862,7 @@ fn source_novel_membership_is_explicit_and_keeps_progress() {
         .get(&key)
         .cloned()
         .expect("reading saved progress");
-    assert!((saved.offset - 0.4).abs() < 0.05);
+    assert!((saved.place().offset() - 0.4).abs() < 0.05);
 
     tap(&mut rt, "source-add");
     assert_eq!(rt.state.screen, Screen::SourceNovel);
@@ -1919,7 +1919,7 @@ fn source_novel_membership_is_explicit_and_keeps_progress() {
         .get(&key)
         .cloned()
         .expect("progress survives removal and restart");
-    assert!((kept.offset - saved.offset).abs() < 0.01);
+    assert!((kept.place().offset() - saved.place().offset()).abs() < 0.01);
 
     // Re-adding after the restart restores the same place.
     reopened.state.open_source_ref(&key);
@@ -1935,8 +1935,8 @@ fn source_novel_membership_is_explicit_and_keeps_progress() {
         .get(&key)
         .cloned()
         .expect("re-add keeps progress");
-    assert_eq!(restored.chapter, saved.chapter);
-    assert!((restored.offset - saved.offset).abs() < 0.01);
+    assert_eq!(restored.place().chapter(), saved.place().chapter());
+    assert!((restored.place().offset() - saved.place().offset()).abs() < 0.01);
 
     // The same controls work at phone width.
     reopened.set_viewport((390.0, 844.0), 2.0);
@@ -2052,6 +2052,40 @@ fn source_browse_toggle_adds_without_opening_the_story() {
 }
 
 #[test]
+fn continue_rail_does_not_invent_a_place() {
+    let dir = TempDir::new("continue-unstarted");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.profile.source_refs.insert(
+        "unopened".into(),
+        SourceRef {
+            key: "unopened".into(),
+            plugin_id: "fixture".into(),
+            path: "/unopened".into(),
+            title: "Unopened Story".into(),
+            chapters: (1..=3)
+                .map(|index| SourceChapterRef {
+                    name: format!("Chapter {index}"),
+                    path: format!("/unopened/{index}"),
+                    page: None,
+                })
+                .collect(),
+            in_library: true,
+            added_at: 1,
+            ..SourceRef::default()
+        },
+    );
+    rt.state.screen = Screen::Library;
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert!(rt.find("library-book-unopened").is_some());
+    assert!(
+        rt.find("library-continue").is_none(),
+        "a story with no saved place cannot continue"
+    );
+}
+
+#[test]
 fn a_fresh_install_opens_on_a_dark_empty_library() {
     let dir = TempDir::new("fresh-install");
     let mut rt = runtime(State::new(Store::at(dir.path()), None));
@@ -2110,8 +2144,8 @@ fn legacy_source_refs_load_outside_the_library_and_keep_progress() {
         .expect("legacy source ref");
     assert!(!reference.in_library, "old cached refs stay off the shelf");
     let progress = state.profile.progress.get("legacy").expect("progress");
-    assert_eq!(progress.chapter, 1);
-    assert!((progress.offset - 0.4).abs() < 0.01);
+    assert_eq!(progress.place().chapter(), 1);
+    assert!((progress.place().offset() - 0.4).abs() < 0.01);
 }
 
 #[test]
@@ -2214,16 +2248,10 @@ fn library_shows_only_explicit_members_and_filters_them() {
             ..SourceRef::default()
         },
     );
-    rt.state.profile.progress.insert(
-        "alpha".into(),
-        Progress {
-            chapter: 1,
-            offset: 0.0,
-            updated_at: 1,
-            paragraph: None,
-            paragraph_offset: None,
-        },
-    );
+    rt.state
+        .profile
+        .progress
+        .insert("alpha".into(), Progress::first(Place::new(1, 0.0, 1), None));
     rt.state.screen = Screen::Library;
     rt.set_viewport((1180.0, 1200.0), 2.0);
     rt.invalidate();
@@ -2232,7 +2260,7 @@ fn library_shows_only_explicit_members_and_filters_them() {
     assert!(rt.find("library-book-alpha").is_some());
     assert!(rt.find("library-book-beta").is_some());
     assert!(rt.find("library-book-gamma").is_none());
-    assert!(rt.find("library-unread-alpha-2").is_some());
+    assert!(rt.find("library-unread-alpha-1").is_some());
     assert!(rt.find("library-count").is_some());
 
     // Newest addition first: beta was added after alpha.
@@ -3151,13 +3179,7 @@ fn library_view_sort_filter_and_continue_rail_persist() {
     );
     rt.state.profile.progress.insert(
         "beta".into(),
-        Progress {
-            chapter: 1,
-            offset: 0.25,
-            updated_at: 10,
-            paragraph: None,
-            paragraph_offset: None,
-        },
+        Progress::first(Place::new(1, 0.25, 10), None),
     );
     rt.state.screen = Screen::Library;
     rt.set_viewport((1180.0, 1200.0), 2.0);
@@ -3353,15 +3375,21 @@ fn chapter_search_bulk_mark_read_and_opening_mark_read_state() {
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
         == Screen::SourceNovel));
     let key = rt.state.source.novel.as_ref().expect("novel").key.clone();
+    let total = rt.state.chapter_total(&key);
     assert!(
         rt.state.profile.source_refs[&key]
             .read_chapters
-            .contains(&0)
+            .contains(0, total, None),
+        "opening a chapter marks it read"
     );
     tap(&mut rt, "source-mark-all-read");
     rt.frame(0.0);
-    let reference = &rt.state.profile.source_refs[&key];
-    assert_eq!(reference.read_chapters.len(), reference.chapters.len());
+    assert_eq!(
+        rt.state
+            .reading_of(&rt.state.profile.source_refs[&key])
+            .unread(),
+        0
+    );
     assert!(rt.find("source-read-1").is_some());
     assert!(
         rt.find("source-mark-all-read").is_none(),
@@ -3716,15 +3744,17 @@ fn long_chapter_navigation_saves_progress_and_opens_the_next_chapter() {
         "next chapter did not open: {:?}",
         rt.state.source.error
     );
-    let progress = rt
-        .state
-        .profile
-        .progress
-        .get(&key)
-        .expect("saved progress");
-    assert_eq!(progress.chapter, 4, "the new chapter becomes the saved place");
+    let progress = rt.state.profile.progress.get(&key).expect("saved progress");
+    assert_eq!(
+        progress.place().chapter(),
+        4,
+        "the new chapter becomes the saved place"
+    );
+    let total = rt.state.chapter_total(&key);
     assert!(
-        rt.state.profile.source_refs[&key].read_chapters.contains(&3),
+        rt.state.profile.source_refs[&key]
+            .read_chapters
+            .contains(3, total, None),
         "the chapter left behind is marked read"
     );
 }
@@ -3805,20 +3835,24 @@ fn reading_progress_saves_the_visible_paragraph_anchor() {
     let (scroll, _) = rt
         .presented("source-reader-scroll-3")
         .expect("reader scroll");
-    rt.wheel(scroll[0] + scroll[2] / 2.0, scroll[1] + scroll[3] / 2.0, -20_000.0);
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        -20_000.0,
+    );
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
     let key = rt.state.source.reader.as_ref().unwrap().key.clone();
     rt.state.save_reading_place();
     let place = rt.state.profile.progress.get(&key).expect("saved place");
-    let anchor = place.paragraph.expect("paragraph anchor");
+    let anchor = place.anchor(3_000).expect("paragraph anchor").paragraph;
     assert!(
         (4..3_000).contains(&anchor),
         "the anchor names a visible paragraph: {anchor}"
     );
-    assert_eq!(place.chapter, 3);
-    assert!(place.offset > 0.01);
+    assert_eq!(place.place().chapter(), 3);
+    assert!(place.place().offset() > 0.01);
 }
 
 #[test]
@@ -3831,13 +3865,7 @@ fn restoring_a_paragraph_anchor_reveals_that_row() {
     rt.set_viewport((900.0, 420.0), 2.0);
     rt.state.profile.progress.insert(
         key.clone(),
-        Progress {
-            chapter: 3,
-            offset: 0.2,
-            updated_at: 1,
-            paragraph: Some(500),
-            paragraph_offset: Some(0.0),
-        },
+        Progress::first(Place::new(3, 0.2, 1), Some(Anchor { paragraph: 500 })),
     );
     rt.state.restore_reader_place(&key, 3);
     rt.invalidate();
@@ -3850,7 +3878,12 @@ fn restoring_a_paragraph_anchor_reveals_that_row() {
         .elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(row_key.as_str()))
-        .unwrap_or_else(|| panic!("paragraph 500 is not mounted; window starts at {}", rt.state.reader_visible_start.get()));
+        .unwrap_or_else(|| {
+            panic!(
+                "paragraph 500 is not mounted; window starts at {}",
+                rt.state.reader_visible_start.get()
+            )
+        });
     assert!(
         row.visible[2] > 0.0 && row.visible[3] > 0.0,
         "the restore reveals paragraph 500: {:?}",
@@ -3866,16 +3899,10 @@ fn restoring_without_an_anchor_falls_back_to_the_fraction() {
     let key = state.source.reader.as_ref().unwrap().key.clone();
     let mut rt = runtime(state);
     rt.set_viewport((900.0, 420.0), 2.0);
-    rt.state.profile.progress.insert(
-        key.clone(),
-        Progress {
-            chapter: 3,
-            offset: 0.5,
-            updated_at: 1,
-            paragraph: None,
-            paragraph_offset: None,
-        },
-    );
+    rt.state
+        .profile
+        .progress
+        .insert(key.clone(), Progress::first(Place::new(3, 0.5, 1), None));
     rt.state.restore_reader_place(&key, 3);
     rt.invalidate();
     rt.frame(0.0);
@@ -3901,8 +3928,8 @@ fn leaving_the_reader_saves_the_place_and_drops_the_chapter() {
     assert_eq!(state.screen, Screen::SourceNovel);
     assert!(state.source.reader.is_none(), "the chapter text is released");
     let place = state.profile.progress.get(&key).expect("saved place");
-    assert_eq!(place.chapter, 3);
-    assert!((place.offset - 0.42).abs() < 0.01);
+    assert_eq!(place.place().chapter(), 3);
+    assert!((place.place().offset() - 0.42).abs() < 0.01);
 }
 
 #[test]
@@ -3932,6 +3959,6 @@ fn a_page_hide_save_request_persists_the_reader_place() {
     rt.state.reader_save_now.set(true);
     rt.frame(1.0 / 60.0);
     let place = rt.state.profile.progress.get(&key).expect("saved place");
-    assert!((place.offset - 0.31).abs() < 0.01);
+    assert!((place.place().offset() - 0.31).abs() < 0.01);
     assert!(!rt.state.reader_save_now.get(), "the request is consumed");
 }

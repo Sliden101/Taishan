@@ -12,6 +12,7 @@ pub mod net;
 pub mod plugins;
 mod prelude;
 mod progress;
+pub mod reading;
 mod screens;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod server;
@@ -26,7 +27,7 @@ mod web_kdf;
 mod web_plugins;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -47,20 +48,24 @@ use crate::plugins::{
     SourceLink, parse_source_link, version_is_newer,
 };
 use crate::progress::ago;
+use crate::reading::{Anchor, ChapterTotal, Place, Progress, ReadingState};
 use crate::screens::{auth_screen, shell, source_reader};
 use crate::source_index::SourceIndex;
-use crate::store::{Profile, Progress, SourceChapterRef, SourceRef, Store, ThemeMode, now_ms};
+use crate::store::{Profile, SourceChapterRef, SourceRef, Store, ThemeMode, now_ms};
 use crate::ui::paint;
 
 /// A wasm heap above this is under pressure: shed caches before the hard ceiling fails the tab.
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 const WASM_SOFT_LIMIT_BYTES: usize = 128 * 1024 * 1024;
 
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 fn over_memory_soft_limit(bytes: usize) -> bool {
     bytes > WASM_SOFT_LIMIT_BYTES
 }
 
 /// Covers are the first cache to shed, but never the shelf's visible covers. A `Library` frame
 /// keeps them; elsewhere a 16 MiB growth step earns one shed, not a wipe on every poll.
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 fn should_shed_covers(bytes: usize, last_shed: usize, screen: Screen) -> bool {
     screen != Screen::Library && bytes > last_shed.saturating_add(16 * 1024 * 1024)
 }
@@ -330,20 +335,6 @@ impl State {
                 dirty = true;
             }
         }
-        // Read state is local and newer than the progress row. Seed it from an older profile's
-        // last-read chapter so unread badges do not jump when this build first opens the shelf.
-        let progress = profile.progress.clone();
-        for reference in profile.source_refs.values_mut() {
-            if reference.read_chapters.is_empty()
-                && let Some(progress) = progress.get(&reference.key)
-            {
-                let total = reference.chapter_count.max(reference.chapters.len()).max(1);
-                reference
-                    .read_chapters
-                    .extend(0..=progress.chapter.min(total - 1));
-                dirty = true;
-            }
-        }
         if dirty {
             let _ = store.save(&profile);
         }
@@ -543,17 +534,39 @@ impl State {
             .set_session(&self.profile.server, self.profile.token.as_deref());
     }
 
+    pub(crate) fn chapter_total(&self, key: &str) -> ChapterTotal {
+        let reference = self.profile.source_refs.get(key);
+        ChapterTotal::of(
+            reference.map_or(0, |reference| reference.chapters.len()),
+            reference.map_or(0, |reference| reference.chapter_count),
+        )
+    }
+
+    pub(crate) fn reading_with<'a>(&'a self, key: &str, chapters: usize) -> ReadingState<'a> {
+        let reference = self.profile.source_refs.get(key);
+        ReadingState::new(
+            ChapterTotal::of(
+                chapters,
+                reference.map_or(0, |reference| reference.chapter_count),
+            ),
+            reference.map(|reference| &reference.read_chapters),
+            self.profile.progress.get(key),
+        )
+    }
+
+    pub(crate) fn reading_of<'a>(&'a self, reference: &'a SourceRef) -> ReadingState<'a> {
+        ReadingState::new(
+            ChapterTotal::of(reference.chapters.len(), reference.chapter_count),
+            Some(&reference.read_chapters),
+            self.profile.progress.get(&reference.key),
+        )
+    }
+
     fn outgoing_rows(&self) -> Vec<ProgressRow> {
         self.profile
             .progress
             .iter()
-            .map(|(id, p)| ProgressRow {
-                novel_id: id.clone(),
-                chapter: p.chapter,
-                offset: p.offset,
-                updated_at: p.updated_at,
-                device: self.profile.device_name.clone(),
-            })
+            .map(|(id, progress)| ProgressRow::of(id, &self.profile.device_name, progress.place()))
             .collect()
     }
 
@@ -569,7 +582,8 @@ impl State {
                 title: reference.title.clone(),
                 author: reference.author.clone(),
                 cover: reference.cover.clone(),
-                chapter_count: reference.chapter_count.max(reference.chapters.len()),
+                chapter_count: ChapterTotal::of(reference.chapters.len(), reference.chapter_count)
+                    .get(),
                 added_at: reference.added_at,
                 updated_at: reference.updated_at,
                 in_library: reference.in_library,
@@ -579,47 +593,43 @@ impl State {
     }
 
     fn set_progress(&mut self, novel: &str, chapter: usize, offset: f32) {
-        let stamp = now_ms().max(self.profile.progress.get(novel).map_or(0, |p| p.updated_at) + 1);
+        let stamp = now_ms().max(
+            self.profile
+                .progress
+                .get(novel)
+                .map_or(0, |p| p.place().stamp())
+                + 1,
+        );
         let anchor = self
             .source
             .reader
             .as_ref()
             .filter(|reader| reader.key == novel && reader.chapter_index == chapter)
-            .map(|_| self.reader_visible_start.get());
-        self.profile.progress.insert(
-            novel.to_string(),
-            Progress {
-                chapter,
-                offset: offset.clamp(0.0, 1.0),
-                updated_at: stamp,
-                paragraph: anchor,
-                paragraph_offset: anchor.map(|_| 0.0),
-            },
-        );
+            .map(|_| Anchor {
+                paragraph: self.reader_visible_start.get(),
+            });
+        let place = Place::new(chapter, offset, stamp);
+        self.profile
+            .progress
+            .entry(novel.to_string())
+            .or_default()
+            .record(place, anchor);
     }
 
     fn merge_remote(&mut self, rows: Vec<ProgressRow>) {
         for row in rows {
-            if row.novel_id.is_empty() || row.chapter > 100_000 || !row.offset.is_finite() {
+            let Some(place) = row.place() else {
                 continue;
-            }
-            let current = self
-                .profile
-                .progress
-                .get(&row.novel_id)
-                .cloned()
-                .unwrap_or_default();
-            if row.updated_at >= current.updated_at {
-                self.profile.progress.insert(
-                    row.novel_id.clone(),
-                    Progress {
-                        chapter: row.chapter,
-                        offset: row.offset.clamp(0.0, 1.0),
-                        updated_at: row.updated_at,
-                        paragraph: None,
-                        paragraph_offset: None,
-                    },
-                );
+            };
+            match self.profile.progress.get_mut(&row.novel_id) {
+                Some(current) => {
+                    current.adopt(place);
+                }
+                None => {
+                    self.profile
+                        .progress
+                        .insert(row.novel_id.clone(), Progress::first(place, None));
+                }
             }
             self.profile.last_sync_device = Some(row.device);
         }
@@ -643,11 +653,11 @@ impl State {
                 author: row.author,
                 cover: crate::covers::sanitize_cover(row.cover.as_deref()),
                 chapters: Vec::new(),
-                read_chapters: BTreeSet::new(),
+                read_chapters: crate::reading::ReadChapters::default(),
                 page: "1".into(),
                 total_pages: 1,
                 updated_at: row.updated_at,
-                chapter_count: row.chapter_count.min(100_000),
+                chapter_count: ChapterTotal::of(0, row.chapter_count).get(),
                 in_library: row.in_library,
                 added_at: row.added_at,
                 library_updated_at: row.library_updated_at,
@@ -682,24 +692,19 @@ impl State {
     /// Prepare the reader for a saved place: prefer the local paragraph anchor, fall back to
     /// the sync-safe fractional offset. Returns the fractional offset.
     fn restore_reader_place(&mut self, key: &str, chapter: usize) -> f32 {
-        let saved = self
-            .profile
-            .progress
-            .get(key)
-            .filter(|p| p.chapter == chapter)
-            .cloned();
-        let offset = saved
-            .as_ref()
-            .map_or(0.0, |p| p.offset.clamp(0.0, 0.96));
         let paragraph_count = self
             .source
             .reader
             .as_ref()
             .map_or(0, |reader| reader.paragraph_count());
-        let anchor = saved
-            .as_ref()
-            .and_then(|p| p.paragraph)
-            .filter(|index| *index < paragraph_count);
+        let plan = self
+            .profile
+            .progress
+            .get(key)
+            .map(|progress| progress.restore_plan(chapter, paragraph_count))
+            .unwrap_or_default();
+        let offset = plan.offset.clamp(0.0, 0.96);
+        let anchor = plan.anchor.map(|anchor| anchor.paragraph);
         self.scroll_frac.set(offset);
         self.last_saved_frac = offset;
         self.want_y.set(None);
@@ -726,11 +731,10 @@ impl State {
             _ => return,
         };
         let frac = self.scroll_frac.get().clamp(0.0, 1.0);
-        let same = self
-            .profile
-            .progress
-            .get(&key)
-            .is_some_and(|p| p.chapter == chapter && (p.offset - frac).abs() < 0.002);
+        let same = self.profile.progress.get(&key).is_some_and(|progress| {
+            let place = progress.place();
+            place.chapter() == chapter && (place.offset() - frac).abs() < 0.002
+        });
         if same {
             return;
         }
@@ -1304,7 +1308,8 @@ impl State {
                             );
                             let key = novel.key.clone();
                             let novel_title = novel.meta.name.clone();
-                            let chapter_count = novel.chapters.len().max(1);
+                            let total =
+                                ChapterTotal::of(novel.chapters.len(), novel.chapters.len());
                             self.source.reader = Some(SourceReaderView::from_text(
                                 key.clone(),
                                 novel_title,
@@ -1315,7 +1320,7 @@ impl State {
                             self.covers.borrow_mut().clear_for_reader();
                             let offset = self.restore_reader_place(&key, index);
                             self.progress
-                                .set((index as f32 + offset) / chapter_count as f32);
+                                .set(Place::new(index, offset, 0).fraction(total));
                             self.screen = Screen::SourceReader;
                             self.set_progress(&key, index, offset);
                             self.mark_chapter_read(&key, index);
@@ -1378,7 +1383,9 @@ impl State {
             chapters,
             read_chapters: existing
                 .as_ref()
-                .map_or_else(BTreeSet::new, |r| r.read_chapters.clone()),
+                .map_or_else(crate::reading::ReadChapters::default, |r| {
+                    r.read_chapters.clone()
+                }),
             page: novel.page.to_string(),
             total_pages: novel.total_pages,
             updated_at: now_ms(),
@@ -1405,15 +1412,11 @@ impl State {
     }
 
     fn mark_chapter_read(&mut self, key: &str, chapter: usize) -> bool {
+        let total = self.chapter_total(key);
         let Some(reference) = self.profile.source_refs.get_mut(key) else {
             return false;
         };
-        let total = reference.chapter_count.max(reference.chapters.len()).max(1);
-        let before = reference.read_chapters.len();
-        reference
-            .read_chapters
-            .extend(0..=chapter.min(total.saturating_sub(1)));
-        reference.read_chapters.len() != before
+        reference.read_chapters.mark_through(chapter, total)
     }
 
     fn mark_all_chapters_read(&mut self) {
@@ -1421,10 +1424,10 @@ impl State {
             return;
         };
         let key = novel.key.clone();
-        let total = novel.chapters.len().max(1);
+        let total = ChapterTotal::of(novel.chapters.len(), 0);
         if let Some(reference) = self.profile.source_refs.get_mut(&key) {
-            reference.read_chapters.extend(0..total);
-            reference.chapter_count = reference.chapter_count.max(total);
+            reference.read_chapters.mark_all(total);
+            reference.chapter_count = reference.chapter_count.max(total.get());
             self.notice = Some("Marked all chapters read.".into());
             self.persist();
         }
@@ -1762,7 +1765,7 @@ impl State {
             .profile
             .progress
             .get(key)
-            .map(|progress| progress.chapter);
+            .map(|progress| progress.place().chapter());
         self.open_source_ref(key);
         if self.screen == Screen::SourceNovel
             && let Some(chapter) = chapter
@@ -2346,16 +2349,9 @@ fn scene_library_added(s: &mut State) {
             },
         );
         if index == 0 {
-            s.profile.progress.insert(
-                key,
-                Progress {
-                    chapter: 3,
-                    offset: 0.35,
-                    updated_at: 2,
-                    paragraph: None,
-                    paragraph_offset: None,
-                },
-            );
+            s.profile
+                .progress
+                .insert(key, Progress::first(Place::new(3, 0.35, 2), None));
         }
     }
     s.screen = Screen::Library;

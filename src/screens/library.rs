@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::reading::Band;
 use crate::store::{LibraryFilter, LibrarySort, LibraryView, SourceRef};
 use crate::ui::*;
 
@@ -50,17 +51,9 @@ fn filtered_members(s: &State) -> Vec<&SourceRef> {
         })
         .filter(|reference| match s.profile.library_filter {
             LibraryFilter::All => true,
-            LibraryFilter::Unread => unread_count(s, reference) > 0,
-            LibraryFilter::Reading => s
-                .profile
-                .progress
-                .get(&reference.key)
-                .is_some_and(|progress| unread_count(s, reference) > 0 && progress.offset < 0.995),
-            LibraryFilter::Finished => s
-                .profile
-                .progress
-                .get(&reference.key)
-                .is_some_and(|_| unread_count(s, reference) == 0),
+            LibraryFilter::Unread => s.reading_of(reference).unread() > 0,
+            LibraryFilter::Reading => s.reading_of(reference).band() == Band::Reading,
+            LibraryFilter::Finished => s.reading_of(reference).band() == Band::Finished,
         })
         .collect::<Vec<_>>();
     refs.sort_by(|a, b| match s.profile.library_sort {
@@ -73,29 +66,13 @@ fn filtered_members(s: &State) -> Vec<&SourceRef> {
             .to_lowercase()
             .cmp(&b.title.to_lowercase())
             .then_with(|| b.added_at.cmp(&a.added_at)),
-        LibrarySort::Unread => unread_count(s, b)
-            .cmp(&unread_count(s, a))
+        LibrarySort::Unread => s
+            .reading_of(b)
+            .unread()
+            .cmp(&s.reading_of(a).unread())
             .then_with(|| b.added_at.cmp(&a.added_at)),
     });
     refs
-}
-
-fn chapter_total(reference: &SourceRef) -> usize {
-    reference.chapters.len().max(reference.chapter_count).max(1)
-}
-
-fn unread_count(s: &State, reference: &SourceRef) -> usize {
-    let total = chapter_total(reference);
-    if !reference.read_chapters.is_empty() {
-        return total.saturating_sub(reference.read_chapters.len().min(total));
-    }
-    // Profiles written before per-chapter read state fall back to the last progress row.
-    s.profile
-        .progress
-        .get(&reference.key)
-        .map_or(total, |progress| {
-            total.saturating_sub(progress.chapter.min(total.saturating_sub(1)))
-        })
 }
 
 fn library_controls(s: &State, p: Paint) -> El {
@@ -217,22 +194,19 @@ fn library_view_button(
 }
 
 fn continue_reading(s: &State, p: Paint) -> Option<El> {
-    let (reference, progress) = s
+    let (reference, reading) = s
         .profile
         .source_refs
         .values()
         .filter(|reference| reference.in_library)
         .filter_map(|reference| {
-            s.profile
-                .progress
-                .get(&reference.key)
-                .filter(|_| unread_count(s, reference) > 0)
-                .map(|progress| (reference, progress))
+            let reading = s.reading_of(reference);
+            (reading.band() == Band::Reading).then_some((reference, reading))
         })
-        .max_by_key(|(_, progress)| progress.updated_at)?;
-    let total = chapter_total(reference);
+        .max_by_key(|(_, reading)| reading.stamp())?;
     let key = reference.key.clone();
-    let chapter = progress.chapter.min(total.saturating_sub(1)) + 1;
+    let total = reading.total();
+    let chapter = reading.chapter_number();
     let card = row()
         .key("library-continue")
         .role("button")
@@ -276,10 +250,8 @@ fn continue_reading(s: &State, p: Paint) -> Option<El> {
                 )
                 .child(
                     text(format!(
-                        "Chapter {chapter} of {total} · {:.0}%",
-                        (progress.chapter as f32 + progress.offset).min(total as f32)
-                            / total as f32
-                            * 100.0
+                        "Chapter {chapter} of {total} · {}%",
+                        reading.percent()
                     ))
                     .font(TextStyle::new(10.5, 400.0))
                     .color(p.t.text_secondary)
@@ -481,7 +453,7 @@ fn shelf(s: &State, p: Paint, refs: &[&SourceRef]) -> El {
 
 fn source_book_tile(s: &State, p: Paint, reference: &SourceRef, width: f32) -> El {
     let key = reference.key.clone();
-    let unread = unread_count(s, reference);
+    let unread = s.reading_of(reference).unread();
     let cover_h = width * 1.42;
     let small = width < 130.0;
     let mut cover = book_cover(
@@ -546,18 +518,18 @@ fn source_book_tile(s: &State, p: Paint, reference: &SourceRef, width: f32) -> E
 
 fn source_book_row(s: &State, p: Paint, reference: &SourceRef) -> El {
     let key = reference.key.clone();
-    let total = chapter_total(reference);
-    let unread = unread_count(s, reference);
-    let progress = s.profile.progress.get(&key);
-    let detail = match progress {
-        Some(progress) => format!(
+    let reading = s.reading_of(reference);
+    let total = reading.total();
+    let unread = reading.unread();
+    let detail = if reading.started() {
+        format!(
             "Chapter {} of {} · {}%",
-            (progress.chapter.min(total.saturating_sub(1)) + 1),
+            reading.chapter_number(),
             total,
-            ((progress.chapter as f32 + progress.offset).min(total as f32) / total as f32 * 100.0)
-                .round()
-        ),
-        None => format!("{total} chapters · Not started"),
+            reading.percent()
+        )
+    } else {
+        format!("{total} chapters · Not started")
     };
     row()
         .key(format!("library-book-{key}"))

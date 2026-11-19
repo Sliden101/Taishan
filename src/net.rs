@@ -11,6 +11,7 @@ use std::time::Duration;
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde::{Deserialize, Serialize};
 
+use crate::reading::{MAX_CHAPTER, Place};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::store::{hex, unhex};
 
@@ -44,6 +45,27 @@ pub struct ProgressRow {
     pub updated_at: u64,
     #[serde(default)]
     pub device: String,
+}
+
+impl ProgressRow {
+    pub fn of(novel_id: &str, device: &str, place: Place) -> Self {
+        Self {
+            novel_id: novel_id.to_string(),
+            chapter: place.chapter(),
+            offset: place.offset(),
+            updated_at: place.stamp(),
+            device: device.to_string(),
+        }
+    }
+
+    /// Validate and convert a wire row. Invalid rows are ignored by the merge, never clamped into
+    /// a misleading place.
+    pub fn place(&self) -> Option<Place> {
+        if self.novel_id.is_empty() || self.chapter > MAX_CHAPTER || !self.offset.is_finite() {
+            return None;
+        }
+        Some(Place::new(self.chapter, self.offset, self.updated_at))
+    }
 }
 
 /// One shelf entry. Metadata and membership carry separate timestamps so a device that removes a
