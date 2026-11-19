@@ -98,6 +98,34 @@ describe("fetch proxy", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("sends the shared policy headers to a gated source host", async () => {
+    const account = await register("proxyheaders");
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response("<html>series</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const url = `https://www.asianhobbyist.com/${crypto.randomUUID()}/series`;
+
+    const response = await post(
+      "/api/fetch",
+      { source: "asianhobbyist", url },
+      account.token,
+    );
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Referer: "https://www.asianhobbyist.com/",
+        }),
+      }),
+    );
+  });
+
   it("keys the cache by source and upstream URL", async () => {
     const account = await register("proxycachekey");
     const fetchMock = vi.fn(

@@ -12,11 +12,14 @@ pub mod net;
 pub mod plugins;
 mod prelude;
 mod progress;
+mod reader;
 pub mod reading;
 mod screens;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod server;
+mod source_catalog;
 pub mod source_index;
+mod source_session;
 pub mod store;
 mod ui;
 #[cfg(target_arch = "wasm32")]
@@ -27,30 +30,28 @@ mod web_kdf;
 mod web_plugins;
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{
-    AppSpec, Cx, El, Key, KeyEvent, Latest, Live, ScrollPos, TextEdit, Tx, WheelEvent, col,
-};
+use rune::{AppSpec, Cx, El, Key, KeyEvent, Latest, ScrollPos, TextEdit, Tx, WheelEvent, col};
 
 use serde_json::Value;
-use taishan_plugin_api::{
-    ChapterItem, NovelItem, Request as PluginRequest, SourceNovel, SourcePage,
-};
+use taishan_plugin_api::{ChapterItem, NovelItem, SourceNovel};
 
-use crate::covers::CoverCache;
+use crate::covers::{CoverCache, CoverRequest, CoverScope};
 use crate::net::{Api, LibraryRow, ProgressRow, SyncReply, normalize_base};
 use crate::plugins::{
-    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, PluginTarget, PluginVersion,
-    SourceLink, parse_source_link, version_is_newer,
+    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, PluginTarget, SourceLink,
+    parse_source_link,
 };
 use crate::progress::ago;
-use crate::reading::{Anchor, ChapterTotal, Place, Progress, ReadingState};
+use crate::reader::ReaderSession;
+use crate::reading::{ChapterTotal, Place, Progress, ReadingState};
 use crate::screens::{auth_screen, shell, source_reader};
+use crate::source_catalog::{CatalogChange, CatalogEffect};
 use crate::source_index::SourceIndex;
+use crate::source_session::{Ask, Landed, SourceSession};
 use crate::store::{Profile, SourceChapterRef, SourceRef, Store, ThemeMode, now_ms};
 use crate::ui::paint;
 
@@ -103,29 +104,17 @@ enum Pending {
     Sync,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum PluginPending {
     Manifest,
     SourceLink,
-    Install,
-    Update,
-    Popular,
-    Search,
-    Novel,
-    Page,
-    Chapter,
+    Install(String),
+    Update(String),
 }
 
 struct PluginEvent {
     tag: PluginPending,
     result: Result<Value, String>,
-}
-
-#[derive(Clone, Default)]
-struct CuratedInstallSnapshot {
-    repositories: Vec<String>,
-    plugin_catalog: Vec<PluginMeta>,
-    plugin_origins: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -201,23 +190,6 @@ impl SourceReaderView {
     }
 }
 
-#[derive(Default)]
-struct SourceState {
-    plugin: Option<InstalledPlugin>,
-    browse: Vec<NovelItem>,
-    query: TextEdit,
-    chapter_query: TextEdit,
-    page: u32,
-    latest: bool,
-    loading: bool,
-    error: Option<String>,
-    novel: Option<SourceNovelView>,
-    reader: Option<SourceReaderView>,
-    pending_chapter: Option<usize>,
-    pending_page: Option<u32>,
-    origin: Option<Screen>,
-}
-
 struct AuthForm {
     username: TextEdit,
     password: TextEdit,
@@ -247,7 +219,7 @@ pub(crate) struct ScrollKinetics {
 }
 
 impl ScrollKinetics {
-    fn track(&mut self, key: &str, at: ScrollPos) {
+    pub(crate) fn track(&mut self, key: &str, at: ScrollPos) {
         // A new screen's viewport owns the motion; never carry a coast into it.
         if !self.key.is_empty() && self.key != key {
             self.coasting = false;
@@ -262,178 +234,10 @@ impl ScrollKinetics {
         self.coasting = false;
         self.velocity = 0.0;
     }
-}
 
-pub struct State {
-    pub screen: Screen,
-    pub profile: Profile,
-    pub auth_mode: AuthMode,
-    auth: AuthForm,
-    auth_advanced: bool,
-    store: Store,
-    sync: Latest<Result<SyncReply, String>>,
-    pending: Option<Pending>,
-    pub sync_state: SyncState,
-    pub notice: Option<String>,
-    scroll_frac: Rc<Cell<f32>>,
-    scroll: Rc<RefCell<ScrollKinetics>>,
-    want_y: Rc<Cell<Option<f32>>>,
-    restore: Rc<Cell<Option<f32>>>,
-    reader_restoring: Rc<Cell<bool>>,
-    reader_chrome_hidden: Rc<Cell<bool>>,
-    reader_last_offset: Rc<Cell<f32>>,
-    reader_visible_start: Rc<Cell<usize>>,
-    reader_anchor_target: Rc<Cell<Option<usize>>>,
-    reader_last_scroll: Rc<Cell<f64>>,
-    reader_save_now: Rc<Cell<bool>>,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    memory_shed_bytes: usize,
-    progress: Live<f32>,
-    last_saved_frac: f32,
-    plugin_host: PluginHost,
-    plugin_catalog: Vec<PluginMeta>,
-    plugin_origins: BTreeMap<String, String>,
-    plugin_job: Latest<PluginEvent>,
-    update_job: Latest<PluginEvent>,
-    link_job: Latest<PluginEvent>,
-    source_index: Option<SourceIndex>,
-    source_index_fetched_at: u64,
-    source_index_fetched_url: String,
-    source_index_loading: bool,
-    source_index_error: Option<String>,
-    source_index_url: String,
-    source_index_path: PathBuf,
-    source_index_job: Latest<Result<SourceIndex, String>>,
-    plugin_pending: Option<PluginPending>,
-    updating: Option<String>,
-    pending_source_link: Option<SourceLink>,
-    curated_install: Option<CuratedInstallSnapshot>,
-    discover_repo: TextEdit,
-    discover_link: TextEdit,
-    library_query: TextEdit,
-    covers: RefCell<CoverCache>,
-    source: SourceState,
-}
-
-impl State {
-    pub fn new(store: Store, server: Option<String>) -> State {
-        let (mut profile, warning) = store.load();
-        let theme_mode_missing = profile.theme_mode.is_none();
-        profile.ensure_identity();
-        let removed_seeded = profile.remove_seeded_data();
-        let mut dirty = removed_seeded || theme_mode_missing;
-        // Older profiles predate shelf sync and the cached chapter count. Give existing members a
-        // stable membership timestamp (old enough to lose to a later remote removal) and derive
-        // the count from whatever chapter list is already cached.
-        for reference in profile.source_refs.values_mut() {
-            if reference.chapter_count == 0 && !reference.chapters.is_empty() {
-                reference.chapter_count = reference.chapters.len();
-                dirty = true;
-            }
-            if reference.in_library && reference.library_updated_at == 0 {
-                reference.library_updated_at = reference.added_at.max(reference.updated_at).max(1);
-                dirty = true;
-            }
-        }
-        if dirty {
-            let _ = store.save(&profile);
-        }
-        if let Some(server) = server {
-            profile.server = server;
-        }
-        if !profile.theme_set {
-            profile.dark = true;
-        }
-        // Drop cover values that could never render (relative paths, `data:` badges, placeholders)
-        // so an imported or older profile cannot pin a broken cover forever.
-        for reference in profile.source_refs.values_mut() {
-            reference.cover = crate::covers::sanitize_cover(reference.cover.as_deref());
-        }
-        let auth = AuthForm::new(&profile.server);
-        let sync_state = if profile.signed_in() {
-            SyncState::Syncing
-        } else {
-            SyncState::Local
-        };
-        // The shelf is the front door. Signing in is an upgrade, not a gate.
-        let screen = Screen::Library;
-        let plugin_host = PluginHost::new(store_plugins_dir(&store));
-        if removed_seeded {
-            let _ = plugin_host.remove("demo");
-        }
-        let source_index_path = store.dir().join(source_index::INDEX_FILE);
-        let (source_index, source_index_fetched_at, source_index_fetched_url) =
-            source_index::load_cache(&source_index_path).map_or_else(
-                || (None, 0, String::new()),
-                |(index, fetched_at, url)| (Some(index), fetched_at, url),
-            );
-        let source_index_url = source_index::configured_url();
-        let state = State {
-            screen,
-            profile,
-            auth_mode: AuthMode::SignIn,
-            auth,
-            auth_advanced: false,
-            store,
-            sync: Latest::default(),
-            pending: None,
-            sync_state,
-            notice: warning,
-            scroll_frac: Rc::new(Cell::new(0.0)),
-            scroll: Rc::new(RefCell::new(ScrollKinetics::default())),
-            want_y: Rc::new(Cell::new(None)),
-            restore: Rc::new(Cell::new(None)),
-            reader_restoring: Rc::new(Cell::new(false)),
-            reader_chrome_hidden: Rc::new(Cell::new(false)),
-            reader_last_offset: Rc::new(Cell::new(0.0)),
-            reader_visible_start: Rc::new(Cell::new(0)),
-            reader_anchor_target: Rc::new(Cell::new(None)),
-            reader_last_scroll: Rc::new(Cell::new(0.0)),
-            reader_save_now: Rc::new(Cell::new(false)),
-            memory_shed_bytes: 0,
-            progress: Live::new(0.0),
-            last_saved_frac: -1.0,
-            plugin_host,
-            plugin_catalog: Vec::new(),
-            plugin_origins: BTreeMap::new(),
-            plugin_job: Latest::default(),
-            update_job: Latest::default(),
-            link_job: Latest::default(),
-            source_index,
-            source_index_fetched_at,
-            source_index_fetched_url,
-            source_index_loading: false,
-            source_index_error: None,
-            source_index_url,
-            source_index_path,
-            source_index_job: Latest::default(),
-            plugin_pending: None,
-            updating: None,
-            pending_source_link: None,
-            curated_install: None,
-            discover_repo: TextEdit::new(""),
-            discover_link: TextEdit::new(""),
-            library_query: TextEdit::new(""),
-            covers: RefCell::new(CoverCache::default()),
-            source: SourceState {
-                page: 1,
-                ..SourceState::default()
-            },
-        };
-        state.plugin_host.set_installed(&state.profile.plugins);
-        state
-            .plugin_host
-            .set_session(&state.profile.server, state.profile.token.as_deref());
-        state
-    }
-
-    /// Point-precise wheel scrolling with a short native-feeling coast after the gesture stops.
-    /// Rune already coasts on macOS through the system's momentum events and applies notched
-    /// mouse-wheel steps 1:1 everywhere else. Supplying momentum for those steps made one notch
-    /// travel much farther than the platform's own scroll, so the app only synthesizes a coast
-    /// for small, precise trackpad deltas off macOS. Browser wheel events are pixel-precise even
-    /// for a notched mouse, so a large precise delta is treated as a notch too.
-    fn kinetic_wheel(&mut self, key: &str, ev: WheelEvent, tx: &mut Tx) -> bool {
+    /// A precise wheel delta starts a short synthesized coast. Notched wheels, macOS momentum,
+    /// modified gestures, and horizontal gestures are left to Rune or the platform.
+    pub(crate) fn wheel(&mut self, key: &str, ev: WheelEvent, tx: &mut Tx) -> bool {
         let notched = !ev.precise || ev.dy.abs() >= 40.0;
         if cfg!(target_os = "macos")
             || ev.momentum
@@ -449,87 +253,211 @@ impl State {
             return false;
         }
         let now = now_ms() as f64;
-        let mut k = self.scroll.borrow_mut();
-        if k.key != key {
-            k.stop();
-            k.key = key.to_string();
-            k.last_wheel = 0.0;
+        if self.key != key {
+            self.stop();
+            self.key = key.to_string();
+            self.last_wheel = 0.0;
         }
-        let dt = ((now - k.last_wheel) / 1_000.0).clamp(0.004, 0.05) as f32;
+        let dt = ((now - self.last_wheel) / 1_000.0).clamp(0.004, 0.05) as f32;
         let cap = 2_400.0;
         let delta = -ev.dy;
         let velocity = (delta / dt).clamp(-cap, cap);
-        if k.last_wheel == 0.0 || (k.velocity != 0.0 && k.velocity.signum() != velocity.signum()) {
-            k.velocity = velocity;
+        if self.last_wheel == 0.0
+            || (self.velocity != 0.0 && self.velocity.signum() != velocity.signum())
+        {
+            self.velocity = velocity;
         } else {
-            k.velocity = (k.velocity * 0.45 + velocity * 0.55).clamp(-cap, cap);
+            self.velocity = (self.velocity * 0.45 + velocity * 0.55).clamp(-cap, cap);
         }
-        k.last_wheel = now;
-        let max = if k.max > 0.0 { k.max } else { f32::MAX };
-        let next = (k.offset + delta).clamp(0.0, max);
-        k.offset = next;
-        k.coasting = true;
+        self.last_wheel = now;
+        let max = if self.max > 0.0 { self.max } else { f32::MAX };
+        let next = (self.offset + delta).clamp(0.0, max);
+        self.offset = next;
+        self.coasting = true;
         tx.scroll_to_instant(key, 0.0, next);
         tx.wake_after(Duration::from_millis(8));
         true
     }
 
-    fn scroll_reader(&mut self, delta: f32, tx: &mut Tx) {
-        if self.screen != Screen::SourceReader {
-            return;
+    /// Move by a fixed key step, stopping any coast first.
+    pub(crate) fn step(&mut self, key: &str, delta: f32, tx: &mut Tx) -> bool {
+        self.stop();
+        if self.key != key {
+            self.key = key.to_string();
+            self.offset = 0.0;
+            self.max = 0.0;
         }
-        let Some(reader) = self.source.reader.as_ref() else {
-            return;
-        };
-        let key = format!("source-reader-scroll-{}", reader.chapter_index);
-        let mut k = self.scroll.borrow_mut();
-        k.stop();
-        if k.key != key {
-            k.key = key.clone();
-            k.offset = 0.0;
-            k.max = 0.0;
+        if self.max <= 0.0 {
+            self.offset = 0.0;
+            return false;
         }
-        if k.max <= 0.0 {
-            k.offset = 0.0;
-            return;
-        }
-        let next = (k.offset + delta).clamp(0.0, k.max);
-        k.offset = next;
+        let next = (self.offset + delta).clamp(0.0, self.max);
+        self.offset = next;
         tx.live_only();
         tx.scroll_to_instant(key, 0.0, next);
+        true
+    }
+
+    /// Advance a synthesized wheel coast. Returns whether the viewport moved.
+    pub(crate) fn tick(&mut self, tx: &mut Tx) -> bool {
+        if !self.coasting || self.key.is_empty() {
+            return false;
+        }
+        if now_ms() as f64 - self.last_wheel < 55.0 {
+            tx.wake_after(Duration::from_millis(8));
+            return false;
+        }
+        self.velocity *= 0.92;
+        if self.velocity.abs() < 14.0 {
+            self.stop();
+            return false;
+        }
+        let max = if self.max > 0.0 { self.max } else { f32::MAX };
+        let next = (self.offset + self.velocity * 0.016).clamp(0.0, max);
+        let at_end = (next <= 0.0 && self.velocity < 0.0) || (next >= max && self.velocity > 0.0);
+        if at_end || (next - self.offset).abs() < 0.05 {
+            self.stop();
+            return false;
+        }
+        self.offset = next;
+        tx.scroll_to_instant(&self.key, 0.0, next);
+        tx.wake_after(Duration::from_millis(16));
+        true
+    }
+}
+
+pub struct State {
+    pub screen: Screen,
+    pub profile: Profile,
+    pub auth_mode: AuthMode,
+    auth: AuthForm,
+    auth_advanced: bool,
+    store: Store,
+    sync: Latest<Result<SyncReply, String>>,
+    pending: Option<Pending>,
+    pub sync_state: SyncState,
+    pub notice: Option<String>,
+    scroll: Rc<RefCell<ScrollKinetics>>,
+    reader: ReaderSession,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    memory_shed_bytes: usize,
+    plugin_host: PluginHost,
+    plugin_job: Latest<PluginEvent>,
+    update_job: Latest<PluginEvent>,
+    link_job: Latest<PluginEvent>,
+    source_index: Option<SourceIndex>,
+    source_index_fetched_at: u64,
+    source_index_fetched_url: String,
+    source_index_loading: bool,
+    source_index_error: Option<String>,
+    source_index_url: String,
+    source_index_path: PathBuf,
+    source_index_job: Latest<Result<SourceIndex, String>>,
+    updating: Option<String>,
+    pending_source_link: Option<SourceLink>,
+    discover_repo: TextEdit,
+    discover_link: TextEdit,
+    library_query: TextEdit,
+    covers: RefCell<CoverCache>,
+    mobile: Cell<bool>,
+    source: SourceSession,
+}
+
+impl State {
+    pub fn new(store: Store, server: Option<String>) -> State {
+        let loaded = store.load();
+        let mut profile = loaded.profile;
+        let warning = loaded.notice;
+        if let Some(server) = server {
+            profile.server = server;
+        }
+        let auth = AuthForm::new(&profile.server);
+        let sync_state = if profile.signed_in() {
+            SyncState::Syncing
+        } else {
+            SyncState::Local
+        };
+        // The shelf is the front door. Signing in is an upgrade, not a gate.
+        let screen = Screen::Library;
+        let plugin_host = PluginHost::new(store_plugins_dir(&store));
+        let _ = plugin_host.remove("demo");
+        let source_index_path = store.dir().join(source_index::INDEX_FILE);
+        let (source_index, source_index_fetched_at, source_index_fetched_url) =
+            source_index::load_cache(&source_index_path).map_or_else(
+                || (None, 0, String::new()),
+                |(index, fetched_at, url)| (Some(index), fetched_at, url),
+            );
+        let source_index_url = source_index::configured_url();
+        let plugins_dir = plugin_host.dir().to_path_buf();
+        let scroll = Rc::new(RefCell::new(ScrollKinetics::default()));
+        let state = State {
+            screen,
+            profile,
+            auth_mode: AuthMode::SignIn,
+            auth,
+            auth_advanced: false,
+            store,
+            sync: Latest::default(),
+            pending: None,
+            sync_state,
+            notice: warning,
+            scroll: scroll.clone(),
+            reader: ReaderSession::new(scroll),
+            memory_shed_bytes: 0,
+            plugin_host,
+            plugin_job: Latest::default(),
+            update_job: Latest::default(),
+            link_job: Latest::default(),
+            source_index,
+            source_index_fetched_at,
+            source_index_fetched_url,
+            source_index_loading: false,
+            source_index_error: None,
+            source_index_url,
+            source_index_path,
+            source_index_job: Latest::default(),
+            updating: None,
+            pending_source_link: None,
+            discover_repo: TextEdit::new(""),
+            discover_link: TextEdit::new(""),
+            library_query: TextEdit::new(""),
+            covers: RefCell::new(CoverCache::default()),
+            mobile: Cell::new(false),
+            source: SourceSession::new(plugins_dir),
+        };
+        state
+            .plugin_host
+            .set_installed(state.profile.sources.installed());
+        state
+            .plugin_host
+            .set_session(&state.profile.server, state.profile.token.as_deref());
+        state
+    }
+
+    /// Point-precise wheel scrolling with a short native-feeling coast after the gesture stops.
+    /// Rune already coasts on macOS through the system's momentum events and applies notched
+    /// mouse-wheel steps 1:1 everywhere else. Supplying momentum for those steps made one notch
+    /// travel much farther than the platform's own scroll, so the app only synthesizes a coast
+    /// for small, precise trackpad deltas off macOS. Browser wheel events are pixel-precise even
+    /// for a notched mouse, so a large precise delta is treated as a notch too.
+    fn kinetic_wheel(&mut self, key: &str, ev: WheelEvent, tx: &mut Tx) -> bool {
+        self.scroll.borrow_mut().wheel(key, ev, tx)
+    }
+
+    fn scroll_reader(&mut self, delta: f32, tx: &mut Tx) {
+        self.reader.step(delta, tx);
     }
 
     fn tick_kinetic(&mut self, tx: &mut Tx) {
-        let mut k = self.scroll.borrow_mut();
-        if !k.coasting || k.key.is_empty() {
-            return;
-        }
-        if now_ms() as f64 - k.last_wheel < 55.0 {
-            tx.wake_after(Duration::from_millis(8));
-            return;
-        }
-        k.velocity *= 0.92;
-        if k.velocity.abs() < 14.0 {
-            k.stop();
-            return;
-        }
-        let max = if k.max > 0.0 { k.max } else { f32::MAX };
-        let next = (k.offset + k.velocity * 0.016).clamp(0.0, max);
-        let at_end = (next <= 0.0 && k.velocity < 0.0) || (next >= max && k.velocity > 0.0);
-        if at_end || (next - k.offset).abs() < 0.05 {
-            k.stop();
-            return;
-        }
-        k.offset = next;
-        tx.scroll_to_instant(&k.key, 0.0, next);
-        tx.wake_after(Duration::from_millis(16));
+        self.scroll.borrow_mut().tick(tx);
     }
 
     fn persist(&mut self) {
         if let Err(e) = self.store.save(&self.profile) {
             self.notice = Some(e);
         }
-        self.plugin_host.set_installed(&self.profile.plugins);
+        self.plugin_host
+            .set_installed(self.profile.sources.installed());
         self.plugin_host
             .set_session(&self.profile.server, self.profile.token.as_deref());
     }
@@ -592,6 +520,7 @@ impl State {
             .collect()
     }
 
+    #[cfg(test)]
     fn set_progress(&mut self, novel: &str, chapter: usize, offset: f32) {
         let stamp = now_ms().max(
             self.profile
@@ -605,8 +534,8 @@ impl State {
             .reader
             .as_ref()
             .filter(|reader| reader.key == novel && reader.chapter_index == chapter)
-            .map(|_| Anchor {
-                paragraph: self.reader_visible_start.get(),
+            .map(|_| crate::reading::Anchor {
+                paragraph: self.reader.visible(),
             });
         let place = Place::new(chapter, offset, stamp);
         self.profile
@@ -614,6 +543,22 @@ impl State {
             .entry(novel.to_string())
             .or_default()
             .record(place, anchor);
+    }
+
+    fn record_save(&mut self, save: crate::reader::Save) {
+        let stamp = now_ms().max(
+            self.profile
+                .progress
+                .get(&save.key)
+                .map_or(0, |progress| progress.place().stamp())
+                + 1,
+        );
+        let place = Place::new(save.chapter, save.offset, stamp);
+        self.profile
+            .progress
+            .entry(save.key)
+            .or_default()
+            .record(place, save.anchor);
     }
 
     fn merge_remote(&mut self, rows: Vec<ProgressRow>) {
@@ -704,43 +649,23 @@ impl State {
             .map(|progress| progress.restore_plan(chapter, paragraph_count))
             .unwrap_or_default();
         let offset = plan.offset.clamp(0.0, 0.96);
-        let anchor = plan.anchor.map(|anchor| anchor.paragraph);
-        self.scroll_frac.set(offset);
-        self.last_saved_frac = offset;
-        self.want_y.set(None);
-        self.reader_anchor_target.set(anchor);
-        self.reader_visible_start.set(anchor.unwrap_or(0));
-        self.restore.set(if anchor.is_some() {
-            None
-        } else {
-            (offset > 0.005).then_some(offset)
-        });
-        self.reader_chrome_hidden.set(false);
-        self.reader_last_offset.set(0.0);
+        self.reader.open(
+            key.to_string(),
+            chapter,
+            self.chapter_total(key).get(),
+            plan,
+            paragraph_count,
+            0.0,
+            0.0,
+        );
         offset
     }
 
     fn save_reading_place(&mut self) {
-        let (key, chapter) = match self.screen {
-            Screen::SourceReader => {
-                let Some(reader) = self.source.reader.as_ref() else {
-                    return;
-                };
-                (reader.key.clone(), reader.chapter_index)
-            }
-            _ => return,
-        };
-        let frac = self.scroll_frac.get().clamp(0.0, 1.0);
-        let same = self.profile.progress.get(&key).is_some_and(|progress| {
-            let place = progress.place();
-            place.chapter() == chapter && (place.offset() - frac).abs() < 0.002
-        });
-        if same {
-            return;
+        if let Some(save) = self.reader.save() {
+            self.record_save(save);
+            self.persist();
         }
-        self.set_progress(&key, chapter, frac);
-        self.last_saved_frac = frac;
-        self.persist();
     }
 
     /// Save the place, then drop the open chapter's text and layout state. Reopening the
@@ -749,14 +674,11 @@ impl State {
         if self.screen != Screen::SourceReader {
             return;
         }
-        self.save_reading_place();
+        if let Some(save) = self.reader.leave() {
+            self.record_save(save);
+            self.persist();
+        }
         self.source.reader = None;
-        self.reader_anchor_target.set(None);
-        self.reader_visible_start.set(0);
-        self.reader_restoring.set(false);
-        self.reader_chrome_hidden.set(false);
-        self.reader_last_offset.set(0.0);
-        self.scroll.borrow_mut().stop();
         self.screen = Screen::SourceNovel;
         self.request_sync();
     }
@@ -810,16 +732,6 @@ impl State {
         true
     }
 
-    fn abort_curated_install(&mut self) {
-        let Some(snapshot) = self.curated_install.take() else {
-            return;
-        };
-        self.profile.repositories = snapshot.repositories;
-        self.plugin_catalog = snapshot.plugin_catalog;
-        self.plugin_origins = snapshot.plugin_origins;
-        self.persist();
-    }
-
     fn install_curated_source(&mut self, id: &str) {
         let Some(entry) = self
             .source_index
@@ -830,34 +742,12 @@ impl State {
             return;
         };
         if entry.status.installable() {
-            self.curated_install = Some(CuratedInstallSnapshot {
-                repositories: self.profile.repositories.clone(),
-                plugin_catalog: self.plugin_catalog.clone(),
-                plugin_origins: self.plugin_origins.clone(),
-            });
-            self.request_source_link(entry.link);
+            self.apply_catalog(CatalogChange::StartLink(entry.link));
         }
     }
 
     fn request_manifest(&mut self) {
-        if self.profile.repositories.is_empty() {
-            self.plugin_catalog.clear();
-            self.plugin_origins.clear();
-            self.notice = Some("Add a source repository first.".into());
-            return;
-        }
-        let dir = self.plugin_host.dir().to_path_buf();
-        let urls = self.profile.repositories.clone();
-        self.plugin_pending = Some(PluginPending::Manifest);
-        self.plugin_job.request((dir, urls), |(dir, urls)| {
-            let host = PluginHost::new(dir);
-            let result = host.fetch_manifests(&urls);
-            PluginEvent {
-                tag: PluginPending::Manifest,
-                result: serde_json::to_value(result)
-                    .map_err(|e| format!("Could not encode sources: {e}")),
-            }
-        });
+        self.apply_catalog(CatalogChange::RefreshManifests);
     }
 
     fn install_source_link(&mut self) {
@@ -865,17 +755,15 @@ impl State {
         match parse_source_link(&input) {
             Ok(link) => {
                 self.discover_link.clear();
-                self.request_source_link(link);
+                self.apply_catalog(CatalogChange::StartLink(link));
             }
             Err(e) => self.notice = Some(e),
         }
     }
 
-    fn request_source_link(&mut self, link: SourceLink) {
+    fn request_source_link_job(&mut self, link: SourceLink) {
         let dir = self.plugin_host.dir().to_path_buf();
         self.pending_source_link = Some(link.clone());
-        self.plugin_pending = Some(PluginPending::SourceLink);
-        self.notice = Some(format!("Looking for source {}…", link.id));
         self.link_job
             .request((dir, link.manifest), |(dir, manifest)| {
                 let host = PluginHost::new(dir);
@@ -903,11 +791,10 @@ impl State {
         let dir = self.plugin_host.dir().to_path_buf();
         let name = meta.name.clone();
         let tag = if update {
-            PluginPending::Update
+            PluginPending::Update(meta.id.clone())
         } else {
-            PluginPending::Install
+            PluginPending::Install(meta.id.clone())
         };
-        self.plugin_pending = Some(tag);
         self.notice = Some(if update {
             format!("Updating {name}…")
         } else {
@@ -937,240 +824,69 @@ impl State {
         });
     }
 
-    fn request_popular(&mut self) {
-        let Some(plugin) = self.source.plugin.as_ref() else {
-            return;
-        };
-        let id = plugin.id.clone();
-        let page = self.source.page.max(1);
-        let latest = self.source.latest;
-        let dir = self.plugin_host.dir().to_path_buf();
-        self.source.loading = true;
-        self.source.error = None;
-        self.plugin_pending = Some(PluginPending::Popular);
-        self.plugin_job
-            .request((dir, id, page, latest), |(dir, id, page, latest)| {
-                let host = PluginHost::new(dir);
-                PluginEvent {
-                    tag: PluginPending::Popular,
-                    result: host.call(&id, &PluginRequest::Popular { page, latest }),
-                }
-            });
-    }
-
-    fn request_search(&mut self) {
-        let Some(plugin) = self.source.plugin.as_ref() else {
-            return;
-        };
-        let id = plugin.id.clone();
-        let query = self.source.query.text.trim().to_string();
-        if query.is_empty() {
-            self.source.page = 1;
-            self.request_popular();
-            return;
+    fn apply_catalog(&mut self, change: CatalogChange) {
+        let flow = self.profile.sources.apply(change);
+        if let Some(notice) = flow.notice {
+            self.notice = Some(notice);
         }
-        let page = self.source.page.max(1);
-        let dir = self.plugin_host.dir().to_path_buf();
-        self.source.loading = true;
-        self.source.error = None;
-        self.plugin_pending = Some(PluginPending::Search);
-        self.plugin_job
-            .request((dir, id, query, page), |(dir, id, query, page)| {
-                let host = PluginHost::new(dir);
-                PluginEvent {
-                    tag: PluginPending::Search,
-                    result: host.call(&id, &PluginRequest::Search { query, page }),
-                }
-            });
+        if flow.save {
+            self.persist();
+        }
+        for effect in flow.effects {
+            match effect {
+                CatalogEffect::FetchManifests(urls) => self.request_manifest_job(urls),
+                CatalogEffect::FetchLink(link) => self.request_source_link_job(link),
+                CatalogEffect::Install(meta) => self.request_install(meta),
+                CatalogEffect::Update(meta) => self.request_update(meta),
+            }
+        }
     }
 
-    fn request_novel(&mut self, plugin_id: String, path: String) {
+    fn request_manifest_job(&mut self, urls: Vec<String>) {
         let dir = self.plugin_host.dir().to_path_buf();
-        self.source.loading = true;
-        self.source.error = None;
-        self.plugin_pending = Some(PluginPending::Novel);
-        self.plugin_job
-            .request((dir, plugin_id, path), |(dir, id, path)| {
-                let host = PluginHost::new(dir);
-                PluginEvent {
-                    tag: PluginPending::Novel,
-                    result: host.call(&id, &PluginRequest::Novel { path }),
-                }
-            });
-    }
-
-    fn request_page(&mut self, page: u32) {
-        let Some(novel) = self.source.novel.as_ref() else {
-            return;
-        };
-        let Some(plugin) = self.source.plugin.as_ref() else {
-            return;
-        };
-        let id = plugin.id.clone();
-        let path = novel.meta.path.clone();
-        let page_id = page.to_string();
-        let dir = self.plugin_host.dir().to_path_buf();
-        self.source.pending_page = Some(page);
-        self.source.loading = true;
-        self.source.error = None;
-        self.plugin_pending = Some(PluginPending::Page);
-        self.plugin_job
-            .request((dir, id, path, page_id), |(dir, id, path, page_id)| {
-                let host = PluginHost::new(dir);
-                PluginEvent {
-                    tag: PluginPending::Page,
-                    result: host.call(&id, &PluginRequest::Page { path, page_id }),
-                }
-            });
-    }
-
-    fn request_chapter(&mut self, index: usize) {
-        let Some(novel) = self.source.novel.as_ref() else {
-            return;
-        };
-        let Some(plugin) = self.source.plugin.as_ref() else {
-            return;
-        };
-        let Some(chapter) = novel.chapters.get(index) else {
-            return;
-        };
-        let id = plugin.id.clone();
-        let path = chapter.path.clone();
-        let dir = self.plugin_host.dir().to_path_buf();
-        self.source.loading = true;
-        self.source.error = None;
-        self.source.pending_chapter = Some(index);
-        self.plugin_pending = Some(PluginPending::Chapter);
-        self.plugin_job.request((dir, id, path), |(dir, id, path)| {
+        self.plugin_job.request((dir, urls), |(dir, urls)| {
             let host = PluginHost::new(dir);
+            let result = host.fetch_manifests(&urls);
             PluginEvent {
-                tag: PluginPending::Chapter,
-                result: host.call(&id, &PluginRequest::Chapter { path }),
+                tag: PluginPending::Manifest,
+                result: serde_json::to_value(result)
+                    .map_err(|e| format!("Could not encode sources: {e}")),
             }
         });
     }
 
-    fn finish_source_link(&mut self, result: ManifestResult, link: SourceLink) {
-        if result.fetched == 0 {
-            self.notice = Some(if result.errors.is_empty() {
-                format!("Could not load {}", link.manifest)
-            } else {
-                result.errors.join(" · ")
-            });
-            self.abort_curated_install();
-            return;
-        }
-        let Some(meta) = result.plugins.iter().find(|p| p.id == link.id).cloned() else {
-            self.notice = Some(if result.errors.is_empty() {
-                format!("Source {} is not in that repository.", link.id)
-            } else {
-                result.errors.join(" · ")
-            });
-            self.abort_curated_install();
-            return;
-        };
-        if !self
-            .profile
-            .repositories
-            .iter()
-            .any(|r| r == &link.manifest)
-        {
-            self.profile.repositories.push(link.manifest.clone());
-            self.persist();
-        }
-        let ManifestResult {
-            plugins, origins, ..
-        } = result;
-        for plugin in plugins {
-            let plugin_id = plugin.id.clone();
-            let origin = origins
-                .get(&plugin_id)
-                .cloned()
-                .unwrap_or_else(|| link.manifest.clone());
-            if let Some(existing) = self
-                .plugin_catalog
-                .iter_mut()
-                .find(|existing| existing.id == plugin.id)
-            {
-                *existing = plugin;
-            } else {
-                self.plugin_catalog.push(plugin);
-            }
-            self.plugin_origins.insert(plugin_id, origin);
-        }
-        if let Some(installed) = self
-            .profile
-            .plugins
-            .iter()
-            .find(|plugin| plugin.id == link.id)
-        {
-            if version_is_newer(&meta.version, &installed.version) {
-                self.curated_install = None;
-                self.request_update(meta);
-            } else {
-                self.notice = Some(format!("{} is already installed.", meta.name));
-                self.curated_install = None;
-            }
-        } else {
-            self.request_install(meta);
-        }
-    }
-
     fn finish_plugin(&mut self, event: PluginEvent) -> bool {
+        let updated = matches!(&event.tag, PluginPending::Update(_));
         match event.tag {
             PluginPending::SourceLink => {
                 let link = self.pending_source_link.take();
                 match (event.result, link) {
                     (Ok(value), Some(link)) => {
                         match serde_json::from_value::<ManifestResult>(value) {
-                            Ok(result) => self.finish_source_link(result, link),
+                            Ok(result) => {
+                                self.apply_catalog(CatalogChange::LinkFetched { link, result })
+                            }
                             Err(e) => {
                                 self.notice = Some(format!("Invalid source link answer: {e}"));
-                                self.abort_curated_install();
                             }
                         }
                     }
-                    (Err(e), _) => {
-                        self.notice = Some(e);
-                        self.abort_curated_install();
-                    }
+                    (Err(e), _) => self.notice = Some(e),
                     (Ok(_), None) => {}
                 }
                 true
             }
             PluginPending::Manifest => {
-                if let Ok(value) = event.result {
-                    if value["fetched"].as_u64().unwrap_or(0) > 0 {
-                        if let Ok(plugins) =
-                            serde_json::from_value::<Vec<PluginMeta>>(value["plugins"].clone())
-                        {
-                            self.plugin_catalog = plugins;
-                        }
-                        if let Ok(origins) = serde_json::from_value::<BTreeMap<String, String>>(
-                            value["origins"].clone(),
-                        ) {
-                            self.plugin_origins = origins;
-                        }
-                    }
-                    let errors = value["errors"]
-                        .as_array()
-                        .map(|list| {
-                            list.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_string)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    if !errors.is_empty() {
-                        self.notice = Some(errors.join(" · "));
-                    }
-                } else if let Err(e) = event.result {
-                    self.notice = Some(e);
+                match event.result.and_then(|value| {
+                    serde_json::from_value::<ManifestResult>(value)
+                        .map_err(|e| format!("Invalid source catalog: {e}"))
+                }) {
+                    Ok(result) => self.apply_catalog(CatalogChange::ManifestsFetched(result)),
+                    Err(e) => self.notice = Some(e),
                 }
                 true
             }
-            PluginPending::Install | PluginPending::Update => {
-                let updated = event.tag == PluginPending::Update;
+            PluginPending::Install(id) | PluginPending::Update(id) => {
                 if updated {
                     self.updating = None;
                 }
@@ -1178,157 +894,8 @@ impl State {
                     serde_json::from_value::<InstalledPlugin>(value)
                         .map_err(|e| format!("Invalid installed source: {e}"))
                 }) {
-                    Ok(mut plugin) => {
-                        if updated
-                            && let Some(previous) = self
-                                .profile
-                                .plugins
-                                .iter()
-                                .find(|p| p.id == plugin.id)
-                                .cloned()
-                        {
-                            plugin.previous = Some(PluginVersion {
-                                version: previous.version.clone(),
-                                target: previous.target,
-                                wasm: previous.wasm.clone(),
-                                hosts: previous.hosts.clone(),
-                            });
-                            plugin.history = previous.history;
-                            plugin.history.push(previous.version);
-                            if plugin.history.len() > 5 {
-                                let drop = plugin.history.len() - 5;
-                                plugin.history.drain(0..drop);
-                            }
-                        }
-                        self.notice = Some(if updated {
-                            format!("{} updated to {}.", plugin.name, plugin.version)
-                        } else {
-                            format!("{} is ready.", plugin.name)
-                        });
-                        self.profile.plugins.retain(|p| p.id != plugin.id);
-                        self.profile.plugins.push(plugin);
-                        self.curated_install = None;
-                        self.persist();
-                    }
-                    Err(e) => {
-                        self.notice = Some(e);
-                        if !updated {
-                            self.abort_curated_install();
-                        }
-                    }
-                }
-                true
-            }
-            PluginPending::Popular | PluginPending::Search => {
-                self.source.loading = false;
-                match event.result.and_then(|value| {
-                    serde_json::from_value::<Vec<NovelItem>>(value)
-                        .map_err(|e| format!("Invalid source answer: {e}"))
-                }) {
-                    Ok(mut novels) => {
-                        for novel in &mut novels {
-                            novel.cover = crate::covers::sanitize_cover(novel.cover.as_deref());
-                        }
-                        self.source.browse = novels;
-                        self.source.error = None;
-                    }
-                    Err(e) => self.source.error = Some(e),
-                }
-                true
-            }
-            PluginPending::Novel => {
-                self.source.loading = false;
-                match event.result.and_then(|value| {
-                    serde_json::from_value::<SourceNovel>(value)
-                        .map_err(|e| format!("Invalid story from source: {e}"))
-                }) {
-                    Ok(mut meta) => {
-                        meta.cover = crate::covers::sanitize_cover(meta.cover.as_deref());
-                        let plugin_id = self
-                            .source
-                            .plugin
-                            .as_ref()
-                            .map(|plugin| plugin.id.clone())
-                            .or_else(|| {
-                                self.source
-                                    .novel
-                                    .as_ref()
-                                    .map(|novel| novel.plugin_id.clone())
-                            })
-                            .unwrap_or_else(|| "source".into());
-                        let key = source_key(&plugin_id, &meta.path);
-                        let total_pages = meta.total_pages.max(1);
-                        let chapters = meta.chapters.clone();
-                        self.source.novel = Some(SourceNovelView {
-                            meta,
-                            chapters,
-                            page: 1,
-                            total_pages,
-                            key,
-                            plugin_id,
-                        });
-                        self.remember_source_ref();
-                        self.screen = Screen::SourceNovel;
-                    }
-                    Err(e) => self.source.error = Some(e),
-                }
-                true
-            }
-            PluginPending::Page => {
-                self.source.loading = false;
-                match event.result.and_then(|value| {
-                    serde_json::from_value::<SourcePage>(value)
-                        .map_err(|e| format!("Invalid chapter page: {e}"))
-                }) {
-                    Ok(page) => {
-                        let page_no = self.source.pending_page.take().unwrap_or(1);
-                        if let Some(novel) = self.source.novel.as_mut() {
-                            novel.chapters = page.chapters;
-                            novel.page = page_no;
-                        }
-                        self.source.page = page_no;
-                        self.remember_source_ref();
-                    }
-                    Err(e) => self.source.error = Some(e),
-                }
-                true
-            }
-            PluginPending::Chapter => {
-                self.source.loading = false;
-                let index = self.source.pending_chapter.take();
-                match event.result.and_then(|value| {
-                    serde_json::from_value::<String>(value)
-                        .map_err(|e| format!("Invalid chapter from source: {e}"))
-                }) {
-                    Ok(text) => {
-                        if let (Some(index), Some(novel)) = (index, self.source.novel.as_ref()) {
-                            let chapter_title = novel.chapters.get(index).map_or_else(
-                                || format!("Chapter {}", index + 1),
-                                |c| c.name.clone(),
-                            );
-                            let key = novel.key.clone();
-                            let novel_title = novel.meta.name.clone();
-                            let total =
-                                ChapterTotal::of(novel.chapters.len(), novel.chapters.len());
-                            self.source.reader = Some(SourceReaderView::from_text(
-                                key.clone(),
-                                novel_title,
-                                index,
-                                chapter_title,
-                                &text,
-                            ));
-                            self.covers.borrow_mut().clear_for_reader();
-                            let offset = self.restore_reader_place(&key, index);
-                            self.progress
-                                .set(Place::new(index, offset, 0).fraction(total));
-                            self.screen = Screen::SourceReader;
-                            self.set_progress(&key, index, offset);
-                            self.mark_chapter_read(&key, index);
-                            self.persist();
-                            self.request_sync();
-                        }
-                    }
-                    Err(e) => self.source.error = Some(e),
+                    Ok(plugin) => self.apply_catalog(CatalogChange::Installed(plugin)),
+                    Err(e) => self.apply_catalog(CatalogChange::InstallFailed { id, error: e }),
                 }
                 true
             }
@@ -1342,8 +909,51 @@ impl State {
         width: f32,
         scale: f32,
     ) -> Option<rune::Image> {
-        let url = url?;
-        self.covers.borrow_mut().image(source, url, width, scale)
+        self.covers.borrow_mut().cover(CoverRequest {
+            source,
+            url,
+            size_pt: width,
+            scale,
+        })
+    }
+
+    fn apply_source(&mut self, landed: Landed) -> bool {
+        match landed {
+            Landed::View => true,
+            Landed::Novel => {
+                self.screen = Screen::SourceNovel;
+                self.remember_source_ref();
+                true
+            }
+            Landed::Page => {
+                self.remember_source_ref();
+                true
+            }
+            Landed::Chapter { key, index, count } => {
+                self.covers.borrow_mut().tick(CoverScope::Bare);
+                let paragraphs = self
+                    .source
+                    .reader
+                    .as_ref()
+                    .map_or(0, |reader| reader.paragraph_count());
+                let plan = self
+                    .profile
+                    .progress
+                    .get(&key)
+                    .map(|progress| progress.restore_plan(index, paragraphs))
+                    .unwrap_or_default();
+                let total = ChapterTotal::of(count, self.chapter_total(&key).get());
+                let save =
+                    self.reader
+                        .open(key.clone(), index, total.get(), plan, paragraphs, 0.0, 0.0);
+                self.record_save(save);
+                self.screen = Screen::SourceReader;
+                self.mark_chapter_read(&key, index);
+                self.persist();
+                self.request_sync();
+                true
+            }
+        }
     }
 
     fn remember_source_ref(&mut self) {
@@ -1559,16 +1169,16 @@ impl State {
         self.source.error = None;
         self.source.origin = Some(Screen::SourceBrowse);
         self.screen = Screen::SourceBrowse;
-        self.request_popular();
+        self.source.ask(Ask::Popular);
     }
 
     fn open_source_novel(&mut self, plugin_id: String, path: String) {
         self.source.origin = Some(Screen::SourceBrowse);
-        self.request_novel(plugin_id, path);
+        self.source.ask(Ask::Novel { plugin_id, path });
     }
 
     fn open_source_chapter(&mut self, index: usize) {
-        self.request_chapter(index);
+        self.source.ask(Ask::Chapter(index));
     }
 
     fn source_step_chapter(&mut self, delta: isize) {
@@ -1595,59 +1205,27 @@ impl State {
             self.notice = Some("A repository URL starts with http://, https:// or file://.".into());
             return;
         }
-        if !self.profile.repositories.iter().any(|r| r == &url) {
-            self.profile.repositories.push(url);
-            self.persist();
-        }
         self.discover_repo.clear();
-        self.request_manifest();
+        self.apply_catalog(CatalogChange::AddRepository(url));
     }
 
     fn remove_repository(&mut self, url: &str) {
-        self.profile.repositories.retain(|r| r != url);
-        let removed = self
-            .plugin_origins
-            .iter()
-            .filter(|(_, origin)| origin.as_str() == url)
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        self.plugin_catalog
-            .retain(|plugin| !removed.contains(&plugin.id));
-        self.plugin_origins.retain(|_, origin| origin != url);
-        self.persist();
-        self.request_manifest();
+        self.apply_catalog(CatalogChange::RemoveRepository(url.to_string()));
     }
 
     fn rollback_plugin(&mut self, id: &str) {
-        let Some(plugin) = self.profile.plugins.iter().find(|p| p.id == id).cloned() else {
+        let Some(plugin) = self.profile.sources.view().installed_source(id).cloned() else {
             return;
         };
-        let Some(previous) = plugin.previous.clone() else {
+        if plugin.previous.is_none() {
             self.notice = Some("No previous build is available for this source.".into());
             return;
-        };
+        }
         if let Err(error) = self.plugin_host.restore_previous(id) {
             self.notice = Some(error);
             return;
         }
-        let current_version = plugin.version.clone();
-        if let Some(installed) = self.profile.plugins.iter_mut().find(|p| p.id == id) {
-            installed.version = previous.version.clone();
-            installed.target = previous.target;
-            installed.wasm = previous.wasm;
-            installed.hosts = previous.hosts;
-            installed.previous = None;
-            installed.history.push(current_version.clone());
-            if installed.history.len() > 5 {
-                let drop = installed.history.len() - 5;
-                installed.history.drain(0..drop);
-            }
-        }
-        self.notice = Some(format!(
-            "{} rolled back to {}.",
-            plugin.name, previous.version
-        ));
-        self.persist();
+        self.apply_catalog(CatalogChange::RestorePrevious(id.to_string()));
     }
 
     fn remove_plugin(&mut self, id: &str) {
@@ -1655,42 +1233,23 @@ impl State {
             self.notice = Some(e);
             return;
         }
-        self.profile.plugins.retain(|p| p.id != id);
-        self.persist();
+        self.apply_catalog(CatalogChange::ForgetInstalled(id.to_string()));
     }
 
     fn update_candidate(&self, plugin: &InstalledPlugin) -> Option<PluginMeta> {
-        self.plugin_catalog
-            .iter()
-            .find(|meta| meta.id == plugin.id && version_is_newer(&meta.version, &plugin.version))
-            .cloned()
+        self.profile.sources.view().update_for(plugin).cloned()
     }
 
     fn update_catalog_plugin(&mut self, id: &str) {
-        let Some(meta) = self
-            .plugin_catalog
-            .iter()
-            .find(|plugin| plugin.id == id)
-            .cloned()
-        else {
-            return;
-        };
-        let Some(installed) = self.profile.plugins.iter().find(|plugin| plugin.id == id) else {
-            return;
-        };
-        if version_is_newer(&meta.version, &installed.version) {
-            self.request_update(meta);
-        }
+        self.apply_catalog(CatalogChange::InstallFromCatalog(id.to_string()));
     }
 
     fn install_catalog_plugin(&mut self, id: &str) {
-        if let Some(meta) = self.plugin_catalog.iter().find(|p| p.id == id).cloned() {
-            self.request_install(meta);
-        }
+        self.apply_catalog(CatalogChange::InstallFromCatalog(id.to_string()));
     }
 
     fn open_source_by_id(&mut self, id: &str) {
-        if let Some(plugin) = self.profile.plugins.iter().find(|p| p.id == id).cloned() {
+        if let Some(plugin) = self.profile.sources.view().installed_source(id).cloned() {
             self.open_source(plugin);
         }
     }
@@ -1701,9 +1260,9 @@ impl State {
         };
         let Some(plugin) = self
             .profile
-            .plugins
-            .iter()
-            .find(|p| p.id == reference.plugin_id)
+            .sources
+            .view()
+            .installed_source(&reference.plugin_id)
             .cloned()
         else {
             self.notice = Some(format!(
@@ -1756,7 +1315,7 @@ impl State {
         self.source.page = reference.page.parse().unwrap_or(1);
         self.screen = Screen::SourceNovel;
         if needs_chapters {
-            self.request_novel(plugin_id, path);
+            self.source.ask(Ask::Novel { plugin_id, path });
         }
     }
 
@@ -1783,7 +1342,7 @@ impl State {
         let page = self.source.page.saturating_sub(1).max(1);
         if page != self.source.page {
             self.source.page = page;
-            self.request_page(page);
+            self.source.ask(Ask::Page(page));
         }
     }
 
@@ -1794,7 +1353,7 @@ impl State {
         let page = (self.source.page + 1).min(novel.total_pages.max(1));
         if page != self.source.page {
             self.source.page = page;
-            self.request_page(page);
+            self.source.ask(Ask::Page(page));
         }
     }
 
@@ -1953,19 +1512,18 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::JsCast;
-        let save_now = s.reader_save_now.clone();
-        let hide = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || save_now.set(true));
+        let reader = s.reader.clone();
+        let hide =
+            wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || reader.request_save());
         if let Some(window) = web_sys::window() {
-            let _ = window.add_event_listener_with_callback(
-                "pagehide",
-                hide.as_ref().unchecked_ref(),
-            );
-            let _ = window
-                .add_event_listener_with_callback("blur", hide.as_ref().unchecked_ref());
+            let _ =
+                window.add_event_listener_with_callback("pagehide", hide.as_ref().unchecked_ref());
+            let _ = window.add_event_listener_with_callback("blur", hide.as_ref().unchecked_ref());
         }
         hide.forget();
-        let save_now = s.reader_save_now.clone();
-        let visible = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || save_now.set(true));
+        let reader = s.reader.clone();
+        let visible =
+            wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || reader.request_save());
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             let _ = document.add_event_listener_with_callback(
                 "visibilitychange",
@@ -1974,13 +1532,14 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
         }
         visible.forget();
     }
-    s.covers.borrow_mut().init(waker.clone());
+    s.covers.borrow_mut().install(waker.clone());
+    s.source.set_waker(waker.clone());
     s.sync.set_waker(waker.clone());
     s.plugin_job.set_waker(waker.clone());
     s.update_job.set_waker(waker.clone());
     s.link_job.set_waker(waker.clone());
     s.source_index_job.set_waker(waker);
-    if !s.profile.repositories.is_empty() {
+    if !s.profile.sources.repositories().is_empty() {
         s.request_manifest();
     }
     // Scenes carry a fictional session and must not hit the network while rendering stills.
@@ -1992,50 +1551,21 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
 pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
-    if let Some(y) = s.want_y.take() {
-        s.scroll.borrow_mut().stop();
-        let key = match s.screen {
-            Screen::SourceReader => s
-                .source
-                .reader
-                .as_ref()
-                .map(|r| format!("source-reader-scroll-{}", r.chapter_index)),
-            _ => None,
-        };
-        if let Some(key) = key {
-            if (s.scroll.borrow().offset - y).abs() > 0.5 {
-                s.reader_restoring.set(true);
-            }
+    if s.screen == Screen::SourceReader {
+        let motion = s.reader.poll_motion();
+        if let Some(y) = motion.move_to
+            && let Some(reader) = s.source.reader.as_ref()
+        {
+            let key = format!("source-reader-scroll-{}", reader.chapter_index);
             tx.scroll_to_instant(&key, 0.0, y.max(0.0));
         }
     }
     s.tick_kinetic(tx);
-
-    // While a chapter is open, keep its place warm locally. This never wakes the view unless a
-    // sync answer changes something visible.
-    let progress_target = match s.screen {
-        Screen::SourceReader => s
-            .source
-            .reader
-            .as_ref()
-            .map(|r| (r.key.clone(), r.chapter_index)),
-        _ => None,
-    };
-    if let Some((key, chapter)) = progress_target {
-        if s.reader_anchor_target.get().is_some() {
-            tx.wake_after(Duration::from_millis(16));
-        } else {
-            let frac = s.scroll_frac.get().clamp(0.0, 1.0);
-            let idle = now_ms() as f64 - s.reader_last_scroll.get() >= 250.0;
-            if idle && (frac - s.last_saved_frac).abs() > 0.004 {
-                s.last_saved_frac = frac;
-                s.set_progress(&key, chapter, frac);
-                s.persist();
-            }
-        }
-    }
-    if s.reader_save_now.replace(false) {
-        s.save_reading_place();
+    if s.screen == Screen::SourceReader
+        && let Some(save) = s.reader.poll_save(now_ms() as f64)
+    {
+        s.record_save(save);
+        s.persist();
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -2044,7 +1574,7 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         {
             // Covers are the first cache to shed; the visible frame's text and layout stay.
             s.memory_shed_bytes = bytes;
-            s.covers.borrow_mut().clear_for_reader();
+            s.covers.borrow_mut().tick(CoverScope::Bare);
         }
     }
 
@@ -2063,7 +1593,17 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
     if let Some(result) = s.source_index_job.take() {
         changed |= s.finish_source_index(result);
     }
-    changed |= s.covers.borrow_mut().poll();
+    while let Some(landed) = s.source.landed() {
+        changed |= s.apply_source(landed);
+    }
+    let cover_scope = if s.screen == Screen::SourceReader {
+        CoverScope::Bare
+    } else {
+        CoverScope::Drawing {
+            phone: s.mobile.get(),
+        }
+    };
+    changed |= s.covers.borrow_mut().tick(cover_scope);
     changed
 }
 
@@ -2149,7 +1689,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let [width, height] = cx.layout_size("app").unwrap_or([1180.0, 780.0]);
     let dark = s.profile.theme_mode().resolve(cx.system_dark());
     let p = paint(dark, width, height, cx.env().scale);
-    s.covers.borrow_mut().set_device(p.mobile);
+    s.mobile.set(p.mobile);
     cx.reduced_motion(false);
     let body = match s.screen {
         Screen::Auth => auth_screen(s, p),
@@ -2182,7 +1722,7 @@ fn scene_library_sources(s: &mut State) {
     scene_library(s);
     s.profile.source_refs.clear();
     s.profile.progress.clear();
-    s.profile.plugins = vec![
+    s.profile.sources.replace_installed(vec![
         InstalledPlugin {
             id: "asurascans".into(),
             name: "Asura Scans".into(),
@@ -2211,7 +1751,7 @@ fn scene_library_sources(s: &mut State) {
             previous: None,
             history: Vec::new(),
         },
-    ];
+    ]);
 }
 
 fn scene_account(s: &mut State) {
@@ -2360,7 +1900,7 @@ fn scene_library_added(s: &mut State) {
 fn scene_source_browse(s: &mut State) {
     scene_library(s);
     let plugin = fixture_plugin();
-    s.profile.plugins = vec![plugin.clone()];
+    s.profile.sources.replace_installed(vec![plugin.clone()]);
     s.source.plugin = Some(plugin);
     s.source.browse = vec![
         NovelItem {
@@ -2450,13 +1990,15 @@ fn scene_source_reader(s: &mut State) {
     else {
         return;
     };
+    let key = novel.key.clone();
     s.source.reader = Some(SourceReaderView::from_text(
-        novel.key.clone(),
+        key.clone(),
         novel.meta.name.clone(),
         index,
         chapter,
         "The road had been gone for three days before the map noticed.\n\nMira walked until the hills flattened, then until they did not. The paper in her coat whispered against its folds, still certain of a country that had stopped answering.\n\nAt dusk she found a signpost with no sign and a bench with no road. She sat, because the bench asked nothing of her.",
     ));
+    s.restore_reader_place(&key, index);
     s.screen = Screen::SourceReader;
 }
 
@@ -2491,7 +2033,9 @@ fn scene_source_reader_long(s: &mut State) {
         "",
     );
     reader.set_paragraphs(paragraphs);
+    let key = reader.key.clone();
     s.source.reader = Some(reader);
+    s.restore_reader_place(&key, index);
     s.screen = Screen::SourceReader;
 }
 

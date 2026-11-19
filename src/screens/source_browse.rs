@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::source_session::Ask;
 use crate::store::{SourceFilter, SourceSort};
 use crate::ui::*;
 
@@ -20,7 +21,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
         .on_edit(|s: &mut State| &mut s.source.query)
         .on_submit(|s: &mut State, _| {
             s.source.page = 1;
-            s.request_search();
+            s.source.ask(Ask::Search);
         });
     if p.mobile {
         content = content.child(search).child(
@@ -34,7 +35,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                     92.0,
                     |s: &mut State| {
                         s.source.page = 1;
-                        s.request_search();
+                        s.source.ask(Ask::Search);
                     },
                 ))
                 .child(feed_button(s, p)),
@@ -52,7 +53,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                     84.0,
                     |s: &mut State| {
                         s.source.page = 1;
-                        s.request_search();
+                        s.source.ask(Ask::Search);
                     },
                 ))
                 .child(feed_button(s, p)),
@@ -281,9 +282,9 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                     if s.source.page > 1 {
                         s.source.page -= 1;
                         if s.source.query.text.trim().is_empty() {
-                            s.request_popular();
+                            s.source.ask(Ask::Popular);
                         } else {
-                            s.request_search();
+                            s.source.ask(Ask::Search);
                         }
                     }
                 },
@@ -296,9 +297,9 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
             .child(quiet_button("Next", "source-next", p, |s: &mut State| {
                 s.source.page += 1;
                 if s.source.query.text.trim().is_empty() {
-                    s.request_popular();
+                    s.source.ask(Ask::Popular);
                 } else {
-                    s.request_search();
+                    s.source.ask(Ask::Search);
                 }
             })),
     );
@@ -326,7 +327,7 @@ fn feed_button(s: &State, p: Paint) -> El {
             s.source.latest = next;
             s.source.query.clear();
             s.source.page = 1;
-            s.request_popular();
+            s.source.ask(Ask::Popular);
         },
     )
     .label(if latest {

@@ -5,6 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::LazyLock;
+
 use rune::{Image, ImageCache, Waker};
 use taishan_plugin_api::cover;
 
@@ -81,8 +84,43 @@ pub(crate) fn sanitize_cover(url: Option<&str>) -> Option<String> {
     cover::resolve("", url)
 }
 
+pub(crate) struct CoverRequest<'a> {
+    pub source: &'a str,
+    pub url: Option<&'a str>,
+    pub size_pt: f32,
+    pub scale: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoverScope {
+    Drawing { phone: bool },
+    Bare,
+}
+
 impl CoverCache {
-    pub(crate) fn init(&mut self, waker: Waker) {
+    pub(crate) fn install(&mut self, waker: Waker) {
+        self.init(waker);
+    }
+
+    pub(crate) fn cover(&mut self, request: CoverRequest<'_>) -> Option<Image> {
+        let url = request.url?;
+        self.image(request.source, url, request.size_pt, request.scale)
+    }
+
+    pub(crate) fn tick(&mut self, scope: CoverScope) -> bool {
+        match scope {
+            CoverScope::Bare => {
+                self.clear_for_reader();
+                false
+            }
+            CoverScope::Drawing { phone } => {
+                self.set_device(phone);
+                self.poll()
+            }
+        }
+    }
+
+    fn init(&mut self, waker: Waker) {
         if self.cache.is_some() {
             return;
         }
@@ -118,13 +156,7 @@ impl CoverCache {
 
     /// The decoded handle for `url`, or `None` while it is pending, failed, or unavailable.
     /// The caller draws the gradient fallback for `None`.
-    pub(crate) fn image(
-        &mut self,
-        source: &str,
-        url: &str,
-        size: f32,
-        scale: f32,
-    ) -> Option<Image> {
+    fn image(&mut self, source: &str, url: &str, size: f32, scale: f32) -> Option<Image> {
         let url = sanitize_cover(Some(url))?;
         let key = key(source, &url);
         if self.images.contains_key(&key) {
@@ -176,7 +208,7 @@ impl CoverCache {
     }
 
     /// The reader draws no covers: drop the shelf's decoded covers before its chapter mounts.
-    pub(crate) fn clear_for_reader(&mut self) {
+    fn clear_for_reader(&mut self) {
         self.images.clear();
         self.bytes.clear();
         self.used.clear();
@@ -184,7 +216,7 @@ impl CoverCache {
     }
 
     /// Pick the budget for the viewport's device class and evict down to it immediately.
-    pub(crate) fn set_device(&mut self, mobile: bool) {
+    fn set_device(&mut self, mobile: bool) {
         let budget = if mobile {
             PHONE_COVER_BUDGET_BYTES
         } else {
@@ -200,7 +232,7 @@ impl CoverCache {
 
     /// Drains completed native fetches. The image cache's own waker handles decode completion;
     /// this only makes the new handle visible to the next view build.
-    pub(crate) fn poll(&mut self) -> bool {
+    fn poll(&mut self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut changed = false;
@@ -370,26 +402,37 @@ fn fetch_cover(source: &str, url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Request headers a source's cover host expects. Every native request already carries a desktop
-/// browser user agent; these mirror the headers the source plugin itself sends, and the first entry
-/// is required: `img.novelhi.com` answers 403 without the site referer.
+/// Host allowlists and request headers for every source the cover proxy and web fetch paths may
+/// contact. The worker reads this same file, so the native and web paths cannot drift.
 #[cfg(not(target_arch = "wasm32"))]
-fn cover_headers(source: &str) -> &'static [(&'static str, &'static str)] {
-    match source {
-        "novelhi" => &[("Referer", "https://novelhi.com/")],
-        "asurascans" => &[
-            ("Referer", "https://asurascans.com/"),
-            ("Origin", "https://asurascans.com"),
-        ],
-        "novelbin" => &[
-            ("Referer", "https://novelbin.xyz/"),
-            ("Origin", "https://novelbin.xyz"),
-        ],
-        "novelbuddy" => &[("Referer", "https://novelbuddy.me/")],
-        "scribblehub" => &[("Referer", "https://www.scribblehub.com/")],
-        "royalroad" => &[("Referer", "https://www.royalroad.com/")],
-        _ => &[],
-    }
+const SOURCE_POLICY_JSON: &str = include_str!("../source-policy.json");
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Deserialize)]
+struct SourcePolicy {
+    #[serde(default)]
+    headers: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static SOURCE_POLICY: LazyLock<SourcePolicy> = LazyLock::new(|| {
+    serde_json::from_str(SOURCE_POLICY_JSON).expect("source-policy.json must parse")
+});
+
+/// Request headers a source's cover host expects, read from the shared `source-policy.json` table.
+/// Every native request already carries a desktop browser user agent; these mirror the headers the
+/// source plugin itself sends. `img.novelhi.com` answers 403 without the site referer.
+#[cfg(not(target_arch = "wasm32"))]
+fn cover_headers(source: &str) -> impl Iterator<Item = (&'static str, &'static str)> + 'static {
+    SOURCE_POLICY
+        .headers
+        .get(source)
+        .into_iter()
+        .flat_map(|headers| {
+            headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+        })
 }
 
 /// Whether the downloaded bytes start with a known image signature. Servers answer a missing cover
@@ -466,15 +509,27 @@ mod tests {
     }
 
     #[test]
-    fn sources_that_gate_hotlinks_get_their_headers() {
-        assert!(cover_headers("novelhi").contains(&("Referer", "https://novelhi.com/")));
-        assert!(
-            !cover_headers("asianhobbyist")
-                .iter()
-                .any(|(name, _)| *name == "Referer")
-        );
-        assert!(cover_headers("novelhall").is_empty());
-        assert!(cover_headers("skythewoodtranslations").is_empty());
+    fn sources_that_gate_hotlinks_get_their_shared_policy_headers() {
+        // Kept in step with worker/tests/source-policy.test.ts: both paths assert the same
+        // entries from source-policy.json.
+        for (source, name, value) in [
+            ("novelhi", "Referer", "https://novelhi.com/"),
+            ("asurascans", "Referer", "https://asurascans.com/"),
+            ("asurascans", "Origin", "https://asurascans.com"),
+            ("novelbin", "Referer", "https://novelbin.xyz/"),
+            ("novelbin", "Origin", "https://novelbin.xyz"),
+            ("novelbuddy", "Referer", "https://novelbuddy.me/"),
+            ("royalroad", "Referer", "https://www.royalroad.com/"),
+            ("scribblehub", "Referer", "https://www.scribblehub.com/"),
+            ("asianhobbyist", "Referer", "https://www.asianhobbyist.com/"),
+        ] {
+            assert!(
+                cover_headers(source).any(|header| header == (name, value)),
+                "{source} is missing {name}: {value}"
+            );
+        }
+        assert_eq!(cover_headers("novelhall").count(), 0);
+        assert_eq!(cover_headers("skythewoodtranslations").count(), 0);
     }
 
     #[test]
@@ -556,7 +611,10 @@ mod tests {
         assert!(cache.prune_to(each * 2));
         assert!(cache.images.contains_key(&a), "recently used cover stays");
         assert!(cache.images.contains_key(&c), "newest cover stays");
-        assert!(!cache.images.contains_key(&b), "least recently used cover goes");
+        assert!(
+            !cache.images.contains_key(&b),
+            "least recently used cover goes"
+        );
         assert_eq!(cache.total_bytes, each * 2);
     }
 

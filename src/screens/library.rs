@@ -639,7 +639,7 @@ fn empty_state(p: Paint, title: &str, body: &str) -> El {
 }
 
 pub(crate) fn library_sources(s: &State, p: Paint) -> El {
-    let has_plugins = !s.profile.plugins.is_empty();
+    let has_plugins = !s.profile.sources.installed().is_empty();
     let card_w = if p.mobile {
         ((p.width - 32.0 - 12.0) / 2.0).max(140.0)
     } else {
@@ -647,7 +647,7 @@ pub(crate) fn library_sources(s: &State, p: Paint) -> El {
     };
     let card_h = if p.mobile { 142.0 } else { 156.0 };
     let mut cards = row().w_full().flex_wrap().gap(12.0);
-    for plugin in &s.profile.plugins {
+    for plugin in s.profile.sources.installed() {
         let id = plugin.id.clone();
         let open = plugin.clone();
         cards = cards.child(

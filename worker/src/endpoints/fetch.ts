@@ -1,4 +1,5 @@
 import { hashToken } from "../auth";
+import { sourcePolicy } from "../source-policy";
 import { fail } from "../responses";
 import type { AppContext } from "../types";
 
@@ -58,12 +59,11 @@ export async function fetchProxy(c: AppContext) {
   const rawUrl = typeof body.url === "string" ? body.url.trim() : "";
   if (!source || !rawUrl) return fail(c, 400, "A source and URL are required");
 
-  const allowed = parseHosts(c.env.SOURCE_HOSTS);
-  const hosts = allowed[source];
-  const sourceHeaders = parseHeaders(c.env.SOURCE_HEADERS)[source] ?? {};
-  if (!hosts || hosts.length === 0) {
+  const policy = sourcePolicy(source);
+  if (!policy) {
     return fail(c, 403, "This source is not enabled on this proxy");
   }
+  const { hosts, headers: sourceHeaders } = policy;
 
   let current: URL;
   try {
@@ -191,43 +191,6 @@ async function storeFetch(key: Request, body: string, cacheControl: string): Pro
   } catch (error) {
     // A cache write failure must not fail a usable source response.
     console.error("taishan-fetch-cache-write:", error);
-  }
-}
-
-function parseHosts(raw: string | undefined): Record<string, string[]> {
-  if (!raw) return {};
-  try {
-    const value = JSON.parse(raw) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const out: Record<string, string[]> = {};
-    for (const [source, hosts] of Object.entries(value)) {
-      if (Array.isArray(hosts)) {
-        out[source] = hosts.filter((host): host is string => typeof host === "string");
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function parseHeaders(raw: string | undefined): Record<string, Record<string, string>> {
-  if (!raw) return {};
-  try {
-    const value = JSON.parse(raw) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const out: Record<string, Record<string, string>> = {};
-    for (const [source, headers] of Object.entries(value)) {
-      if (!headers || typeof headers !== "object" || Array.isArray(headers)) continue;
-      const clean: Record<string, string> = {};
-      for (const [key, header] of Object.entries(headers)) {
-        if (typeof header === "string") clean[key] = header;
-      }
-      out[source] = clean;
-    }
-    return out;
-  } catch {
-    return {};
   }
 }
 

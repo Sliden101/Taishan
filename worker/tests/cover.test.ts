@@ -100,6 +100,26 @@ describe("cover cache", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("sends the shared policy headers to a gated cover host", async () => {
+    const upstream = unique("cdn.novelupdates.com");
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => imageResponse(),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await SELF.fetch(
+      `${base}/api/cover?source=asianhobbyist&url=${encodeURIComponent(upstream)}`,
+    );
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith(
+      upstream,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Referer: "https://www.asianhobbyist.com/",
+        }),
+      }),
+    );
+  });
+
   it("does not cache upstream failures", async () => {
     const url = unique();
     let calls = 0;
