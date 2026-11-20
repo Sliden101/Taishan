@@ -263,6 +263,7 @@ Chapter lists are not uploaded; a device refreshes them from the source when it 
 
 ## Project layout
 
+- `CODING_STANDARDS.md` — test-seam and assertion rules
 - `src/lib.rs` — app state, lifecycle, sync merge, and scene setup
 - `src/screens/` — one module per screen, from auth and library to each source view
 - `src/ui/` — reusable components: buttons, cards, covers, form labels, feedback, and scrolling

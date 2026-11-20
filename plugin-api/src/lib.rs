@@ -365,7 +365,10 @@ mod cover_tests {
             resolve(SITE, Some("/static/cover-not-available.webp")).as_deref(),
             None
         );
-        assert_eq!(resolve(SITE, Some("/static/default-cover.png")).as_deref(), None);
+        assert_eq!(
+            resolve(SITE, Some("/static/default-cover.png")).as_deref(),
+            None
+        );
         assert!(is_placeholder("https://cdn.example.net/placeholder.jpg"));
         assert!(!is_placeholder(
             "https://cdn.example.net/uploads/real-cover.jpg"
@@ -380,7 +383,10 @@ mod cover_tests {
             Some("https://cdn.example.net/cover.jpg")
         );
         assert_eq!(resolve("", Some("https://")), None);
-        assert_eq!(resolve("", Some("https://user:pass@example.com/x.jpg")), None);
+        assert_eq!(
+            resolve("", Some("https://user:pass@example.com/x.jpg")),
+            None
+        );
         assert_eq!(
             resolve("", Some("https://cdn.example.net/two words.jpg")),
             None
