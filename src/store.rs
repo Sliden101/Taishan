@@ -1,7 +1,8 @@
 //! Local-first persistence. Everything Taishan knows lives in one JSON file in the app's data
 //! folder, so the reader keeps working with the sync server down and picks up where it left off.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::Cell;
+use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,20 +12,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::net::DEFAULT_SYNC_URL;
-use crate::plugins::InstalledPlugin;
+use crate::reading::{Progress, ReadChapters};
+use crate::source_catalog::SourceCatalog;
 
 pub const APP_ID: &str = "dev.taishan.reader";
 pub const PROFILE_FILE: &str = "profile.json";
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Progress {
-    #[serde(default)]
-    pub chapter: usize,
-    #[serde(default)]
-    pub offset: f32,
-    #[serde(default)]
-    pub updated_at: u64,
-}
+const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -121,7 +114,7 @@ pub struct SourceRef {
     pub chapters: Vec<SourceChapterRef>,
     /// Chapter indices the reader has opened. Local to this device, like the cached chapter list.
     #[serde(default)]
-    pub read_chapters: BTreeSet<usize>,
+    pub read_chapters: ReadChapters,
     #[serde(default)]
     pub page: String,
     #[serde(default)]
@@ -177,14 +170,14 @@ pub struct Profile {
     pub last_sync_at: Option<u64>,
     #[serde(default)]
     pub last_sync_device: Option<String>,
-    #[serde(default)]
-    pub repositories: Vec<String>,
-    #[serde(default)]
-    pub plugins: Vec<InstalledPlugin>,
+    #[serde(default, flatten)]
+    pub(crate) sources: SourceCatalog,
     #[serde(default)]
     pub source_refs: BTreeMap<String, SourceRef>,
     #[serde(default)]
     pub source_prefs: BTreeMap<String, SourcePrefs>,
+    #[serde(default)]
+    schema: u32,
 }
 
 fn default_server() -> String {
@@ -217,27 +210,32 @@ impl Default for Profile {
             library_filter: LibraryFilter::default(),
             last_sync_at: None,
             last_sync_device: None,
-            repositories: Vec::new(),
-            plugins: Vec::new(),
+            sources: SourceCatalog::default(),
             source_refs: BTreeMap::new(),
             source_prefs: BTreeMap::new(),
+            schema: 0,
         }
     }
 }
 
 impl Profile {
-    pub fn ensure_identity(&mut self) {
+    fn ensure_identity(&mut self) -> bool {
+        let mut changed = false;
         if self.device_id.is_empty() {
             self.device_id = random_hex(8);
+            changed = true;
         }
         if self.device_name.is_empty() {
             self.device_name = device_name();
+            changed = true;
         }
         if self.font_scale <= 0.5 || self.font_scale > 2.5 {
             self.font_scale = 1.0;
+            changed = true;
         }
         if self.server.trim().is_empty() {
             self.server = DEFAULT_SYNC_URL.to_string();
+            changed = true;
         }
         if self.theme_mode.is_none() {
             self.theme_mode = Some(if self.theme_set && !self.dark {
@@ -245,7 +243,39 @@ impl Profile {
             } else {
                 ThemeMode::Dark
             });
+            changed = true;
         }
+        changed
+    }
+
+    /// Repair a loaded profile in one pass. Returns whether the persisted form changed.
+    fn repair(&mut self) -> bool {
+        let mut changed = self.remove_seeded_data();
+        if !self.theme_set && !self.dark {
+            self.dark = true;
+            changed = true;
+        }
+        changed |= self.ensure_identity();
+        for reference in self.source_refs.values_mut() {
+            if reference.chapter_count == 0 && !reference.chapters.is_empty() {
+                reference.chapter_count = reference.chapters.len();
+                changed = true;
+            }
+            if reference.in_library && reference.library_updated_at == 0 {
+                reference.library_updated_at = reference.added_at.max(reference.updated_at).max(1);
+                changed = true;
+            }
+            let cover = crate::covers::sanitize_cover(reference.cover.as_deref());
+            if cover != reference.cover {
+                reference.cover = cover;
+                changed = true;
+            }
+        }
+        if self.schema < SCHEMA_VERSION {
+            self.schema = SCHEMA_VERSION;
+            changed = true;
+        }
+        changed
     }
 
     pub fn theme_mode(&self) -> ThemeMode {
@@ -283,9 +313,7 @@ impl Profile {
             .retain(|_, value| value.plugin_id != "demo" && !value.key.starts_with("demo@"));
         changed |= refs != self.source_refs.len();
 
-        let plugins = self.plugins.len();
-        self.plugins.retain(|plugin| plugin.id != "demo");
-        changed |= plugins != self.plugins.len();
+        changed |= self.sources.forget_seeded();
 
         if self.token.as_deref() == Some("demo-token") {
             self.username = None;
@@ -298,8 +326,14 @@ impl Profile {
     }
 }
 
+pub struct Loaded {
+    pub profile: Profile,
+    pub notice: Option<String>,
+}
+
 pub struct Store {
     dir: PathBuf,
+    refuse_save: Cell<bool>,
 }
 
 impl Store {
@@ -310,6 +344,7 @@ impl Store {
         {
             return Self {
                 dir: PathBuf::from("browser"),
+                refuse_save: Cell::new(false),
             };
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -317,24 +352,30 @@ impl Store {
             if let Some(dir) = std::env::var_os("TAISHAN_DATA_DIR") {
                 return Self {
                     dir: PathBuf::from(dir),
+                    refuse_save: Cell::new(false),
                 };
             }
             if headless() {
                 return Self {
                     dir: std::env::temp_dir()
                         .join(format!("{APP_ID}-headless-{}", std::process::id())),
+                    refuse_save: Cell::new(false),
                 };
             }
             let dir = rune::dirs::AppDirs::new(APP_ID)
                 .map(|d| d.data().to_path_buf())
                 .unwrap_or_else(|| std::env::temp_dir().join(APP_ID));
-            Self { dir }
+            Self {
+                dir,
+                refuse_save: Cell::new(false),
+            }
         }
     }
 
     pub fn at(dir: impl AsRef<Path>) -> Store {
         Self {
             dir: dir.as_ref().to_path_buf(),
+            refuse_save: Cell::new(false),
         }
     }
 
@@ -348,25 +389,22 @@ impl Store {
 
     /// Reads the profile. A missing file is a fresh device; an unreadable one is moved aside
     /// rather than overwritten, so a bad write never silently eats someone's reading history.
-    pub fn load(&self) -> (Profile, Option<String>) {
+    pub fn load(&self) -> Loaded {
         #[cfg(target_arch = "wasm32")]
         {
             let Some(storage) = browser_storage() else {
-                return (
+                return self.finish(
                     Profile::default(),
                     Some("Browser storage is unavailable".into()),
                 );
             };
             return match storage.get_item(PROFILE_KEY) {
                 Ok(Some(text)) => match serde_json::from_str::<Profile>(&text) {
-                    Ok(mut profile) => {
-                        profile.ensure_identity();
-                        (profile, None)
-                    }
+                    Ok(profile) => self.finish(profile, None),
                     Err(e) => {
                         let aside = format!("{PROFILE_KEY}.corrupt.{}", now_ms());
                         let _ = storage.set_item(&aside, &text);
-                        (
+                        self.finish(
                             Profile::default(),
                             Some(format!(
                                 "Stored settings were unreadable ({e}); keeping a copy in {aside}"
@@ -374,8 +412,8 @@ impl Store {
                         )
                     }
                 },
-                Ok(None) => (Profile::default(), None),
-                Err(_) => (
+                Ok(None) => self.finish(Profile::default(), None),
+                Err(_) => self.finish(
                     Profile::default(),
                     Some("Could not read browser settings".into()),
                 ),
@@ -386,14 +424,11 @@ impl Store {
             let path = self.path();
             match fs::read(&path) {
                 Ok(bytes) => match serde_json::from_slice::<Profile>(&bytes) {
-                    Ok(mut profile) => {
-                        profile.ensure_identity();
-                        (profile, None)
-                    }
+                    Ok(profile) => self.finish(profile, None),
                     Err(e) => {
                         let aside = path.with_extension(format!("corrupt-{}", now_ms()));
                         let _ = fs::rename(&path, &aside);
-                        (
+                        self.finish(
                             Profile::default(),
                             Some(format!(
                                 "Stored settings were unreadable ({e}); keeping a copy at {}",
@@ -402,8 +437,10 @@ impl Store {
                         )
                     }
                 },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Profile::default(), None),
-                Err(e) => (
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    self.finish(Profile::default(), None)
+                }
+                Err(e) => self.finish(
                     Profile::default(),
                     Some(format!("Could not read {}: {e}", path.display())),
                 ),
@@ -411,7 +448,30 @@ impl Store {
         }
     }
 
+    fn finish(&self, mut profile: Profile, notice: Option<String>) -> Loaded {
+        if profile.schema > SCHEMA_VERSION {
+            self.refuse_save.set(true);
+            return Loaded {
+                profile,
+                notice: Some(
+                    "This profile was written by a newer Taishan build; it will not be overwritten."
+                        .into(),
+                ),
+            };
+        }
+        if profile.repair() {
+            let _ = self.save(&profile);
+        }
+        Loaded { profile, notice }
+    }
+
     pub fn save(&self, profile: &Profile) -> Result<(), String> {
+        if self.refuse_save.get() {
+            return Err(
+                "This profile was written by a newer Taishan build; it will not be overwritten."
+                    .into(),
+            );
+        }
         let bytes = serde_json::to_vec_pretty(profile)
             .map_err(|e| format!("Could not encode settings: {e}"))?;
         #[cfg(target_arch = "wasm32")]

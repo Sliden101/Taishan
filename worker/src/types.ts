@@ -3,8 +3,6 @@ import type { Context } from "hono";
 export interface Bindings {
   DB: D1Database;
   WEB_ORIGINS?: string;
-  SOURCE_HOSTS?: string;
-  SOURCE_HEADERS?: string;
 }
 
 export type AppContext = Context<{ Bindings: Bindings }>;

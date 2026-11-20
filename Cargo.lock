@@ -3598,6 +3598,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "taishan-kdf"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+]
+
+[[package]]
 name = "taishan-plugin-api"
 version = "0.1.0"
 dependencies = [

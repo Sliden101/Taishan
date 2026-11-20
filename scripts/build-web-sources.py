@@ -143,8 +143,9 @@ def build(source: tuple[str, str, str, str, str, list[str], list[str]]) -> dict:
     built = WASM_DIR / f"taishan_source_{crate.replace('-', '_')}.wasm"
     if not built.is_file() or built.stat().st_size == 0:
         raise SystemExit(f"missing wasm artifact for {source_id}: {built}")
-    shutil.copyfile(built, OUT / f"{source_id}.wasm")
     digest = hashlib.sha256(built.read_bytes()).hexdigest()
+    artifact = f"{source_id}.{digest[:16]}.wasm"
+    shutil.copyfile(built, OUT / artifact)
     return {
         "id": source_id,
         "name": name,
@@ -153,7 +154,7 @@ def build(source: tuple[str, str, str, str, str, list[str], list[str]]) -> dict:
         "version": "1.0.0",
         "abi": 1,
         "wasm_abi": 1,
-        "wasm": f"https://taishan.barei.cc/sources/{source_id}.wasm",
+        "wasm": f"https://taishan.barei.cc/sources/{artifact}",
         "sha256": digest,
         "hosts": hosts,
         "_description": description,

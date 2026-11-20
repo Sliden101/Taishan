@@ -13,6 +13,7 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
         content = content.child(notice_banner(notice, p));
     }
     let key = novel.key.clone();
+    let reading_state = s.reading_with(&novel.key, novel.chapters.len());
     let in_library = s
         .profile
         .source_refs
@@ -38,12 +39,12 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
         .author
         .clone()
         .unwrap_or_else(|| "Unknown author".into());
-    let start_label = if s.profile.progress.contains_key(&novel.key) {
+    let start_label = if reading_state.started() {
         "Continue reading"
     } else {
         "Start reading"
     };
-    let start_chapter = s.profile.progress.get(&novel.key).map_or(0, |p| p.chapter);
+    let start_chapter = reading_state.place().map_or(0, |place| place.chapter());
     if p.mobile {
         content = content.child(
             col()
@@ -268,16 +269,7 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                 )),
         );
     }
-    let read_chapters = s
-        .profile
-        .source_refs
-        .get(&novel.key)
-        .map(|reference| reference.read_chapters.clone())
-        .unwrap_or_default();
-    let unread = novel
-        .chapters
-        .len()
-        .saturating_sub(read_chapters.len().min(novel.chapters.len()));
+    let unread = reading_state.unread();
     let query = s.source.chapter_query.text.trim().to_lowercase();
     let matching = novel
         .chapters
@@ -288,12 +280,8 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
     let matching_len = matching.len();
     let mut chapters = col().w_full().gap(3.0);
     for (i, chapter) in matching {
-        let reading = s
-            .profile
-            .progress
-            .get(&novel.key)
-            .is_some_and(|p| p.chapter == i);
-        let read = read_chapters.contains(&i);
+        let is_current = reading_state.is_current(i);
+        let read = reading_state.is_read(i);
         chapters = chapters.child(
             row()
                 .key(format!("source-chapter-{i}"))
@@ -305,7 +293,7 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                 .gap(12.0)
                 .center_y()
                 .radius(radius::SM)
-                .fill(if reading {
+                .fill(if is_current {
                     p.t.control_track
                 } else {
                     p.t.card.alpha(0.0)
@@ -328,7 +316,7 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                         .truncate()
                         .grow(1.0),
                 )
-                .child(if reading {
+                .child(if is_current {
                     text("Reading now")
                         .font(TextStyle::new(10.0, 600.0))
                         .color(p.accent)

@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
+use crate::reading::{Anchor, Place};
 use crate::server::SyncServer;
+use crate::source_catalog::CatalogChange;
+use crate::source_session::Ask;
 
 struct TempDir(PathBuf);
 
@@ -83,6 +86,17 @@ fn pump_until(
         std::thread::sleep(Duration::from_millis(5));
     }
     done(&rt.state)
+}
+
+fn mounted_paragraph_rows(rt: &Runtime<State>) -> usize {
+    rt.elements()
+        .iter()
+        .filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|key| key.contains("-para-") && !key.contains("-text-"))
+        })
+        .count()
 }
 
 #[cfg(unix)]
@@ -165,10 +179,14 @@ esac
 #[cfg(unix)]
 fn open_fixture_source(rt: &mut Runtime<State>) {
     let installed = install_fixture_source(rt);
-    rt.state.profile.plugins.push(installed.clone());
+    rt.state
+        .profile
+        .sources
+        .installed_mut()
+        .push(installed.clone());
     rt.state.source.plugin = Some(installed);
     rt.state.screen = Screen::SourceBrowse;
-    rt.state.request_popular();
+    rt.state.source.ask(Ask::Popular);
     assert!(pump_until(rt, Duration::from_secs(5), |s| !s
         .source
         .browse
@@ -232,8 +250,8 @@ fn one_account_syncs_reading_progress() {
         .get("fixture-novel")
         .cloned()
         .expect("progress arrived on the phone");
-    assert_eq!(place.chapter, 2);
-    assert!((place.offset - 0.5).abs() < 0.01);
+    assert_eq!(place.place().chapter(), 2);
+    assert!((place.place().offset() - 0.5).abs() < 0.01);
     assert_eq!(
         phone.state.profile.last_sync_device.as_deref(),
         Some("laptop")
@@ -252,7 +270,7 @@ fn one_account_syncs_reading_progress() {
             .profile
             .progress
             .get("fixture-novel")
-            .map(|p| p.chapter),
+            .map(|p| p.place().chapter()),
         Some(2)
     );
     assert!(reopened.state.profile.token.is_some());
@@ -417,19 +435,23 @@ fn library_offers_source_cards_and_find_sources() {
     let dir = TempDir::new("library-sources");
     let mut rt = runtime(State::new(Store::at(dir.path()), None));
     rt.state.screen = Screen::Library;
-    rt.state.profile.plugins.push(InstalledPlugin {
-        id: "fixture-source".into(),
-        name: "Fixture Source".into(),
-        site: "example.com".into(),
-        lang: "en".into(),
-        version: "1.0.0".into(),
-        abi: 1,
-        path: String::new(),
-        target: PluginTarget::Native,
-        wasm: None,
-        hosts: Vec::new(),
-        ..InstalledPlugin::default()
-    });
+    rt.state
+        .profile
+        .sources
+        .installed_mut()
+        .push(InstalledPlugin {
+            id: "fixture-source".into(),
+            name: "Fixture Source".into(),
+            site: "example.com".into(),
+            lang: "en".into(),
+            version: "1.0.0".into(),
+            abi: 1,
+            path: String::new(),
+            target: PluginTarget::Native,
+            wasm: None,
+            hosts: Vec::new(),
+            ..InstalledPlugin::default()
+        });
     rt.set_viewport((1180.0, 1500.0), 2.0);
     rt.invalidate();
     rt.frame(0.0);
@@ -620,12 +642,13 @@ fn one_source_link_adds_the_repository_and_installs_the_source() {
     tap(&mut rt, "source-link-install");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
     }));
     assert_eq!(
-        rt.state.profile.repositories,
+        rt.state.profile.sources.repositories(),
         vec![format!("file://{}", manifest.display())],
         "the link adds its repository once"
     );
@@ -635,11 +658,12 @@ fn one_source_link_adds_the_repository_and_installs_the_source() {
     tap(&mut rt, "source-link-install");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
     }));
-    assert_eq!(rt.state.profile.repositories.len(), 1);
+    assert_eq!(rt.state.profile.sources.repositories().len(), 1);
     assert!(
         rt.state
             .notice
@@ -658,10 +682,10 @@ fn installed_source_shows_available_update() {
         Store::at(data.path()),
         Some("http://127.0.0.1:1".into()),
     ));
-    rt.state
-        .profile
-        .repositories
-        .push(format!("file://{}", manifest.display()));
+    rt.state.apply_catalog(CatalogChange::AddRepository(format!(
+        "file://{}",
+        manifest.display()
+    )));
     rt.state.screen = Screen::Discover;
     rt.set_viewport((1180.0, 1400.0), 2.0);
     rt.invalidate();
@@ -669,12 +693,17 @@ fn installed_source_shows_available_update() {
 
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+        s.profile
+            .sources
+            .view()
+            .available()
+            .any(|plugin| plugin.id == "fixture")
     }));
     tap(&mut rt, "source-install-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
     }));
@@ -682,9 +711,11 @@ fn installed_source_shows_available_update() {
     write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
     tap(&mut rt, "repo-refresh");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.1.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -694,7 +725,7 @@ fn installed_source_shows_available_update() {
             .is_some(),
         "the installed row shows both versions"
     );
-    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert_eq!(rt.state.profile.sources.installed()[0].version, "1.0.0");
 }
 
 #[cfg(unix)]
@@ -707,10 +738,10 @@ fn source_update_versions_compare_numerically() {
         Store::at(data.path()),
         Some("http://127.0.0.1:1".into()),
     ));
-    rt.state
-        .profile
-        .repositories
-        .push(format!("file://{}", manifest.display()));
+    rt.state.apply_catalog(CatalogChange::AddRepository(format!(
+        "file://{}",
+        manifest.display()
+    )));
     rt.state.screen = Screen::Discover;
     rt.set_viewport((1180.0, 1400.0), 2.0);
     rt.invalidate();
@@ -718,12 +749,17 @@ fn source_update_versions_compare_numerically() {
 
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+        s.profile
+            .sources
+            .view()
+            .available()
+            .any(|plugin| plugin.id == "fixture")
     }));
     tap(&mut rt, "source-install-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.9.0")
     }));
@@ -731,9 +767,11 @@ fn source_update_versions_compare_numerically() {
     write_plugin_repo(repo.path(), "1.10.0", "Fixture 1.10");
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.10.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.10.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -746,9 +784,11 @@ fn source_update_versions_compare_numerically() {
     write_plugin_repo(repo.path(), "1.9", "Fixture 1.9");
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.9")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.9")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -760,9 +800,11 @@ fn source_update_versions_compare_numerically() {
     write_plugin_repo(repo.path(), "1.8.0", "Fixture 1.8");
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.8.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.8.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -775,9 +817,11 @@ fn source_update_versions_compare_numerically() {
     write_plugin_repo(repo.path(), "not-a-version", "Fixture invalid");
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "not-a-version")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "not-a-version")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -787,14 +831,16 @@ fn source_update_versions_compare_numerically() {
         "a malformed catalog version is ignored"
     );
 
-    rt.state.profile.plugins[0].version = "v1".into();
+    rt.state.profile.sources.installed_mut()[0].version = "v1".into();
     rt.state.persist();
     write_plugin_repo(repo.path(), "0.0.0", "Fixture 0");
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "0.0.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "0.0.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -814,10 +860,10 @@ fn source_update_replaces_binary_and_keeps_reader_data() {
         Store::at(data.path()),
         Some("http://127.0.0.1:1".into()),
     ));
-    rt.state
-        .profile
-        .repositories
-        .push(format!("file://{}", manifest.display()));
+    rt.state.apply_catalog(CatalogChange::AddRepository(format!(
+        "file://{}",
+        manifest.display()
+    )));
     rt.state.screen = Screen::Discover;
     rt.set_viewport((1180.0, 1400.0), 2.0);
     rt.invalidate();
@@ -825,12 +871,17 @@ fn source_update_replaces_binary_and_keeps_reader_data() {
 
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+        s.profile
+            .sources
+            .view()
+            .available()
+            .any(|plugin| plugin.id == "fixture")
     }));
     tap(&mut rt, "source-install-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
     }));
@@ -844,9 +895,11 @@ fn source_update_replaces_binary_and_keeps_reader_data() {
     write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.1.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -862,14 +915,15 @@ fn source_update_replaces_binary_and_keeps_reader_data() {
     tap(&mut rt, "source-update-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
     }));
     assert!(rt.state.profile.source_refs[&key].in_library);
     let progress = rt.state.profile.progress.get(&key).expect("progress kept");
-    assert_eq!(progress.chapter, 0);
-    assert!((progress.offset - 0.4).abs() < 0.01);
+    assert_eq!(progress.place().chapter(), 0);
+    assert!((progress.place().offset() - 0.4).abs() < 0.01);
     assert!(
         rt.state
             .notice
@@ -888,11 +942,11 @@ fn source_update_replaces_binary_and_keeps_reader_data() {
 
     drop(rt);
     let reopened = State::new(Store::at(data.path()), None);
-    assert_eq!(reopened.profile.plugins[0].version, "1.1.0");
+    assert_eq!(reopened.profile.sources.installed()[0].version, "1.1.0");
     assert!(reopened.profile.source_refs[&key].in_library);
     let progress = reopened.profile.progress.get(&key).expect("progress kept");
-    assert_eq!(progress.chapter, 0);
-    assert!((progress.offset - 0.4).abs() < 0.01);
+    assert_eq!(progress.place().chapter(), 0);
+    assert!((progress.place().offset() - 0.4).abs() < 0.01);
 }
 
 #[cfg(unix)]
@@ -905,10 +959,10 @@ fn failed_source_updates_keep_the_old_source() {
         Store::at(data.path()),
         Some("http://127.0.0.1:1".into()),
     ));
-    rt.state
-        .profile
-        .repositories
-        .push(format!("file://{}", manifest.display()));
+    rt.state.apply_catalog(CatalogChange::AddRepository(format!(
+        "file://{}",
+        manifest.display()
+    )));
     rt.state.screen = Screen::Discover;
     rt.set_viewport((1180.0, 1400.0), 2.0);
     rt.invalidate();
@@ -916,12 +970,17 @@ fn failed_source_updates_keep_the_old_source() {
 
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+        s.profile
+            .sources
+            .view()
+            .available()
+            .any(|plugin| plugin.id == "fixture")
     }));
     tap(&mut rt, "source-install-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
     }));
@@ -931,9 +990,11 @@ fn failed_source_updates_keep_the_old_source() {
     write_manifest(repo.path(), "1.1.0", Some(&empty), 1);
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.1.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -943,15 +1004,17 @@ fn failed_source_updates_keep_the_old_source() {
             .as_deref()
             .is_some_and(|notice| notice.contains("empty binary"))
     }));
-    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert_eq!(rt.state.profile.sources.installed()[0].version, "1.0.0");
     assert!(rt.find("source-update-fixture").is_some());
 
     write_manifest(repo.path(), "1.1.5", None, 1);
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.5")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.1.5")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -961,16 +1024,18 @@ fn failed_source_updates_keep_the_old_source() {
             .as_deref()
             .is_some_and(|notice| notice.contains("has no binary"))
     }));
-    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert_eq!(rt.state.profile.sources.installed()[0].version, "1.0.0");
     assert!(rt.find("source-update-fixture").is_some());
 
     let missing = repo.path().join("missing-binary");
     write_manifest(repo.path(), "1.2.0", Some(&missing), 1);
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.2.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.2.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -980,7 +1045,7 @@ fn failed_source_updates_keep_the_old_source() {
             .as_deref()
             .is_some_and(|notice| notice.contains("Could not read"))
     }));
-    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert_eq!(rt.state.profile.sources.installed()[0].version, "1.0.0");
     assert!(rt.find("source-update-fixture").is_some());
 
     let abi_binary = repo.path().join("fixture-1.3.0");
@@ -1002,7 +1067,7 @@ printf '%s' '{\"ok\":true,\"data\":[]}'
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.find("source-update-fixture").is_none());
-    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert_eq!(rt.state.profile.sources.installed()[0].version, "1.0.0");
 
     let staged_binary = repo.path().join("fixture-1.4.0");
     std::fs::write(
@@ -1016,9 +1081,11 @@ printf '%s' '{\"ok\":true,\"data\":[]}'
     write_manifest(repo.path(), "1.4.0", Some(&staged_binary), 1);
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.4.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.4.0")
     }));
     use std::os::unix::fs::PermissionsExt;
 
@@ -1039,7 +1106,7 @@ printf '%s' '{\"ok\":true,\"data\":[]}'
     }));
     std::fs::set_permissions(&plugin_dir, std::fs::Permissions::from_mode(original_mode))
         .expect("restore plugin directory permissions");
-    assert_eq!(rt.state.profile.plugins[0].version, "1.0.0");
+    assert_eq!(rt.state.profile.sources.installed()[0].version, "1.0.0");
     assert!(rt.find("source-update-fixture").is_some());
 
     rt.state.open_source_by_id("fixture");
@@ -1061,10 +1128,10 @@ fn failed_catalog_refresh_keeps_update_state_until_repository_removal() {
         Store::at(data.path()),
         Some("http://127.0.0.1:1".into()),
     ));
-    rt.state
-        .profile
-        .repositories
-        .push(format!("file://{}", manifest.display()));
+    rt.state.apply_catalog(CatalogChange::AddRepository(format!(
+        "file://{}",
+        manifest.display()
+    )));
     rt.state.screen = Screen::Discover;
     rt.set_viewport((1180.0, 1400.0), 2.0);
     rt.invalidate();
@@ -1072,12 +1139,17 @@ fn failed_catalog_refresh_keeps_update_state_until_repository_removal() {
 
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+        s.profile
+            .sources
+            .view()
+            .available()
+            .any(|plugin| plugin.id == "fixture")
     }));
     tap(&mut rt, "source-install-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
     }));
@@ -1085,9 +1157,11 @@ fn failed_catalog_refresh_keeps_update_state_until_repository_removal() {
     write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.1.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -1127,8 +1201,8 @@ fn failed_catalog_refresh_keeps_update_state_until_repository_removal() {
     rt.invalidate();
     rt.frame(0.0);
     tap(&mut rt, "repo-remove-0");
-    assert!(rt.state.profile.repositories.is_empty());
-    assert!(rt.state.plugin_catalog.is_empty());
+    assert!(rt.state.profile.sources.repositories().is_empty());
+    assert!(rt.state.profile.sources.view().available().next().is_none());
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -1153,15 +1227,19 @@ fn startup_refresh_populates_the_update_catalog() {
     let manifest = write_plugin_repo(repo.path(), "1.0.0", "Fixture v1");
     let data = TempDir::new("startup-refresh-app");
     let mut state = State::new(Store::at(data.path()), Some("http://127.0.0.1:1".into()));
-    state
-        .profile
-        .repositories
-        .push(format!("file://{}", manifest.display()));
+    state.apply_catalog(CatalogChange::AddRepository(format!(
+        "file://{}",
+        manifest.display()
+    )));
     let waker: rune::Waker = std::sync::Arc::new(|| {});
     crate::setup(&mut state, waker);
     let mut rt = runtime(state);
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+        s.profile
+            .sources
+            .view()
+            .available()
+            .any(|plugin| plugin.id == "fixture")
     }));
 }
 
@@ -1175,10 +1253,10 @@ fn duplicate_source_update_requests_are_ignored() {
         Store::at(data.path()),
         Some("http://127.0.0.1:1".into()),
     ));
-    rt.state
-        .profile
-        .repositories
-        .push(format!("file://{}", manifest.display()));
+    rt.state.apply_catalog(CatalogChange::AddRepository(format!(
+        "file://{}",
+        manifest.display()
+    )));
     rt.state.screen = Screen::Discover;
     rt.set_viewport((1180.0, 1400.0), 2.0);
     rt.invalidate();
@@ -1186,12 +1264,17 @@ fn duplicate_source_update_requests_are_ignored() {
 
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+        s.profile
+            .sources
+            .view()
+            .available()
+            .any(|plugin| plugin.id == "fixture")
     }));
     tap(&mut rt, "source-install-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
     }));
@@ -1199,9 +1282,11 @@ fn duplicate_source_update_requests_are_ignored() {
     write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.1.0")
     }));
     rt.state.update_catalog_plugin("fixture");
     assert_eq!(rt.state.updating.as_deref(), Some("fixture"));
@@ -1210,7 +1295,8 @@ fn duplicate_source_update_requests_are_ignored() {
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
     }));
@@ -1254,10 +1340,14 @@ esac
         .plugin_host
         .install_bytes(&meta, script.as_bytes())
         .expect("install fixture plugin");
-    rt.state.profile.plugins.push(installed.clone());
+    rt.state
+        .profile
+        .sources
+        .installed_mut()
+        .push(installed.clone());
     rt.state.source.plugin = Some(installed);
     rt.state.screen = Screen::SourceBrowse;
-    rt.state.request_popular();
+    rt.state.source.ask(Ask::Popular);
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| !s
         .source
         .browse
@@ -1275,9 +1365,9 @@ esac
         == Screen::SourceReader));
     let reader = rt.state.source.reader.as_ref().expect("reader");
     assert_eq!(reader.chapter_index, 0);
-    assert_eq!(reader.paragraphs.len(), 2);
+    assert_eq!(reader.paragraph_count(), 2);
 
-    rt.state.scroll_frac.set(0.4);
+    rt.state.reader.set_place(0.4);
     rt.frame(1.0);
     tap(&mut rt, "source-reader-back");
     assert_eq!(rt.state.screen, Screen::SourceNovel);
@@ -1288,8 +1378,8 @@ esac
         .progress
         .get(&key)
         .expect("source progress");
-    assert_eq!(progress.chapter, 0);
-    assert!((progress.offset - 0.4).abs() < 0.05);
+    assert_eq!(progress.place().chapter(), 0);
+    assert!((progress.place().offset() - 0.4).abs() < 0.05);
 }
 
 #[test]
@@ -1298,11 +1388,11 @@ fn reader_chrome_hides_while_scrolling_down_and_returns_on_scroll_up() {
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
     let reader = state.source.reader.as_mut().expect("reader");
-    reader.paragraphs = vec![
+    reader.set_paragraphs(vec![
         "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
             .into();
         28
-    ];
+    ]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -1347,11 +1437,11 @@ fn reader_arrow_keys_scroll_and_reveal_chrome_at_the_chapter_end() {
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
     let reader = state.source.reader.as_mut().expect("reader");
-    reader.paragraphs = vec![
+    reader.set_paragraphs(vec![
         "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
             .into();
         28
-    ];
+    ]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -1439,7 +1529,14 @@ fn reader_arrow_keys_scroll_and_reveal_chrome_at_the_chapter_end() {
     );
 
     let mut presses = 0;
-    while rt.state.scroll.borrow().offset < max - 1.0 && presses < 200 {
+    loop {
+        let (offset, limit) = {
+            let k = rt.state.scroll.borrow();
+            (k.offset, k.max)
+        };
+        if offset >= limit - 1.0 || presses >= 200 {
+            break;
+        }
         rt.key(KeyEvent {
             key: Key::Down,
             mods: Mods::default(),
@@ -1451,7 +1548,7 @@ fn reader_arrow_keys_scroll_and_reveal_chrome_at_the_chapter_end() {
         rt.frame(1.0 / 60.0);
     }
     assert!(
-        rt.state.scroll.borrow().offset >= max - 0.01,
+        rt.state.scroll.borrow().offset >= rt.state.scroll.borrow().max - 0.01,
         "down clamps at the chapter end"
     );
     let end_top = rt.presented("source-reader-back").expect("back button").0[1];
@@ -1461,13 +1558,14 @@ fn reader_arrow_keys_scroll_and_reveal_chrome_at_the_chapter_end() {
         "the chapter end reveals chrome: top {hidden_top} -> {end_top}, footer {hidden_footer} -> {end_footer}"
     );
 
+    let end_max = rt.state.scroll.borrow().max;
     rt.key(KeyEvent {
         key: Key::Up,
         mods: Mods::default(),
     });
     rt.frame(1.0 / 60.0);
     assert!(
-        (max - rt.state.scroll.borrow().offset - 40.0).abs() < 0.01,
+        (end_max - rt.state.scroll.borrow().offset - 40.0).abs() < 0.01,
         "up moves one reading step"
     );
     assert!(
@@ -1482,11 +1580,11 @@ fn phone_reader_arrow_keys_and_chrome_use_the_same_boundaries() {
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
     let reader = state.source.reader.as_mut().expect("reader");
-    reader.paragraphs = vec![
+    reader.set_paragraphs(vec![
         "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
             .into();
         28
-    ];
+    ]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -1534,7 +1632,14 @@ fn phone_reader_arrow_keys_and_chrome_use_the_same_boundaries() {
     );
 
     let mut presses = 0;
-    while rt.state.scroll.borrow().offset < max - 1.0 && presses < 200 {
+    loop {
+        let (offset, limit) = {
+            let k = rt.state.scroll.borrow();
+            (k.offset, k.max)
+        };
+        if offset >= limit - 1.0 || presses >= 200 {
+            break;
+        }
         rt.key(KeyEvent {
             key: Key::Down,
             mods: Mods::default(),
@@ -1546,7 +1651,7 @@ fn phone_reader_arrow_keys_and_chrome_use_the_same_boundaries() {
         rt.frame(1.0 / 60.0);
     }
     assert!(
-        rt.state.scroll.borrow().offset >= max - 0.01,
+        rt.state.scroll.borrow().offset >= rt.state.scroll.borrow().max - 0.01,
         "the phone reader clamps at the chapter end"
     );
     let end_top = rt.presented("source-reader-back").expect("back button").0[1];
@@ -1562,7 +1667,12 @@ fn short_reader_chapter_keeps_chrome_visible() {
     let dir = TempDir::new("short-reader");
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
-    state.source.reader.as_mut().unwrap().paragraphs = vec!["A short chapter.".into()];
+    state
+        .source
+        .reader
+        .as_mut()
+        .unwrap()
+        .set_paragraphs(vec!["A short chapter.".into()]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -1602,11 +1712,11 @@ fn restored_reader_position_keeps_chrome_visible_until_the_first_manual_scroll()
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader(&mut state);
     let reader = state.source.reader.as_mut().expect("reader");
-    reader.paragraphs = vec![
+    reader.set_paragraphs(vec![
         "Mira followed the road until the map forgot it, then kept walking because the page kept turning."
             .into();
         28
-    ];
+    ]);
     let mut rt = Runtime::new(
         state,
         view,
@@ -1623,7 +1733,7 @@ fn restored_reader_position_keeps_chrome_visible_until_the_first_manual_scroll()
 
     let max = rt.state.scroll.borrow().max;
     assert!(max > 200.0, "the fixture chapter scrolls");
-    rt.state.want_y.set(Some(max * 0.6));
+    rt.state.reader.seek(0.6);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -1819,7 +1929,7 @@ fn source_novel_membership_is_explicit_and_keeps_progress() {
     tap(&mut rt, "source-start");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
         == Screen::SourceReader));
-    rt.state.scroll_frac.set(0.4);
+    rt.state.reader.set_place(0.4);
     rt.frame(1.0);
     tap(&mut rt, "source-reader-back");
     assert_eq!(rt.state.screen, Screen::SourceNovel);
@@ -1830,7 +1940,7 @@ fn source_novel_membership_is_explicit_and_keeps_progress() {
         .get(&key)
         .cloned()
         .expect("reading saved progress");
-    assert!((saved.offset - 0.4).abs() < 0.05);
+    assert!((saved.place().offset() - 0.4).abs() < 0.05);
 
     tap(&mut rt, "source-add");
     assert_eq!(rt.state.screen, Screen::SourceNovel);
@@ -1887,7 +1997,7 @@ fn source_novel_membership_is_explicit_and_keeps_progress() {
         .get(&key)
         .cloned()
         .expect("progress survives removal and restart");
-    assert!((kept.offset - saved.offset).abs() < 0.01);
+    assert!((kept.place().offset() - saved.place().offset()).abs() < 0.01);
 
     // Re-adding after the restart restores the same place.
     reopened.state.open_source_ref(&key);
@@ -1903,8 +2013,8 @@ fn source_novel_membership_is_explicit_and_keeps_progress() {
         .get(&key)
         .cloned()
         .expect("re-add keeps progress");
-    assert_eq!(restored.chapter, saved.chapter);
-    assert!((restored.offset - saved.offset).abs() < 0.01);
+    assert_eq!(restored.place().chapter(), saved.place().chapter());
+    assert!((restored.place().offset() - saved.place().offset()).abs() < 0.01);
 
     // The same controls work at phone width.
     reopened.set_viewport((390.0, 844.0), 2.0);
@@ -2020,6 +2130,40 @@ fn source_browse_toggle_adds_without_opening_the_story() {
 }
 
 #[test]
+fn continue_rail_does_not_invent_a_place() {
+    let dir = TempDir::new("continue-unstarted");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.profile.source_refs.insert(
+        "unopened".into(),
+        SourceRef {
+            key: "unopened".into(),
+            plugin_id: "fixture".into(),
+            path: "/unopened".into(),
+            title: "Unopened Story".into(),
+            chapters: (1..=3)
+                .map(|index| SourceChapterRef {
+                    name: format!("Chapter {index}"),
+                    path: format!("/unopened/{index}"),
+                    page: None,
+                })
+                .collect(),
+            in_library: true,
+            added_at: 1,
+            ..SourceRef::default()
+        },
+    );
+    rt.state.screen = Screen::Library;
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert!(rt.find("library-book-unopened").is_some());
+    assert!(
+        rt.find("library-continue").is_none(),
+        "a story with no saved place cannot continue"
+    );
+}
+
+#[test]
 fn a_fresh_install_opens_on_a_dark_empty_library() {
     let dir = TempDir::new("fresh-install");
     let mut rt = runtime(State::new(Store::at(dir.path()), None));
@@ -2070,16 +2214,50 @@ fn legacy_source_refs_load_outside_the_library_and_keep_progress() {
     )
     .expect("write legacy profile");
 
-    let state = State::new(Store::at(dir.path()), None);
-    let reference = state
-        .profile
-        .source_refs
-        .get("legacy")
-        .expect("legacy source ref");
+    let state = Store::at(dir.path()).load().profile;
+    let reference = state.source_refs.get("legacy").expect("legacy source ref");
     assert!(!reference.in_library, "old cached refs stay off the shelf");
-    let progress = state.profile.progress.get("legacy").expect("progress");
-    assert_eq!(progress.chapter, 1);
-    assert!((progress.offset - 0.4).abs() < 0.01);
+    let progress = state.progress.get("legacy").expect("progress");
+    assert_eq!(progress.place().chapter(), 1);
+    assert!((progress.place().offset() - 0.4).abs() < 0.01);
+}
+
+#[test]
+fn corrupt_profile_is_kept_aside_and_replaced() {
+    let dir = TempDir::new("corrupt-profile");
+    let store = Store::at(dir.path());
+    std::fs::write(store.path(), b"{not json").expect("write corrupt profile");
+    let loaded = store.load();
+    assert!(
+        loaded
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("unreadable"))
+    );
+    assert!(!loaded.profile.device_id.is_empty());
+    let aside = std::fs::read_dir(dir.path())
+        .expect("data dir")
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().contains("corrupt"));
+    assert!(aside, "the bad profile is kept aside");
+}
+
+#[test]
+fn newer_profile_is_not_overwritten() {
+    let dir = TempDir::new("forward-profile");
+    let store = Store::at(dir.path());
+    let original = serde_json::json!({
+        "schema": 99,
+        "theme_set": true,
+        "dark": false
+    });
+    std::fs::write(store.path(), serde_json::to_vec_pretty(&original).unwrap())
+        .expect("write newer profile");
+    let before = std::fs::read(store.path()).expect("read before");
+    let loaded = store.load();
+    assert!(loaded.notice.is_some());
+    assert_eq!(std::fs::read(store.path()).unwrap(), before);
+    assert!(store.save(&loaded.profile).is_err());
 }
 
 #[test]
@@ -2182,14 +2360,10 @@ fn library_shows_only_explicit_members_and_filters_them() {
             ..SourceRef::default()
         },
     );
-    rt.state.profile.progress.insert(
-        "alpha".into(),
-        Progress {
-            chapter: 1,
-            offset: 0.0,
-            updated_at: 1,
-        },
-    );
+    rt.state
+        .profile
+        .progress
+        .insert("alpha".into(), Progress::first(Place::new(1, 0.0, 1), None));
     rt.state.screen = Screen::Library;
     rt.set_viewport((1180.0, 1200.0), 2.0);
     rt.invalidate();
@@ -2198,7 +2372,7 @@ fn library_shows_only_explicit_members_and_filters_them() {
     assert!(rt.find("library-book-alpha").is_some());
     assert!(rt.find("library-book-beta").is_some());
     assert!(rt.find("library-book-gamma").is_none());
-    assert!(rt.find("library-unread-alpha-2").is_some());
+    assert!(rt.find("library-unread-alpha-1").is_some());
     assert!(rt.find("library-count").is_some());
 
     // Newest addition first: beta was added after alpha.
@@ -2320,10 +2494,14 @@ esac
         .plugin_host
         .install_bytes(&meta, script.as_bytes())
         .expect("install fixture plugin");
-    rt.state.profile.plugins.push(installed.clone());
+    rt.state
+        .profile
+        .sources
+        .installed_mut()
+        .push(installed.clone());
     rt.state.source.plugin = Some(installed);
     rt.state.screen = Screen::SourceBrowse;
-    rt.state.request_popular();
+    rt.state.source.ask(Ask::Popular);
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| !s
         .source
         .browse
@@ -2472,12 +2650,13 @@ fn installing_a_curated_entry_uses_the_source_link_path() {
     tap(&mut rt, "curated-install-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
     }));
     assert_eq!(
-        rt.state.profile.repositories,
+        rt.state.profile.sources.repositories(),
         vec![format!("file://{}", manifest.display())],
         "the curated link adds its repository"
     );
@@ -2680,7 +2859,7 @@ fn curated_install_fails_cleanly_when_the_manifest_lacks_the_source() {
     let data = TempDir::new("curated-missing-app");
     let mut rt = runtime(State::new(Store::at(data.path()), None));
     let installed = install_fixture_source(&mut rt);
-    rt.state.profile.plugins.push(installed);
+    rt.state.profile.sources.installed_mut().push(installed);
     browse_index(&mut rt, &index);
 
     tap(&mut rt, "curated-install-missing");
@@ -2692,7 +2871,8 @@ fn curated_install_fails_cleanly_when_the_manifest_lacks_the_source() {
     assert!(
         rt.state
             .profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture"),
         "the failed curated install leaves installed sources alone"
@@ -2730,8 +2910,8 @@ fn curated_install_fails_cleanly_for_an_incompatible_abi() {
             .as_deref()
             .is_some_and(|notice| notice.contains("needs ABI 2"))
     }));
-    assert!(rt.state.profile.plugins.is_empty());
-    assert!(rt.state.profile.repositories.is_empty());
+    assert!(rt.state.profile.sources.installed().is_empty());
+    assert!(rt.state.profile.sources.repositories().is_empty());
 }
 
 #[cfg(unix)]
@@ -2756,15 +2936,15 @@ fn curated_install_failure_rolls_back_repository_and_catalog() {
             .is_some_and(|notice| notice.contains("Could not read"))
     }));
     assert!(
-        rt.state.profile.repositories.is_empty(),
+        rt.state.profile.sources.repositories().is_empty(),
         "a failed curated install does not leave its repository behind"
     );
     assert!(
-        rt.state.plugin_catalog.is_empty(),
+        rt.state.profile.sources.view().available().next().is_none(),
         "a failed curated install does not leave its catalog entry behind"
     );
-    assert!(rt.state.plugin_origins.is_empty());
-    assert!(rt.state.profile.plugins.is_empty());
+    assert!(rt.state.profile.sources.view().available().next().is_none());
+    assert!(rt.state.profile.sources.installed().is_empty());
 }
 
 #[cfg(unix)]
@@ -2782,7 +2962,8 @@ fn curated_index_does_not_drive_updates_or_removal() {
     tap(&mut rt, "curated-install-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture")
     }));
@@ -2794,9 +2975,11 @@ fn curated_index_does_not_drive_updates_or_removal() {
     write_plugin_repo(repo.path(), "1.1.0", "Fixture v2");
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.1.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
@@ -2814,16 +2997,19 @@ fn curated_index_does_not_drive_updates_or_removal() {
     assert!(
         rt.state
             .profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture"),
         "removing the entry never uninstalls the source"
     );
     assert!(
         rt.state
-            .plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture")
+            .profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.1.0")
     );
     assert!(
         rt.find("source-update-status-fixture-1.0.0-1.1.0")
@@ -2848,15 +3034,24 @@ fn curated_index_refresh_does_not_touch_the_source_catalog() {
     let data = TempDir::new("curated-catalog-app");
     let mut rt = runtime(State::new(Store::at(data.path()), None));
     rt.state
-        .profile
-        .repositories
-        .push(format!("file://{}", manifest.display()));
-    rt.state.request_manifest();
+        .apply_catalog(crate::source_catalog::CatalogChange::AddRepository(
+            format!("file://{}", manifest.display()),
+        ));
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+        s.profile
+            .sources
+            .view()
+            .available()
+            .any(|plugin| plugin.id == "fixture")
     }));
-    let catalog = rt.state.plugin_catalog.clone();
-    let origins = rt.state.plugin_origins.clone();
+    let catalog = rt
+        .state
+        .profile
+        .sources
+        .view()
+        .available()
+        .cloned()
+        .collect::<Vec<_>>();
     browse_index(&mut rt, &index);
 
     std::fs::write(&index, b"not json").expect("corrupt index");
@@ -2864,8 +3059,16 @@ fn curated_index_refresh_does_not_touch_the_source_catalog() {
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.source_index_error.is_some() && !s.source_index_loading
     }));
-    assert_eq!(rt.state.plugin_catalog, catalog);
-    assert_eq!(rt.state.plugin_origins, origins);
+    assert_eq!(
+        rt.state
+            .profile
+            .sources
+            .view()
+            .available()
+            .cloned()
+            .collect::<Vec<_>>(),
+        catalog
+    );
 }
 
 #[cfg(unix)]
@@ -2962,7 +3165,10 @@ fn a_source_cover_survives_a_profile_roundtrip() {
 fn opening_a_library_story_keeps_its_stored_cover() {
     let dir = TempDir::new("library-cover-header");
     let mut state = State::new(Store::at(dir.path()), None);
-    state.profile.plugins = vec![fixture_plugin()];
+    state
+        .profile
+        .sources
+        .replace_installed(vec![fixture_plugin()]);
     state.profile.source_refs.insert(
         "fixture::/one".into(),
         SourceRef {
@@ -2998,16 +3204,16 @@ fn opening_a_library_story_keeps_its_stored_cover() {
 fn unusable_plugin_covers_never_reach_the_browse_list() {
     let dir = TempDir::new("plugin-cover-sanitize");
     let mut state = State::new(Store::at(dir.path()), None);
-    state.finish_plugin(PluginEvent {
-        tag: PluginPending::Popular,
-        result: Ok(serde_json::json!([
+    state.source.deliver_browse(
+        serde_json::from_value(serde_json::json!([
             {"name": "Relative", "path": "/relative", "cover": "/covers/relative.jpg"},
             {"name": "Badge", "path": "/badge", "cover": "data:image/gif;base64,AAAA"},
             {"name": "Placeholder", "path": "/placeholder", "cover": "https://cdn.example.com/cover-not-available.png"},
             {"name": "Plain", "path": "/plain", "cover": "http://cdn.example.com/cover.jpg"},
             {"name": "Missing", "path": "/missing", "cover": null}
-        ])),
-    });
+        ]))
+        .expect("novels"),
+    );
 
     let covers: Vec<Option<String>> = state
         .source
@@ -3031,7 +3237,10 @@ fn unusable_plugin_covers_never_reach_the_browse_list() {
 fn a_story_page_without_a_cover_keeps_the_shelved_one() {
     let dir = TempDir::new("story-cover-preserve");
     let mut state = State::new(Store::at(dir.path()), None);
-    state.profile.plugins = vec![fixture_plugin()];
+    state
+        .profile
+        .sources
+        .replace_installed(vec![fixture_plugin()]);
     state.profile.source_refs.insert(
         "fixture::/one".into(),
         SourceRef {
@@ -3117,11 +3326,7 @@ fn library_view_sort_filter_and_continue_rail_persist() {
     );
     rt.state.profile.progress.insert(
         "beta".into(),
-        Progress {
-            chapter: 1,
-            offset: 0.25,
-            updated_at: 10,
-        },
+        Progress::first(Place::new(1, 0.25, 10), None),
     );
     rt.state.screen = Screen::Library;
     rt.set_viewport((1180.0, 1200.0), 2.0);
@@ -3193,9 +3398,9 @@ fn legacy_theme_choice_migrates_to_a_theme_mode() {
     )
     .expect("write legacy profile");
 
-    let state = State::new(Store::at(dir.path()), None);
-    assert_eq!(state.profile.theme_mode(), ThemeMode::Light);
-    assert!(!state.profile.dark);
+    let state = Store::at(dir.path()).load().profile;
+    assert_eq!(state.theme_mode(), ThemeMode::Light);
+    assert!(!state.dark);
 }
 
 #[test]
@@ -3317,15 +3522,21 @@ fn chapter_search_bulk_mark_read_and_opening_mark_read_state() {
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
         == Screen::SourceNovel));
     let key = rt.state.source.novel.as_ref().expect("novel").key.clone();
+    let total = rt.state.chapter_total(&key);
     assert!(
         rt.state.profile.source_refs[&key]
             .read_chapters
-            .contains(&0)
+            .contains(0, total, None),
+        "opening a chapter marks it read"
     );
     tap(&mut rt, "source-mark-all-read");
     rt.frame(0.0);
-    let reference = &rt.state.profile.source_refs[&key];
-    assert_eq!(reference.read_chapters.len(), reference.chapters.len());
+    assert_eq!(
+        rt.state
+            .reading_of(&rt.state.profile.source_refs[&key])
+            .unread(),
+        0
+    );
     assert!(rt.find("source-read-1").is_some());
     assert!(
         rt.find("source-mark-all-read").is_none(),
@@ -3380,10 +3591,10 @@ fn source_rollback_restores_the_previous_binary_and_version() {
         Store::at(data.path()),
         Some("http://127.0.0.1:1".into()),
     ));
-    rt.state
-        .profile
-        .repositories
-        .push(format!("file://{}", manifest.display()));
+    rt.state.apply_catalog(CatalogChange::AddRepository(format!(
+        "file://{}",
+        manifest.display()
+    )));
     rt.state.screen = Screen::Discover;
     rt.set_viewport((1180.0, 1400.0), 2.0);
     rt.invalidate();
@@ -3391,12 +3602,17 @@ fn source_rollback_restores_the_previous_binary_and_version() {
 
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog.iter().any(|plugin| plugin.id == "fixture")
+        s.profile
+            .sources
+            .view()
+            .available()
+            .any(|plugin| plugin.id == "fixture")
     }));
     tap(&mut rt, "source-install-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
     }));
@@ -3412,23 +3628,27 @@ fn source_rollback_restores_the_previous_binary_and_version() {
     write_manifest(repo.path(), "1.1.0", Some(&next), 1);
     rt.state.request_manifest();
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
-        s.plugin_catalog
-            .iter()
-            .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
+        s.profile
+            .sources
+            .view()
+            .meta("fixture")
+            .is_some_and(|plugin| plugin.version == "1.1.0")
     }));
     rt.invalidate();
     rt.frame(0.0);
     tap(&mut rt, "source-update-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.1.0")
     }));
     let plugin = rt
         .state
         .profile
-        .plugins
+        .sources
+        .installed()
         .iter()
         .find(|p| p.id == "fixture")
         .unwrap();
@@ -3450,14 +3670,16 @@ fn source_rollback_restores_the_previous_binary_and_version() {
     tap(&mut rt, "source-rollback-fixture");
     assert!(pump_until(&mut rt, Duration::from_secs(5), |s| {
         s.profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .any(|plugin| plugin.id == "fixture" && plugin.version == "1.0.0")
     }));
     let plugin = rt
         .state
         .profile
-        .plugins
+        .sources
+        .installed()
         .iter()
         .find(|p| p.id == "fixture")
         .unwrap();
@@ -3474,7 +3696,7 @@ fn source_rollback_restores_the_previous_binary_and_version() {
 
     drop(rt);
     let reopened = State::new(Store::at(data.path()), None);
-    assert_eq!(reopened.profile.plugins[0].version, "1.0.0");
+    assert_eq!(reopened.profile.sources.installed()[0].version, "1.0.0");
 }
 
 #[test]
@@ -3557,4 +3779,358 @@ fn artifact_hashes_reject_tampered_manifest_downloads() {
             .unwrap_err()
             .contains("invalid SHA-256")
     );
+}
+
+#[test]
+fn long_reader_fixture_has_three_thousand_paragraphs() {
+    let dir = TempDir::new("long-reader-fixture");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+
+    let reader = state.source.reader.as_ref().expect("long reader");
+    assert_eq!(reader.paragraph_count(), 3_000);
+    assert_eq!(state.screen, Screen::SourceReader);
+    assert!(
+        reader.paragraph(0).len() > 40,
+        "the fixture paragraphs are long enough to wrap"
+    );
+}
+
+#[test]
+fn long_chapter_mounts_only_a_viewport_window_and_scrolls_to_the_end() {
+    let dir = TempDir::new("long-reader-window");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let mounted = mounted_paragraph_rows(&rt);
+    assert!(
+        (4..80).contains(&mounted),
+        "a 3,000-paragraph chapter mounts a viewport window, not the chapter: {mounted}"
+    );
+    assert!(
+        rt.elements().len() < 300,
+        "the semantic tree stays bounded to mounted rows: {}",
+        rt.elements().len()
+    );
+
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    for _ in 0..8 {
+        rt.wheel(
+            scroll[0] + scroll[2] / 2.0,
+            scroll[1] + scroll[3] / 2.0,
+            -200_000.0,
+        );
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    let max = rt.state.scroll.borrow().max;
+    assert!(max > 100_000.0, "the fixture is a long chapter: {max}");
+    assert!(
+        rt.state.scroll.borrow().offset >= max - 1.0,
+        "scrolling reaches the chapter end: {} / {max}",
+        rt.state.scroll.borrow().offset
+    );
+    assert!(
+        mounted_paragraph_rows(&rt) < 80,
+        "the mounted window stays bounded at the end"
+    );
+}
+
+#[test]
+fn mounted_text_can_be_selected_without_unvirtualizing_the_chapter() {
+    let dir = TempDir::new("long-reader-selection");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let text_key = format!("{key}-text-0");
+    rt.update(|_, tx| tx.select_text(text_key.clone(), 0..9));
+    rt.frame(0.0);
+    let selected = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(text_key.as_str()))
+        .and_then(|e| e.selected);
+    assert_eq!(selected.as_deref(), Some("Paragraph"));
+    assert!(
+        mounted_paragraph_rows(&rt) < 80,
+        "selecting a mounted paragraph does not mount the whole chapter"
+    );
+}
+
+#[test]
+fn long_chapter_navigation_saves_progress_and_opens_the_next_chapter() {
+    let dir = TempDir::new("long-reader-navigation");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = runtime(state);
+    let installed = install_fixture_source(&mut rt);
+    rt.state.source.plugin = Some(installed);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    rt.state.reader.set_place(0.5);
+    rt.state.source_step_chapter(1);
+    assert!(
+        pump_until(&mut rt, Duration::from_secs(5), |s| s
+            .source
+            .reader
+            .as_ref()
+            .is_some_and(|r| r.chapter_index == 4)),
+        "next chapter did not open: {:?}",
+        rt.state.source.error
+    );
+    let progress = rt.state.profile.progress.get(&key).expect("saved progress");
+    assert_eq!(
+        progress.place().chapter(),
+        4,
+        "the new chapter becomes the saved place"
+    );
+    let total = rt.state.chapter_total(&key);
+    assert!(
+        rt.state.profile.source_refs[&key]
+            .read_chapters
+            .contains(3, total, None),
+        "the chapter left behind is marked read"
+    );
+}
+
+#[test]
+fn reader_body_reuses_its_memo_and_keeps_the_place_across_typography_changes() {
+    use crate::screens::READER_BODY_BUILDS;
+
+    let dir = TempDir::new("reader-memo");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let before = READER_BODY_BUILDS.with(|builds| builds.replace(0));
+    assert!(before >= 1, "the first frame built the reader body");
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(
+        READER_BODY_BUILDS.with(|builds| builds.get()),
+        0,
+        "an unrelated commit reuses the memoized reader body"
+    );
+
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        -20_000.0,
+    );
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let place = rt.state.reader.offset();
+    assert!(
+        place > 0.05,
+        "the fixture scrolled away from the top: {place}"
+    );
+
+    rt.state.notice = Some("sync finished".into());
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(
+        READER_BODY_BUILDS.with(|builds| builds.get()),
+        0,
+        "a notice commit reuses the body"
+    );
+
+    rt.state.profile.font_scale = 1.1;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(
+        READER_BODY_BUILDS.with(|builds| builds.get()),
+        1,
+        "a font change builds the body once"
+    );
+    assert!(
+        (rt.state.reader.offset() - place).abs() < 0.05,
+        "a font change keeps the reading place: {place} -> {}",
+        rt.state.reader.offset()
+    );
+}
+
+#[test]
+fn reading_progress_saves_the_visible_paragraph_anchor() {
+    let dir = TempDir::new("reader-anchor-save");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let mut rt = runtime(state);
+    rt.set_viewport((900.0, 420.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        -20_000.0,
+    );
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let key = rt.state.source.reader.as_ref().unwrap().key.clone();
+    rt.state.save_reading_place();
+    let place = rt.state.profile.progress.get(&key).expect("saved place");
+    let anchor = place.anchor(3_000).expect("paragraph anchor").paragraph;
+    assert!(
+        (4..3_000).contains(&anchor),
+        "the anchor names a visible paragraph: {anchor}"
+    );
+    assert_eq!(place.place().chapter(), 3);
+    assert!(place.place().offset() > 0.01);
+}
+
+#[test]
+fn restoring_a_paragraph_anchor_reveals_that_row() {
+    let dir = TempDir::new("reader-anchor-restore");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = runtime(state);
+    rt.set_viewport((900.0, 420.0), 2.0);
+    rt.state.profile.progress.insert(
+        key.clone(),
+        Progress::first(Place::new(3, 0.2, 1), Some(Anchor { paragraph: 500 })),
+    );
+    rt.state.restore_reader_place(&key, 3);
+    rt.invalidate();
+    rt.frame(0.0);
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
+    let row_key = format!("{key}-para-500");
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(row_key.as_str()))
+        .unwrap_or_else(|| {
+            panic!(
+                "paragraph 500 is not mounted; window starts at {}",
+                rt.state.reader.visible()
+            )
+        });
+    assert!(
+        row.visible[2] > 0.0 && row.visible[3] > 0.0,
+        "the restore reveals paragraph 500: {:?}",
+        row.visible
+    );
+}
+
+#[test]
+fn restoring_without_an_anchor_falls_back_to_the_fraction() {
+    let dir = TempDir::new("reader-anchor-fallback");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = runtime(state);
+    rt.set_viewport((900.0, 420.0), 2.0);
+    rt.state
+        .profile
+        .progress
+        .insert(key.clone(), Progress::first(Place::new(3, 0.5, 1), None));
+    rt.state.restore_reader_place(&key, 3);
+    rt.invalidate();
+    rt.frame(0.0);
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        (rt.state.reader.offset() - 0.5).abs() < 0.05,
+        "fractional restore lands within one screen: {}",
+        rt.state.reader.offset()
+    );
+}
+
+#[test]
+fn leaving_the_reader_saves_the_place_and_drops_the_chapter() {
+    let dir = TempDir::new("reader-exit");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    state.reader.set_place(0.42);
+    state.leave_reader();
+
+    assert_eq!(state.screen, Screen::SourceNovel);
+    assert!(
+        state.source.reader.is_none(),
+        "the chapter text is released"
+    );
+    let place = state.profile.progress.get(&key).expect("saved place");
+    assert_eq!(place.place().chapter(), 3);
+    assert!((place.place().offset() - 0.42).abs() < 0.01);
+}
+
+#[test]
+fn wasm_memory_pressure_has_a_soft_limit() {
+    assert!(!over_memory_soft_limit(WASM_SOFT_LIMIT_BYTES));
+    assert!(over_memory_soft_limit(WASM_SOFT_LIMIT_BYTES + 1));
+    let over = WASM_SOFT_LIMIT_BYTES + 1;
+    assert!(
+        !should_shed_covers(over, 0, Screen::Library),
+        "the shelf's visible covers survive pressure"
+    );
+    assert!(should_shed_covers(over, 0, Screen::SourceReader));
+    assert!(
+        !should_shed_covers(over, over, Screen::SourceReader),
+        "one growth step sheds once"
+    );
+}
+
+#[test]
+fn a_page_hide_save_request_persists_the_reader_place() {
+    let dir = TempDir::new("reader-pagehide");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = runtime(state);
+    rt.state.reader.set_place(0.31);
+    rt.state.reader.request_save();
+    rt.frame(1.0 / 60.0);
+    let place = rt.state.profile.progress.get(&key).expect("saved place");
+    assert!((place.place().offset() - 0.31).abs() < 0.01);
+    assert!(!rt.state.reader.save_requested(), "the request is consumed");
 }

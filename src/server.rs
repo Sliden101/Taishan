@@ -314,7 +314,7 @@ fn clean_rows(rows: Vec<ProgressRow>) -> Vec<ProgressRow> {
         .filter(|r| {
             !r.novel_id.is_empty()
                 && r.novel_id.len() <= 80
-                && r.chapter <= 100_000
+                && r.chapter <= crate::reading::MAX_CHAPTER
                 && r.offset.is_finite()
         })
         .map(|mut r| {
@@ -330,10 +330,11 @@ fn clean_rows(rows: Vec<ProgressRow>) -> Vec<ProgressRow> {
 
 fn merge(user: &mut User, rows: Vec<ProgressRow>, device: &str) {
     for mut row in clean_rows(rows) {
-        let newer = user
-            .progress
-            .get(&row.novel_id)
-            .is_none_or(|old| row.updated_at > old.updated_at);
+        let newer = user.progress.get(&row.novel_id).is_none_or(|old| {
+            row.place()
+                .zip(old.place())
+                .is_some_and(|(incoming, current)| incoming.later_than(current))
+        });
         if newer {
             row.device = device.chars().take(80).collect();
             user.progress.insert(row.novel_id.clone(), row);
@@ -728,6 +729,52 @@ mod tests {
         if let Some(dir) = path.parent() {
             let _ = fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn equal_stamps_keep_the_furthest_place() {
+        let mut user = User::default();
+        merge(
+            &mut user,
+            vec![ProgressRow {
+                novel_id: "fixture".into(),
+                chapter: 2,
+                offset: 0.5,
+                updated_at: 10,
+                device: String::new(),
+            }],
+            "laptop",
+        );
+        merge(
+            &mut user,
+            vec![ProgressRow {
+                novel_id: "fixture".into(),
+                chapter: 3,
+                offset: 0.0,
+                updated_at: 10,
+                device: String::new(),
+            }],
+            "phone",
+        );
+        assert_eq!(user.progress["fixture"].chapter, 3);
+        assert_eq!(user.progress["fixture"].device, "phone");
+
+        merge(
+            &mut user,
+            vec![ProgressRow {
+                novel_id: "fixture".into(),
+                chapter: 2,
+                offset: 0.9,
+                updated_at: 10,
+                device: String::new(),
+            }],
+            "tablet",
+        );
+        assert_eq!(
+            user.progress["fixture"].chapter, 3,
+            "an equal stamp never rolls a further place back"
+        );
+        assert_eq!(user.progress["fixture"].device, "phone");
     }
 
     #[test]

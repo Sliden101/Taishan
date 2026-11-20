@@ -1,0 +1,45 @@
+{
+  "hosts": {
+    "asurascans": ["api.asurascans.com", "asurascans.com", "cdn.asurascans.com"],
+    "royalroad": ["www.royalroad.com", "royalroad.com", "www.royalroadcdn.com", "royalroadcdn.com"],
+    "scribblehub": ["www.scribblehub.com", "scribblehub.com", "cdn.scribblehub.com"],
+    "novelbin": ["novelbin.xyz", "boxnovela.b-cdn.net"],
+    "novelbuddy": ["novelbuddy.me", "api.novelbuddy.me"],
+    "novelhall": ["www.novelhall.com", "novelhall.com"],
+    "novelhi": ["novelhi.com", "img.novelhi.com"],
+    "wanderinginn": ["wanderinginn.com", "www.wanderinginn.com"],
+    "skythewoodtranslations": [
+      "skythewood.blogspot.com",
+      "blogger.googleusercontent.com",
+      "*.googleusercontent.com",
+      "*.bp.blogspot.com"
+    ],
+    "tensurafan": ["tensurafan.github.io"],
+    "asianhobbyist": ["www.asianhobbyist.com", "asianhobbyist.com", "cdn.novelupdates.com"]
+  },
+  "headers": {
+    "asurascans": {
+      "Referer": "https://asurascans.com/",
+      "Origin": "https://asurascans.com"
+    },
+    "asianhobbyist": {
+      "Referer": "https://www.asianhobbyist.com/"
+    },
+    "novelbin": {
+      "Referer": "https://novelbin.xyz/",
+      "Origin": "https://novelbin.xyz"
+    },
+    "novelbuddy": {
+      "Referer": "https://novelbuddy.me/"
+    },
+    "novelhi": {
+      "Referer": "https://novelhi.com/"
+    },
+    "royalroad": {
+      "Referer": "https://www.royalroad.com/"
+    },
+    "scribblehub": {
+      "Referer": "https://www.scribblehub.com/"
+    }
+  }
+}

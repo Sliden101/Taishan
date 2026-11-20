@@ -3,25 +3,37 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=target/web
+passthrough=()
 while (($#)); do
   case "$1" in
     --out) out=${2:?--out needs a directory}; shift 2 ;;
-    *) break ;;
+    *) passthrough+=("$1"); shift ;;
   esac
 done
+set -- ${passthrough[@]+"${passthrough[@]}"}
 opt=1
+has_opt=0
 for arg in "$@"; do
-  [[ $arg == --dev || $arg == --opt ]] && opt=0
+  [[ $arg == --dev ]] && opt=0
+  [[ $arg == --opt ]] && has_opt=1
 done
 if [[ $opt == 1 ]]; then
   if ! command -v wasm-opt >/dev/null; then
     echo "wasm-opt is required for the optimized web build; enter nix-shell or install binaryen." >&2
     exit 2
   fi
-  set -- "$@" --opt
+  [[ $has_opt == 1 ]] || set -- "$@" --opt
 fi
+export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-fat}
+export CARGO_PROFILE_RELEASE_PANIC=${CARGO_PROFILE_RELEASE_PANIC:-abort}
+# A generous ceiling makes runaway growth fail visibly instead of ratcheting the tab forever.
+export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=--max-memory=268435456"
 PATH="$HOME/.cargo/bin:$PATH" ../rune/scripts/web-build.sh taishan --out "$out" --no-html "$@"
 mkdir -p "$out"
+# The sign-in verifier gets its own tiny wasm module so Argon2's 64 MiB workspace grows a
+# short-lived Worker's memory, never the reader's main wasm heap.
+PATH="$HOME/.cargo/bin:$PATH" cargo build -p taishan-kdf --target wasm32-unknown-unknown --release
+cp target/wasm32-unknown-unknown/release/taishan_kdf.wasm "$out/kdf.wasm"
 cp web/index.html "$out"/
 if [[ -f web/_headers ]]; then
   cp web/_headers "$out"/
@@ -33,6 +45,8 @@ python3 - "$out/index.html" "$out/app.js" "$out/app_bg.wasm" web/config.js <<'PY
 import hashlib
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 
 index = pathlib.Path(sys.argv[1])
@@ -43,6 +57,11 @@ config_path = pathlib.Path(sys.argv[4])
 wasm_digest = hashlib.sha256(wasm.read_bytes()).hexdigest()[:16]
 hashed_wasm = wasm.with_name(f"app_bg.{wasm_digest}.wasm")
 wasm.rename(hashed_wasm)
+if shutil.which("brotli"):
+    subprocess.run(
+        ["brotli", "-q", "11", "-f", str(hashed_wasm), "-o", str(hashed_wasm) + ".br"],
+        check=True,
+    )
 
 app_text = app.read_text().replace("app_bg.wasm", hashed_wasm.name)
 app.write_text(app_text)
@@ -50,9 +69,12 @@ app_digest = hashlib.sha256(app.read_bytes()).hexdigest()[:12]
 
 config = config_path.read_text()
 sync = re.search(r'syncUrl\s*:\s*"([^"]+)"', config)
+compressed = hashed_wasm.with_name(hashed_wasm.name + ".br")
+preload_wasm = compressed if compressed.exists() else hashed_wasm
+preload_bytes = preload_wasm.stat().st_size
 preload = [
     f'<link rel="modulepreload" href="./app.js?v={app_digest}">',
-    f'<link rel="preload" href="./{hashed_wasm.name}" as="fetch" type="application/wasm" data-wasm-bytes="{hashed_wasm.stat().st_size}" crossorigin="anonymous">',
+    f'<link rel="preload" href="./{preload_wasm.name}" as="fetch" type="application/wasm" data-wasm-bytes="{preload_bytes}" data-wasm-decoded-bytes="{hashed_wasm.stat().st_size}" crossorigin="anonymous">',
 ]
 if sync:
     preload.append(f'<link rel="preconnect" href="{sync.group(1)}" crossorigin>')
@@ -71,4 +93,5 @@ if [[ -d web/sources ]]; then
 fi
 if [[ -d ../rune/crates/rune/assets/web ]]; then
   cp ../rune/crates/rune/assets/web/Inter-*.ttf "$out"/
+  python3 scripts/subset-web-fonts.py "$out"
 fi

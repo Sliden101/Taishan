@@ -118,7 +118,9 @@
         const wasmLink = document.querySelector(
           'link[rel="preload"][as="fetch"][type="application/wasm"]',
         );
-        const knownBytes = Number(wasmLink?.dataset.wasmBytes || 0);
+        const knownBytes = Number(
+          wasmLink?.dataset.wasmDecodedBytes || wasmLink?.dataset.wasmBytes || 0,
+        );
         let wasmResponse = null;
         let wasmTotal = 0;
         if (wasmLink && window.ReadableStream) {
@@ -143,7 +145,19 @@
           setIndeterminate('Starting Taishan…');
         }
         const { default: init, start_web } = await modulePromise;
-        await init(wasmResponse ? { module_or_path: wasmResponse } : undefined);
+        let initialized = false;
+        if (wasmResponse) {
+          try {
+            await init({ module_or_path: wasmResponse });
+            initialized = true;
+          } catch (error) {
+            // A host that serves the precompressed file without its Content-Encoding lands
+            // here; the plain module is the fallback.
+            console.warn('Precompressed wasm failed; using the plain module.', error);
+            setIndeterminate('Starting Taishan…');
+          }
+        }
+        if (!initialized) await init();
         if (progress.dataset.state === 'determinate') status.textContent = 'Starting Taishan…';
         else setIndeterminate('Starting Taishan…');
         await start_web();

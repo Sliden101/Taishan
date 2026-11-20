@@ -7,9 +7,12 @@ use std::io::Read;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde::{Deserialize, Serialize};
 
+use crate::reading::{MAX_CHAPTER, Place};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::store::{hex, unhex};
 
 pub const DEFAULT_SYNC_URL: &str = "https://taishan-sync.barei.cc";
@@ -26,7 +29,9 @@ pub fn default_sync_url() -> String {
 }
 
 pub const KDF_ID: &str = "argon2id-v1";
+#[cfg(not(target_arch = "wasm32"))]
 const KDF_MEMORY_KIB: u32 = 64 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const KDF_ITERATIONS: u32 = 3;
 
 /// The reading position one device has for one novel. `updated_at` is Unix milliseconds; the
@@ -40,6 +45,27 @@ pub struct ProgressRow {
     pub updated_at: u64,
     #[serde(default)]
     pub device: String,
+}
+
+impl ProgressRow {
+    pub fn of(novel_id: &str, device: &str, place: Place) -> Self {
+        Self {
+            novel_id: novel_id.to_string(),
+            chapter: place.chapter(),
+            offset: place.offset(),
+            updated_at: place.stamp(),
+            device: device.to_string(),
+        }
+    }
+
+    /// Validate and convert a wire row. Invalid rows are ignored by the merge, never clamped into
+    /// a misleading place.
+    pub fn place(&self) -> Option<Place> {
+        if self.novel_id.is_empty() || self.chapter > MAX_CHAPTER || !self.offset.is_finite() {
+            return None;
+        }
+        Some(Place::new(self.chapter, self.offset, self.updated_at))
+    }
 }
 
 /// One shelf entry. Metadata and membership carry separate timestamps so a device that removes a
@@ -245,6 +271,12 @@ impl Api {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn derive_verifier(password: &str, salt_hex: &str) -> Result<String, String> {
+    crate::web_kdf::derive_verifier(password, salt_hex)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn derive_verifier(password: &str, salt_hex: &str) -> Result<String, String> {
     let salt = unhex(salt_hex).ok_or("The sync server sent an invalid salt")?;
     if salt.len() != 16 {

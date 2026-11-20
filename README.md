@@ -99,7 +99,8 @@ That command also rebuilds every bundled wasm source with
 
 The dev-only web performance harness drives headless Chromium over CDP at 1.5 Mbps, 400 ms RTT,
 and 4× CPU throttling. It records the boot payload, first usable frame, warm-repeat wasm behavior,
-wasm heap growth, decoded-cover memory, and GPU allocation estimates:
+wasm heap before and after sign-in, DOM mirror and mounted-paragraph counts, idle frames, scroll
+frame-time p95/p99, decoded-cover memory, readback calls/bytes, and GPU allocation estimates:
 
 ```sh
 node scripts/web-perf.mjs
@@ -108,6 +109,11 @@ node scripts/web-perf.mjs
 It writes `target/web-perf/baseline.json` and `baseline.md`. Pass `--url` to measure a local
 build, `--profile` to seed a browser profile (for example, a 20-cover library), or `--out` to
 choose another directory. It adds no production telemetry.
+
+The web build precompresses the app wasm with Brotli and keeps a plain fallback, versions plugin
+wasm by content hash, and declares a wasm memory ceiling. Sign-in derives its Argon2id verifier in
+a short-lived worker, and installed browser sources keep a warm Worker and binary bytes in the
+Cache API instead of decoding base64 from localStorage.
 
 See [`web/README.md`](web/README.md) for runtime configuration and deployment.
 

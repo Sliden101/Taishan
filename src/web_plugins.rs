@@ -1,6 +1,6 @@
 //! Browser source host: manifest fetching, wasm installation, and Worker execution.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,12 +20,32 @@ use crate::plugins::{
 
 const WASM_ABI: u32 = taishan_plugin_api::WASM_ABI_VERSION;
 const PLUGIN_KEY_PREFIX: &str = "taishan.plugin.";
+const PLUGIN_CACHE: &str = "taishan-plugins";
 const PLUGIN_WORKER_JS: &str = include_str!("../web/plugin_worker.js");
+
+const MAX_WORKERS: usize = 4;
+
+struct PluginRuntime {
+    worker: web_sys::Worker,
+    url: String,
+    loaded: bool,
+    used: u64,
+    alive: Rc<Cell<bool>>,
+}
+
+impl Drop for PluginRuntime {
+    fn drop(&mut self) {
+        self.worker.terminate();
+        let _ = web_sys::Url::revoke_object_url(&self.url);
+    }
+}
 
 #[derive(Default)]
 struct WebState {
     session: Option<(String, String)>,
     installed: BTreeMap<String, InstalledPlugin>,
+    runtimes: BTreeMap<String, PluginRuntime>,
+    uses: u64,
 }
 
 thread_local! {
@@ -150,7 +170,14 @@ impl PluginHost {
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
-        remove_bytes(id);
+        let version = WEB_STATE.with(|state| {
+            state
+                .borrow()
+                .installed
+                .get(id)
+                .map(|plugin| plugin.version.clone())
+        });
+        remove_bytes(id, version.as_deref());
         WEB_STATE.with(|state| {
             state.borrow_mut().installed.remove(id);
         });
@@ -165,14 +192,36 @@ impl PluginHost {
         if plugin.target != PluginTarget::Web {
             return Err(format!("Source {id} is a desktop-only source"));
         }
-        let bytes = load_bytes(id, &plugin.version)?
-            .ok_or_else(|| format!("Source {id} needs to be reinstalled for the browser"))?;
+        let worker_key = format!("{id}@{}", plugin.version);
+        let warm = WEB_STATE.with(|state| {
+            state
+                .borrow()
+                .runtimes
+                .get(&worker_key)
+                .is_some_and(|runtime| runtime.loaded)
+        });
+        let bytes = if warm {
+            None
+        } else {
+            Some(
+                load_bytes(id, &plugin.version)?
+                    .ok_or_else(|| format!("Source {id} needs to be reinstalled for the browser"))?,
+            )
+        };
         let (base, token) = WEB_STATE
             .with(|state| state.borrow().session.clone())
             .ok_or("Sign in to use web sources")?;
         let payload = serde_json::to_string(request)
             .map_err(|e| format!("Could not encode plugin request: {e}"))?;
-        run_worker(&bytes, &payload, &plugin.hosts, &base, &token, id)
+        run_worker(
+            bytes.as_deref(),
+            &payload,
+            &plugin.hosts,
+            &base,
+            &token,
+            id,
+            &worker_key,
+        )
     }
 }
 
@@ -200,7 +249,13 @@ fn plugin_key(id: &str, version: &str) -> String {
     format!("{PLUGIN_KEY_PREFIX}{id}.{version}")
 }
 
-fn remove_bytes(id: &str) {
+fn remove_bytes(id: &str, version: Option<&str>) {
+    if let Some(version) = version
+        && let Ok(cache) = plugin_cache()
+    {
+        let promise = cache.delete_with_str(&plugin_url(id, version));
+        let _ = crate::task_wait(&promise);
+    }
     let Some(storage) = browser_storage() else {
         return;
     };
@@ -218,26 +273,68 @@ fn remove_bytes(id: &str) {
     }
 }
 
+fn plugin_url(id: &str, version: &str) -> String {
+    format!("https://taishan.invalid/plugins/{id}/{version}.wasm")
+}
+
+fn plugin_cache() -> Result<web_sys::Cache, String> {
+    let window = web_sys::window().ok_or("Browser window is unavailable")?;
+    let storage = window.caches().map_err(|_| "Browser storage is unavailable")?;
+    let promise = storage.open(PLUGIN_CACHE);
+    crate::task_wait(&promise)?
+        .dyn_into::<web_sys::Cache>()
+        .map_err(|_| "Browser storage is unavailable".to_string())
+}
+
 fn store_bytes(id: &str, version: &str, bytes: &[u8]) -> Result<(), String> {
-    let storage = browser_storage().ok_or("Browser storage is unavailable")?;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    storage
-        .set_item(&plugin_key(id, version), &encoded)
-        .map_err(|_| "Could not store the web source".to_string())
+    let cache = plugin_cache()?;
+    let mut body = bytes.to_vec();
+    let response = web_sys::Response::new_with_opt_u8_array(Some(&mut body))
+        .map_err(|_| "Could not store the web source".to_string())?;
+    let promise = cache.put_with_str(&plugin_url(id, version), &response);
+    crate::task_wait(&promise).map_err(|_| "Could not store the web source".to_string())?;
+    Ok(())
+}
+
+fn cache_bytes(cache: &web_sys::Cache, id: &str, version: &str) -> Result<Option<Vec<u8>>, String> {
+    let promise = cache.match_with_str(&plugin_url(id, version));
+    let value = crate::task_wait(&promise)?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    let response: web_sys::Response = value
+        .dyn_into()
+        .map_err(|_| "The stored web source is unreadable".to_string())?;
+    let promise = response
+        .array_buffer()
+        .map_err(|_| "The stored web source is unreadable".to_string())?;
+    let value = crate::task_wait(&promise)?;
+    Ok(Some(js_sys::Uint8Array::new(&value).to_vec()))
 }
 
 fn load_bytes(id: &str, version: &str) -> Result<Option<Vec<u8>>, String> {
-    let storage = browser_storage().ok_or("Browser storage is unavailable")?;
+    let cache = plugin_cache()?;
+    if let Some(bytes) = cache_bytes(&cache, id, version)? {
+        return Ok(Some(bytes));
+    }
+    // One-time migration from the old base64-in-localStorage store. The cache is the only
+    // store after this read; the old key is removed once the bytes land.
+    let Some(storage) = browser_storage() else {
+        return Ok(None);
+    };
+    let key = plugin_key(id, version);
     let Some(text) = storage
-        .get_item(&plugin_key(id, version))
+        .get_item(&key)
         .map_err(|_| "Could not read the web source".to_string())?
     else {
         return Ok(None);
     };
-    base64::engine::general_purpose::STANDARD
+    let bytes = base64::engine::general_purpose::STANDARD
         .decode(text)
-        .map(Some)
-        .map_err(|_| "The stored web source is unreadable".to_string())
+        .map_err(|_| "The stored web source is unreadable".to_string())?;
+    store_bytes(id, version, &bytes)?;
+    let _ = storage.remove_item(&key);
+    Ok(Some(bytes))
 }
 
 pub fn fetch_text(url: &str) -> Result<String, String> {
@@ -290,14 +387,44 @@ pub fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
 }
 
 fn run_worker(
-    wasm: &[u8],
+    wasm: Option<&[u8]>,
     request: &str,
     hosts: &[String],
     base: &str,
     token: &str,
     source: &str,
+    key: &str,
 ) -> Result<Value, String> {
-    let window = web_sys::window().ok_or("Browser window is unavailable")?;
+    let (runtime, used) = WEB_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.uses += 1;
+        (state.runtimes.remove(key), state.uses)
+    });
+    let mut runtime = match runtime {
+        Some(runtime) => runtime,
+        None => new_runtime()?,
+    };
+    runtime.used = used;
+    let result = run_in_runtime(&mut runtime, wasm, request, hosts, base, token, source);
+    if runtime.alive.get() && runtime.loaded {
+        WEB_STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.runtimes.insert(key.to_string(), runtime);
+            while state.runtimes.len() > MAX_WORKERS {
+                let victim = state
+                    .runtimes
+                    .iter()
+                    .min_by_key(|(_, runtime)| runtime.used)
+                    .map(|(key, _)| key.clone());
+                let Some(victim) = victim else { break };
+                state.runtimes.remove(&victim);
+            }
+        });
+    }
+    result
+}
+
+fn new_runtime() -> Result<PluginRuntime, String> {
     let parts = js_sys::Array::new();
     parts.push(&JsValue::from_str(PLUGIN_WORKER_JS));
     let blob = web_sys::Blob::new_with_str_sequence(&parts)
@@ -305,6 +432,25 @@ fn run_worker(
     let url = web_sys::Url::create_object_url_with_blob(&blob)
         .map_err(|_| "Could not create the source worker URL")?;
     let worker = web_sys::Worker::new(&url).map_err(|_| "Could not start the source worker")?;
+    Ok(PluginRuntime {
+        worker,
+        url,
+        loaded: false,
+        used: 0,
+        alive: Rc::new(Cell::new(true)),
+    })
+}
+
+fn run_in_runtime(
+    runtime: &mut PluginRuntime,
+    wasm: Option<&[u8]>,
+    request: &str,
+    hosts: &[String],
+    base: &str,
+    token: &str,
+    source: &str,
+) -> Result<Value, String> {
+    let window = web_sys::window().ok_or("Browser window is unavailable")?;
 
     let resolve_slot = Rc::new(RefCell::new(None::<js_sys::Function>));
     let reject_slot = Rc::new(RefCell::new(None::<js_sys::Function>));
@@ -324,11 +470,13 @@ fn run_worker(
         .ok_or("Could not prepare worker")?;
 
     let message = js_sys::Object::new();
-    set(
-        &message,
-        "wasm",
-        &js_sys::Uint8Array::from(wasm).buffer().into(),
-    )?;
+    if let Some(wasm) = wasm {
+        set(
+            &message,
+            "wasm",
+            &js_sys::Uint8Array::from(wasm).buffer().into(),
+        )?;
+    }
     set(&message, "request", &JsValue::from_str(request))?;
     set(&message, "source", &JsValue::from_str(source))?;
     let host_list = js_sys::Array::new();
@@ -340,58 +488,65 @@ fn run_worker(
     set(&message, "token", &JsValue::from_str(token))?;
 
     let on_message = Closure::once_into_js(move |event: web_sys::MessageEvent| {
-        let text = event.data().as_string().unwrap_or_default();
-        let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str(&text));
+        let _ = resolve.call1(&JsValue::NULL, &event.data());
     });
-    worker.set_onmessage(Some(on_message.unchecked_ref()));
+    runtime
+        .worker
+        .set_onmessage(Some(on_message.unchecked_ref()));
+    let error_alive = runtime.alive.clone();
     let error_reject = reject.clone();
     let on_error = Closure::once_into_js(move |event: web_sys::ErrorEvent| {
+        error_alive.set(false);
         let _ = error_reject.call1(&JsValue::NULL, &JsValue::from_str(&event.message()));
     });
-    worker.set_onerror(Some(on_error.unchecked_ref()));
+    runtime
+        .worker
+        .set_onerror(Some(on_error.unchecked_ref()));
 
-    let timeout_worker = worker.clone();
+    let timeout_worker = runtime.worker.clone();
+    let timeout_alive = runtime.alive.clone();
     let timeout_reject = reject.clone();
     let timeout = Closure::once_into_js(move || {
+        timeout_alive.set(false);
         timeout_worker.terminate();
-        let _ = timeout_reject.call1(&JsValue::NULL, &JsValue::from_str("Source timed out"));
+        let _ = timeout_reject.call1(
+            &JsValue::NULL,
+            &JsValue::from_str("Source timed out"),
+        );
     });
-    let _ = window
-        .set_timeout_with_callback_and_timeout_and_arguments_0(timeout.unchecked_ref(), 20_000);
+    let timer = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(timeout.unchecked_ref(), 20_000)
+        .ok();
 
-    worker
-        .post_message(&message)
-        .map_err(|_| "Could not send the source request")?;
+    if runtime.worker.post_message(&message).is_err() {
+        runtime.alive.set(false);
+        return Err("Could not send the source request".into());
+    }
     let result = crate::task_wait(&promise);
-    worker.terminate();
-    let _ = web_sys::Url::revoke_object_url(&url);
-    let text = result?
-        .as_string()
-        .ok_or("The source worker returned an invalid answer")?;
-    let reply: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("The source worker returned invalid JSON: {e}"))?;
-    if reply.get("ok").and_then(Value::as_bool) == Some(true) {
-        let response = reply
-            .get("response")
-            .and_then(Value::as_str)
-            .ok_or("The source worker returned no response")?;
-        let response: Value = serde_json::from_str(response)
-            .map_err(|e| format!("The source returned invalid JSON: {e}"))?;
-        if response.get("ok").and_then(Value::as_bool) == Some(true) {
-            Ok(response.get("data").cloned().unwrap_or(Value::Null))
-        } else {
-            Err(response
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("The source failed")
-                .to_string())
-        }
+    if let Some(timer) = timer {
+        window.clear_timeout_with_handle(timer);
+    }
+    let reply = result?;
+    runtime.loaded = true;
+    if !reply.is_object() {
+        return Err("The source worker returned an invalid answer".into());
+    }
+    if js_sys::Reflect::get(&reply, &JsValue::from_str("ok"))
+        .ok()
+        .and_then(|ok| ok.as_bool())
+        == Some(true)
+    {
+        let data = js_sys::Reflect::get(&reply, &JsValue::from_str("data")).unwrap_or(JsValue::NULL);
+        let text = js_sys::JSON::stringify(&data)
+            .map_err(|_| "The source returned invalid JSON".to_string())?;
+        let text = text.as_string().unwrap_or_else(|| "null".into());
+        serde_json::from_str(&text)
+            .map_err(|e| format!("The source returned invalid JSON: {e}"))
     } else {
-        Err(reply
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("The source failed")
-            .to_string())
+        Err(js_sys::Reflect::get(&reply, &JsValue::from_str("error"))
+            .ok()
+            .and_then(|error| error.as_string())
+            .unwrap_or_else(|| "The source failed".into()))
     }
 }
 

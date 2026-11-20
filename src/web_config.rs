@@ -2,7 +2,7 @@
 //!
 //! The page sets `window.TAISHAN_CONFIG = { syncUrl, indexUrl }`. No secret belongs here.
 
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 
 fn value(key: &str) -> Option<String> {
     let window = web_sys::window()?;
@@ -36,4 +36,20 @@ pub fn cover_proxy_url(source: &str, url: &str) -> Option<String> {
         .append_pair("source", source)
         .append_pair("url", url);
     Some(proxy.to_string())
+}
+
+/// Dev-only harness hook: record the main wasm heap around a sign-in attempt.
+pub fn mark_auth(phase: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(perf) = js_sys::Reflect::get(&window, &JsValue::from_str("__taishanPerf")) else {
+        return;
+    };
+    let Ok(mark) = js_sys::Reflect::get(&perf, &JsValue::from_str("markAuth")) else {
+        return;
+    };
+    if let Ok(mark) = mark.dyn_into::<js_sys::Function>() {
+        let _ = mark.call1(&JsValue::NULL, &JsValue::from_str(phase));
+    }
 }

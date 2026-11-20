@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#151515">
-  <link rel="modulepreload" href="./app.js?v=9257a3026d13">
-  <link rel="preload" href="./app_bg.3c26270f99b479e8.wasm" as="fetch" type="application/wasm" data-wasm-bytes="9554914" crossorigin="anonymous">
+  <link rel="modulepreload" href="./app.js?v=ede8b419f7c3">
+  <link rel="preload" href="./app_bg.d112b1503a9ff064.wasm.br" as="fetch" type="application/wasm" data-wasm-bytes="3858708" data-wasm-decoded-bytes="9578632" crossorigin="anonymous">
   <link rel="preconnect" href="https://taishan-sync.barei.cc" crossorigin>
   <title>Taishan — web serial reader</title>
   <style>
@@ -122,11 +122,13 @@ window.TAISHAN_CONFIG = {
     } else {
       document.addEventListener('runepresent', () => { boot.hidden = true; }, { once: true });
       try {
-        const modulePromise = import('./app.js?v=9257a3026d13');
+        const modulePromise = import('./app.js?v=ede8b419f7c3');
         const wasmLink = document.querySelector(
           'link[rel="preload"][as="fetch"][type="application/wasm"]',
         );
-        const knownBytes = Number(wasmLink?.dataset.wasmBytes || 0);
+        const knownBytes = Number(
+          wasmLink?.dataset.wasmDecodedBytes || wasmLink?.dataset.wasmBytes || 0,
+        );
         let wasmResponse = null;
         let wasmTotal = 0;
         if (wasmLink && window.ReadableStream) {
@@ -151,7 +153,19 @@ window.TAISHAN_CONFIG = {
           setIndeterminate('Starting Taishan…');
         }
         const { default: init, start_web } = await modulePromise;
-        await init(wasmResponse ? { module_or_path: wasmResponse } : undefined);
+        let initialized = false;
+        if (wasmResponse) {
+          try {
+            await init({ module_or_path: wasmResponse });
+            initialized = true;
+          } catch (error) {
+            // A host that serves the precompressed file without its Content-Encoding lands
+            // here; the plain module is the fallback.
+            console.warn('Precompressed wasm failed; using the plain module.', error);
+            setIndeterminate('Starting Taishan…');
+          }
+        }
+        if (!initialized) await init();
         if (progress.dataset.state === 'determinate') status.textContent = 'Starting Taishan…';
         else setIndeterminate('Starting Taishan…');
         await start_web();

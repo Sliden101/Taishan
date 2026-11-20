@@ -289,7 +289,8 @@ fn curated_sources(s: &State, p: Paint) -> El {
 
         let installed = s
             .profile
-            .plugins
+            .sources
+            .installed()
             .iter()
             .map(|plugin| plugin.id.as_str())
             .collect::<Vec<_>>();
@@ -350,7 +351,8 @@ fn curated_sources(s: &State, p: Paint) -> El {
 pub(crate) fn discover(s: &State, p: Paint) -> El {
     let installed_ids = s
         .profile
-        .plugins
+        .sources
+        .installed()
         .iter()
         .map(|p| p.id.as_str())
         .collect::<Vec<_>>();
@@ -400,14 +402,14 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
     content = content.child(curated_sources(s, p));
 
     let mut repositories = col().w_full().gap(6.0);
-    if s.profile.repositories.is_empty() {
+    if s.profile.sources.repositories().is_empty() {
         repositories = repositories.child(
             text("No repositories yet. A source link adds one automatically.")
                 .font(TextStyle::new(12.0, 400.0))
                 .color(p.t.text_secondary),
         );
     }
-    for (i, url) in s.profile.repositories.iter().enumerate() {
+    for (i, url) in s.profile.sources.repositories().iter().enumerate() {
         repositories = repositories.child(
             row()
                 .key(format!("repo-{i}"))
@@ -435,11 +437,9 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                         .cursor(Cursor::Pointer)
                         .focusable(true)
                         .on_press(move |s: &mut State| {
-                            s.remove_repository(
-                                &s.profile.repositories
-                                    [i.min(s.profile.repositories.len().saturating_sub(1))]
-                                .clone(),
-                            )
+                            if let Some(url) = s.profile.sources.repositories().get(i).cloned() {
+                                s.remove_repository(&url);
+                            }
                         })
                         .child(glyph(&CLOSE, 14.0, p.t.text_secondary)),
                 ),
@@ -498,12 +498,15 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
         );
     }
     repositories = repositories.child(row().w_full().gap(8.0).child(
-        if s.plugin_catalog.is_empty() {
+        if s.profile.sources.view().available().next().is_none() {
             text("").font(TextStyle::new(11.0, 400.0))
         } else {
-            text(format!("{} available", s.plugin_catalog.len()))
-                .font(TextStyle::new(11.0, 400.0))
-                .color(p.t.text_secondary)
+            text(format!(
+                "{} available",
+                s.profile.sources.view().catalog_count()
+            ))
+            .font(TextStyle::new(11.0, 400.0))
+            .color(p.t.text_secondary)
         },
     ));
     let link_input = text_input(&s.discover_link, TextStyle::new(13.0, 400.0))
@@ -552,14 +555,14 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
     content = content.child(card_section(p, "Advanced: repositories", repositories));
 
     let mut installed = col().w_full().gap(4.0);
-    if s.profile.plugins.is_empty() {
+    if s.profile.sources.installed().is_empty() {
         installed = installed.child(
             text("No sources installed.")
                 .font(TextStyle::new(12.0, 400.0))
                 .color(p.t.text_secondary),
         );
     }
-    for (i, plugin) in s.profile.plugins.iter().enumerate() {
+    for (i, plugin) in s.profile.sources.installed().iter().enumerate() {
         let id = plugin.id.clone();
         let initial = plugin
             .name
@@ -644,14 +647,16 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
     content = content.child(card_section(p, "Installed sources", installed));
 
     let available = s
-        .plugin_catalog
-        .iter()
+        .profile
+        .sources
+        .view()
+        .available()
         .filter(|p| !installed_ids.contains(&p.id.as_str()))
         .collect::<Vec<_>>();
     let mut available_list = col().w_full().gap(4.0);
     if available.is_empty() {
         available_list = available_list.child(
-            text(if s.profile.repositories.is_empty() {
+            text(if s.profile.sources.repositories().is_empty() {
                 "Install a source link or add a repository to see sources."
             } else {
                 "Everything in the configured repositories is installed."

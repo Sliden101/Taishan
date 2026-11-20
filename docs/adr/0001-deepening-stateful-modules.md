@@ -1,0 +1,3 @@
+# Deepen reading, source, and cover state behind one owner
+
+Taishan's reading place, open-chapter session, source jobs, source catalog, and cover cache each had their rules spread across `State`, screens, and workers. We chose one owner per rule: `Place` orders progress by stamp, then chapter, then fraction and keeps paragraph anchors local; the reader session returns `Frame`/`Save`; source content uses `ask`/`landed`; the source catalog uses `view`/`apply`; the cover cache uses `install`/`cover`/`tick` with one shared source policy. Consequences: sync ties resolve deterministically, the chapter containing a synced place counts as read, failed source links leave nothing behind, and the profile gains a private schema stamp while keeping its existing JSON keys.

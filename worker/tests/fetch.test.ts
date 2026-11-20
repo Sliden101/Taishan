@@ -1,5 +1,5 @@
-import { SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { env, SELF } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const base = "https://taishan.test";
 
@@ -27,6 +27,10 @@ async function register(username: string) {
 }
 
 describe("fetch proxy", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("requires a session", async () => {
     const response = await post("/api/fetch", {
       source: "asurascans",
@@ -68,4 +72,103 @@ describe("fetch proxy", () => {
     );
     expect(unlisted.status).toBe(400);
   });
-});
+
+
+  it("caches a repeat chapter read without an upstream request", async () => {
+    const account = await register("proxycache");
+    const fetchMock = vi.fn(
+      async () =>
+        new Response("<html>chapter</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const url = `https://api.asurascans.com/${crypto.randomUUID()}/chapter-1`;
+
+    const first = await post("/api/fetch", { source: "asurascans", url }, account.token);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("x-taishan-fetch-cache")).toBe("miss");
+    const body = await first.json();
+
+    const second = await post("/api/fetch", { source: "asurascans", url }, account.token);
+    expect(second.status).toBe(200);
+    expect(second.headers.get("x-taishan-fetch-cache")).toBe("hit");
+    expect(await second.json()).toEqual(body);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the shared policy headers to a gated source host", async () => {
+    const account = await register("proxyheaders");
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response("<html>series</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const url = `https://www.asianhobbyist.com/${crypto.randomUUID()}/series`;
+
+    const response = await post(
+      "/api/fetch",
+      { source: "asianhobbyist", url },
+      account.token,
+    );
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Referer: "https://www.asianhobbyist.com/",
+        }),
+      }),
+    );
+  });
+
+  it("keys the cache by source and upstream URL", async () => {
+    const account = await register("proxycachekey");
+    const fetchMock = vi.fn(
+      async () =>
+        new Response("listing", {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const asura = `https://api.asurascans.com/${crypto.randomUUID()}/series`;
+    const novelhi = `https://novelhi.com/${crypto.randomUUID()}/series`;
+
+    expect(
+      (await post("/api/fetch", { source: "asurascans", url: asura }, account.token)).status,
+    ).toBe(200);
+    expect(
+      (await post("/api/fetch", { source: "novelhi", url: novelhi }, account.token)).status,
+    ).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("reuses an authenticated session briefly after the row is gone", async () => {
+    const account = await register("proxycachetoken");
+    const fetchMock = vi.fn(
+      async () =>
+        new Response("ok", {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const firstUrl = `https://api.asurascans.com/${crypto.randomUUID()}/a`;
+    const secondUrl = `https://api.asurascans.com/${crypto.randomUUID()}/b`;
+    expect(
+      (await post("/api/fetch", { source: "asurascans", url: firstUrl }, account.token)).status,
+    ).toBe(200);
+
+    await env.DB.prepare("DELETE FROM sessions WHERE username = ?").bind("proxycachetoken").run();
+
+    expect(
+      (await post("/api/fetch", { source: "asurascans", url: secondUrl }, account.token)).status,
+    ).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+})

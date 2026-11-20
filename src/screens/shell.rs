@@ -1,5 +1,7 @@
 use crate::prelude::*;
-use crate::screens::{account, discover, library, settings, source_browse, source_novel, source_reader};
+use crate::screens::{
+    account, discover, library, settings, source_browse, source_novel, source_reader,
+};
 use crate::ui::*;
 
 pub(crate) fn shell(s: &State, p: Paint) -> El {
@@ -157,7 +159,9 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
             p,
             |s: &mut State| {
                 s.screen = Screen::Discover;
-                if s.plugin_catalog.is_empty() && !s.profile.repositories.is_empty() {
+                if s.profile.sources.view().catalog_count() == 0
+                    && !s.profile.sources.repositories().is_empty()
+                {
                     s.request_manifest();
                 }
             },
@@ -252,7 +256,9 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
         p,
         |s: &mut State| {
             s.screen = Screen::Discover;
-            if s.plugin_catalog.is_empty() && !s.profile.repositories.is_empty() {
+            if s.profile.sources.view().catalog_count() == 0
+                && !s.profile.sources.repositories().is_empty()
+            {
                 s.request_manifest();
             }
         },
