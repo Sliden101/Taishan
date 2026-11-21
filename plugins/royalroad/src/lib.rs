@@ -378,10 +378,7 @@ fn path_segments(raw: &str) -> Vec<&str> {
 /// never wins, and normalize whatever the page provides.
 fn cover_src(image: ElementRef<'_>) -> Option<String> {
     let value = image.value();
-    cover::resolve(
-        SITE,
-        value.attr("data-src").or_else(|| value.attr("src")),
-    )
+    cover::resolve(SITE, value.attr("data-src").or_else(|| value.attr("src")))
 }
 
 fn og_cover(document: &Html) -> Option<String> {

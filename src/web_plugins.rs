@@ -200,14 +200,14 @@ impl PluginHost {
                 .get(&worker_key)
                 .is_some_and(|runtime| runtime.loaded)
         });
-        let bytes = if warm {
-            None
-        } else {
-            Some(
-                load_bytes(id, &plugin.version)?
-                    .ok_or_else(|| format!("Source {id} needs to be reinstalled for the browser"))?,
-            )
-        };
+        let bytes =
+            if warm {
+                None
+            } else {
+                Some(load_bytes(id, &plugin.version)?.ok_or_else(|| {
+                    format!("Source {id} needs to be reinstalled for the browser")
+                })?)
+            };
         let (base, token) = WEB_STATE
             .with(|state| state.borrow().session.clone())
             .ok_or("Sign in to use web sources")?;
@@ -279,7 +279,9 @@ fn plugin_url(id: &str, version: &str) -> String {
 
 fn plugin_cache() -> Result<web_sys::Cache, String> {
     let window = web_sys::window().ok_or("Browser window is unavailable")?;
-    let storage = window.caches().map_err(|_| "Browser storage is unavailable")?;
+    let storage = window
+        .caches()
+        .map_err(|_| "Browser storage is unavailable")?;
     let promise = storage.open(PLUGIN_CACHE);
     crate::task_wait(&promise)?
         .dyn_into::<web_sys::Cache>()
@@ -499,9 +501,7 @@ fn run_in_runtime(
         error_alive.set(false);
         let _ = error_reject.call1(&JsValue::NULL, &JsValue::from_str(&event.message()));
     });
-    runtime
-        .worker
-        .set_onerror(Some(on_error.unchecked_ref()));
+    runtime.worker.set_onerror(Some(on_error.unchecked_ref()));
 
     let timeout_worker = runtime.worker.clone();
     let timeout_alive = runtime.alive.clone();
@@ -509,10 +509,7 @@ fn run_in_runtime(
     let timeout = Closure::once_into_js(move || {
         timeout_alive.set(false);
         timeout_worker.terminate();
-        let _ = timeout_reject.call1(
-            &JsValue::NULL,
-            &JsValue::from_str("Source timed out"),
-        );
+        let _ = timeout_reject.call1(&JsValue::NULL, &JsValue::from_str("Source timed out"));
     });
     let timer = window
         .set_timeout_with_callback_and_timeout_and_arguments_0(timeout.unchecked_ref(), 20_000)
@@ -536,12 +533,12 @@ fn run_in_runtime(
         .and_then(|ok| ok.as_bool())
         == Some(true)
     {
-        let data = js_sys::Reflect::get(&reply, &JsValue::from_str("data")).unwrap_or(JsValue::NULL);
+        let data =
+            js_sys::Reflect::get(&reply, &JsValue::from_str("data")).unwrap_or(JsValue::NULL);
         let text = js_sys::JSON::stringify(&data)
             .map_err(|_| "The source returned invalid JSON".to_string())?;
         let text = text.as_string().unwrap_or_else(|| "null".into());
-        serde_json::from_str(&text)
-            .map_err(|e| format!("The source returned invalid JSON: {e}"))
+        serde_json::from_str(&text).map_err(|e| format!("The source returned invalid JSON: {e}"))
     } else {
         Err(js_sys::Reflect::get(&reply, &JsValue::from_str("error"))
             .ok()

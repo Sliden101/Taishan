@@ -100,20 +100,14 @@ pub(crate) fn account(s: &State, p: Paint) -> El {
                             .color(p.t.text_secondary),
                         ),
                 )
-                .child(switch(
-                    "prefs-theme",
-                    "Dark reader",
-                    p.dark,
-                    p,
-                    {
-                        let target = if p.dark {
-                            ThemeMode::Light
-                        } else {
-                            ThemeMode::Dark
-                        };
-                        move |s: &mut State| s.set_theme_mode(target)
-                    },
-                )),
+                .child(switch("prefs-theme", "Dark reader", p.dark, p, {
+                    let target = if p.dark {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    };
+                    move |s: &mut State| s.set_theme_mode(target)
+                })),
         )
         .child(el().h(1.0).w_full().fill(p.line))
         .child(

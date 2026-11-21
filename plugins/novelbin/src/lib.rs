@@ -699,7 +699,9 @@ mod tests {
             None
         );
         assert_eq!(
-            cover_url(Some("https://boxnovela.b-cdn.net/cover-not-available.png".to_string())),
+            cover_url(Some(
+                "https://boxnovela.b-cdn.net/cover-not-available.png".to_string()
+            )),
             None
         );
     }

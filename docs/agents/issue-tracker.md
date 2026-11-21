@@ -10,6 +10,29 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 - Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 
+## Ticket status
+
+Implementation tickets start with a triage status such as `ready-for-agent` and end in one of two
+states:
+
+- `partial` — work stopped while at least one acceptance criterion is still unchecked. Append a
+  `## Handoff` section that lists the remaining criteria and the reason they are blocked.
+- `done` — every acceptance criterion is checked and `scripts/check-ticket.sh <ticket>` passes.
+
+Never mark a ticket `done` with unchecked acceptance criteria. Finish the work or mark it `partial`;
+the check script fails a `done` ticket with unchecked criteria. A `partial` ticket with every
+criterion checked is also rejected, so promotion to `done` is explicit.
+
+`done` is terminal. A follow-up needs a new ticket. Wayfinding tickets use their own
+`claimed`/`resolved` statuses and are outside this implementation lifecycle.
+
+## Closing a ticket
+
+1. Check every acceptance criterion that is complete. Leave unmet criteria unchecked.
+2. Run `scripts/check-ticket.sh <ticket>` from the repo root.
+3. If it passes, set `**Status:** done` and commit. If it fails, set `**Status:** partial` and write
+   the `## Handoff` section.
+
 ## When a skill says "publish to the issue tracker"
 
 Create a new file under `.scratch/<feature-slug>/` (creating the directory if needed).
