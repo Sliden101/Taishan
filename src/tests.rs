@@ -511,6 +511,10 @@ fn phone_touch_scroll_settles_like_a_browser() {
 
     rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
     rt.frame(0.0);
+    assert!(
+        rt.selection().is_none(),
+        "the touch press starts no selection phase"
+    );
     assert_eq!(
         rt.selected_text(),
         None,
@@ -572,6 +576,10 @@ fn touch_double_tap_still_selects_a_word() {
     }
 
     assert!(
+        rt.selection().is_some(),
+        "a double tap leaves a placed selection"
+    );
+    assert!(
         rt.selected_text().is_some(),
         "a double tap selects a word when the second finger lifts"
     );
@@ -632,6 +640,10 @@ fn touch_scrolling_chapter_text_does_not_select_it() {
     assert!(
         after < before - 20.0,
         "the touch pans the chapter: {before} -> {after}"
+    );
+    assert!(
+        rt.selection().is_none(),
+        "the pan leaves no selection phase"
     );
     assert_eq!(
         rt.selected_text(),
