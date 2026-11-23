@@ -605,8 +605,12 @@ fn touch_scrolling_chapter_text_does_not_select_it() {
     // A reader who has already tapped the page (the scroll region holds focus) then drags.
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    rt.update(|_, tx| tx.clear_text_selection());
+    rt.update(|_, tx| tx.select_text(text_key.clone(), 0..9));
     rt.frame(0.0);
+    assert!(
+        rt.selected_text().is_some(),
+        "the reader starts with a visible selection"
+    );
 
     rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
     for i in 1..=5 {

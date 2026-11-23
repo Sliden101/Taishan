@@ -9,16 +9,20 @@
          self.touch.finger = Some(Finger::new(id, (x, y), time, Mode::Pending { scroll }));
      }
  
-@@ -143,7 +143,7 @@
+@@ -143,7 +143,11 @@
              // The press starts a text selection before the slop decides tap vs pan. Once the
              // pan owns the gesture, that selection is not the reader's: clear it so a scroll
              // never leaves a word selected under the finger.
 -            if scroll.is_some() {
-+            if scroll.is_some() && self.selectable.phase.dragging() {
++            if scroll.is_some()
++                && !self
++                    .primary_target(origin.0, origin.1)
++                    .is_some_and(|target| self.press_keeps_selection(target))
++            {
                  self.clear_text_selection();
              }
              self.touch.finger.as_mut().unwrap().mode = match scroll {
-@@ -171,6 +171,12 @@
+@@ -171,6 +175,12 @@
              self.cancel_pointer();
              return;
          }
