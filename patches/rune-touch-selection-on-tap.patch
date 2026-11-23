@@ -26,7 +26,7 @@
 +        // the lift, and let pointer_up release it as a placed selection. A pan or drag never
 +        // starts one.
 +        if matches!(f.mode, Mode::Pending { .. }) {
-+            self.press_selection(self.selectable_at(x, y), x, y);
++            self.press_selection(self.primary_target(x, y), x, y);
 +        }
          // A pan cancelled the press, so its release clicks nothing.
          let (x, y) = if pan { f.origin } else { (x, y) };
