@@ -517,6 +517,39 @@ fn phone_touch_scroll_settles_like_a_browser() {
 }
 
 #[test]
+fn touch_double_tap_still_selects_a_word() {
+    let dir = TempDir::new("touch-reader-tap-selection");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.invalidate();
+    rt.frame(0.1);
+    rt.frame(0.0);
+    let text_key = format!("{key}-text-0");
+    let (x, y) = rt.find(&text_key).expect("the first paragraph is hittable");
+
+    for (start, end) in [(0.0, 0.05), (0.1, 0.15)] {
+        rt.touch(1, rune::TouchPhase::Started, x, y, start);
+        rt.touch(1, rune::TouchPhase::Ended, x, y, end);
+        rt.frame(0.0);
+    }
+
+    assert!(
+        rt.selected_text().is_some(),
+        "a double tap selects a word when the second finger lifts"
+    );
+}
+
+#[test]
 fn touch_scrolling_chapter_text_does_not_select_it() {
     let dir = TempDir::new("touch-reader-selection");
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));

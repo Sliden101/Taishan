@@ -1,0 +1,60 @@
+--- a/crates/rune/src/runtime/input/touch.rs
++++ b/crates/rune/src/runtime/input/touch.rs
+@@ -130,7 +130,7 @@
+         if self.touch.finger.is_some() { return; }
+         let scroll = self.touch_scroll_start(x, y);
+         self.pointer_move(x, y);
+-        self.pointer_down(x, y);
++        self.pointer_down_with(x, y, false);
+         self.touch.finger = Some(Finger::new(id, (x, y), time, Mode::Pending { scroll }));
+     }
+ 
+@@ -143,7 +143,7 @@
+             // The press starts a text selection before the slop decides tap vs pan. Once the
+             // pan owns the gesture, that selection is not the reader's: clear it so a scroll
+             // never leaves a word selected under the finger.
+-            if scroll.is_some() {
++            if scroll.is_some() && self.selectable.phase.dragging() {
+                 self.clear_text_selection();
+             }
+             self.touch.finger.as_mut().unwrap().mode = match scroll {
+@@ -171,6 +171,12 @@
+             self.cancel_pointer();
+             return;
+         }
++        // A finger that did not leave Pending is a tap: start the selectable selection now, at
++        // the lift, and let pointer_up release it as a placed selection. A pan or drag never
++        // starts one.
++        if matches!(f.mode, Mode::Pending { .. }) {
++            self.press_selection(self.selectable_at(x, y), x, y);
++        }
+         // A pan cancelled the press, so its release clicks nothing.
+         let (x, y) = if pan { f.origin } else { (x, y) };
+         if f.mode == Mode::Drag { self.pointer_move(x, y); }
+--- a/crates/rune/src/runtime/input/pointer.rs
++++ b/crates/rune/src/runtime/input/pointer.rs
+@@ -186,6 +186,13 @@
+     }
+ 
+     pub fn pointer_down(&mut self, x: f32, y: f32) {
++        self.pointer_down_with(x, y, true);
++    }
++
++    /// A press, optionally deferring selectable-text selection to the release. Touch uses this:
++    /// a finger is not a tap until it lifts inside the slop, and starting a selection on the
++    /// press paints a word under the thumb for every frame before that.
++    pub(super) fn pointer_down_with(&mut self, x: f32, y: f32, select: bool) {
+         if self.press.held().is_some_and(|h| h.button != crate::PointerButton::Primary) {
+             self.pointer = Some((x, y));
+             return;
+@@ -214,7 +221,9 @@
+             return;
+         }
+         self.playground_pointer_down(x);
+-        self.press_selection(target, x, y);
++        if select {
++            self.press_selection(target, x, y);
++        }
+         // Inside a draggable row, dragging drags the row; clicks still select words and lines.
+         if target.is_some_and(|t| self.nodes[t].handlers.on_drag.is_some() || self.nodes[t].handlers.drag_out.is_some()) {
+             self.select_step(selectable::phase::Event::Release);
