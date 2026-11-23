@@ -1,0 +1,40 @@
+{
+  "cases": [
+    {
+      "name": "a newer stamp wins even from an earlier chapter",
+      "stored": { "chapter": 4, "offset": 0.5, "updated_at": 10, "device": "laptop" },
+      "incoming": { "chapter": 1, "offset": 0.0, "updated_at": 11, "device": "phone" },
+      "winner": "incoming"
+    },
+    {
+      "name": "an equal stamp yields to the further chapter",
+      "stored": { "chapter": 3, "offset": 0.4, "updated_at": 10, "device": "laptop" },
+      "incoming": { "chapter": 4, "offset": 0.0, "updated_at": 10, "device": "phone" },
+      "winner": "incoming"
+    },
+    {
+      "name": "an equal chapter yields to the further fraction",
+      "stored": { "chapter": 3, "offset": 0.25, "updated_at": 10, "device": "laptop" },
+      "incoming": { "chapter": 3, "offset": 0.5, "updated_at": 10, "device": "phone" },
+      "winner": "incoming"
+    },
+    {
+      "name": "an equal stamp and chapter loses behind the stored fraction",
+      "stored": { "chapter": 3, "offset": 0.5, "updated_at": 10, "device": "laptop" },
+      "incoming": { "chapter": 3, "offset": 0.25, "updated_at": 10, "device": "phone" },
+      "winner": "stored"
+    },
+    {
+      "name": "an older stamp loses even from a further chapter",
+      "stored": { "chapter": 2, "offset": 0.0, "updated_at": 10, "device": "laptop" },
+      "incoming": { "chapter": 5, "offset": 0.9, "updated_at": 9, "device": "phone" },
+      "winner": "stored"
+    },
+    {
+      "name": "an exact echo leaves the stored row and its device",
+      "stored": { "chapter": 3, "offset": 0.5, "updated_at": 10, "device": "laptop" },
+      "incoming": { "chapter": 3, "offset": 0.5, "updated_at": 10, "device": "phone" },
+      "winner": "stored"
+    }
+  ]
+}

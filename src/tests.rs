@@ -278,6 +278,28 @@ fn one_account_syncs_reading_progress() {
 }
 
 #[test]
+fn a_remote_row_that_loses_does_not_claim_the_from_device() {
+    let dir = TempDir::new("sync-from-device");
+    let mut state = State::new(Store::at(dir.path()), None);
+    state.set_progress("fixture-novel", 4, 0.5);
+    state.profile.last_sync_device = Some("laptop".into());
+
+    state.merge_remote(vec![ProgressRow {
+        novel_id: "fixture-novel".into(),
+        chapter: 1,
+        offset: 0.0,
+        updated_at: 1,
+        device: "phone".into(),
+    }]);
+
+    assert_eq!(
+        state.profile.last_sync_device.as_deref(),
+        Some("laptop"),
+        "a rejected row must not become the From device"
+    );
+}
+
+#[test]
 fn one_account_syncs_the_library() {
     let server_dir = TempDir::new("library-server");
     let server =
@@ -488,6 +510,12 @@ fn phone_touch_scroll_settles_like_a_browser() {
     let before = rt.state.scroll.borrow().offset;
 
     rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.selected_text(),
+        None,
+        "no text is highlighted while the thumb is down"
+    );
     for i in 1..=5 {
         rt.touch(
             1,

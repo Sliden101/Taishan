@@ -114,7 +114,7 @@ fn library_card(s: &State, p: Paint) -> El {
                 "Layout",
                 "Choose how the shelf is presented.",
                 segmented(&views, s.profile.library_view, p, |s, view| {
-                    s.profile.library_view = view;
+                    s.profile.set_library_view(view);
                     s.persist();
                 }),
                 p,
@@ -124,7 +124,7 @@ fn library_card(s: &State, p: Paint) -> El {
                 "Sort",
                 "Order stories by when they were added, title, or unread count.",
                 segmented(&sorts, s.profile.library_sort, p, |s, sort| {
-                    s.profile.library_sort = sort;
+                    s.profile.set_library_sort(sort);
                     s.persist();
                 }),
                 p,
@@ -134,7 +134,7 @@ fn library_card(s: &State, p: Paint) -> El {
                 "Filter",
                 "Limit the shelf to stories you are reading or have finished.",
                 segmented(&filters, s.profile.library_filter, p, |s, filter| {
-                    s.profile.library_filter = filter;
+                    s.profile.set_library_filter(filter);
                     s.persist();
                 }),
                 p,

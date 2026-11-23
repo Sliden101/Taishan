@@ -1,11 +1,10 @@
 use crate::prelude::*;
-use crate::reading::Band;
 use crate::store::{LibraryFilter, LibrarySort, LibraryView, SourceRef};
 use crate::ui::*;
 
 pub(crate) fn library(s: &State, p: Paint) -> El {
     let query_active = !s.library_query.text.trim().is_empty();
-    let members = filtered_members(s);
+    let members = s.profile.shelf_members(&s.library_query.text);
     let mut content = col()
         .w_full()
         .gap(if p.mobile { 18.0 } else { 22.0 })
@@ -34,47 +33,6 @@ pub(crate) fn library(s: &State, p: Paint) -> El {
     )
 }
 
-fn filtered_members(s: &State) -> Vec<&SourceRef> {
-    let query = s.library_query.text.trim().to_lowercase();
-    let mut refs = s
-        .profile
-        .source_refs
-        .values()
-        .filter(|reference| reference.in_library)
-        .filter(|reference| {
-            query.is_empty()
-                || reference.title.to_lowercase().contains(&query)
-                || reference
-                    .author
-                    .as_deref()
-                    .is_some_and(|author| author.to_lowercase().contains(&query))
-        })
-        .filter(|reference| match s.profile.library_filter {
-            LibraryFilter::All => true,
-            LibraryFilter::Unread => s.reading_of(reference).unread() > 0,
-            LibraryFilter::Reading => s.reading_of(reference).band() == Band::Reading,
-            LibraryFilter::Finished => s.reading_of(reference).band() == Band::Finished,
-        })
-        .collect::<Vec<_>>();
-    refs.sort_by(|a, b| match s.profile.library_sort {
-        LibrarySort::Added => b
-            .added_at
-            .cmp(&a.added_at)
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-        LibrarySort::Title => a
-            .title
-            .to_lowercase()
-            .cmp(&b.title.to_lowercase())
-            .then_with(|| b.added_at.cmp(&a.added_at)),
-        LibrarySort::Unread => s
-            .reading_of(b)
-            .unread()
-            .cmp(&s.reading_of(a).unread())
-            .then_with(|| b.added_at.cmp(&a.added_at)),
-    });
-    refs
-}
-
 fn library_controls(s: &State, p: Paint) -> El {
     let mut bar = row().w_full().flex_wrap().gap(8.0).center_y();
     bar = bar
@@ -85,7 +43,7 @@ fn library_controls(s: &State, p: Paint) -> El {
             "library-view-grid",
             p,
             |s: &mut State| {
-                s.profile.library_view = LibraryView::Grid;
+                s.profile.set_library_view(LibraryView::Grid);
                 s.persist();
             },
         ))
@@ -96,7 +54,7 @@ fn library_controls(s: &State, p: Paint) -> El {
             "library-view-list",
             p,
             |s: &mut State| {
-                s.profile.library_view = LibraryView::List;
+                s.profile.set_library_view(LibraryView::List);
                 s.persist();
             },
         ));
@@ -117,11 +75,11 @@ fn library_controls(s: &State, p: Paint) -> El {
             "library-sort",
             p,
             |s: &mut State| {
-                s.profile.library_sort = match s.profile.library_sort {
+                s.profile.set_library_sort(match s.profile.library_sort {
                     LibrarySort::Added => LibrarySort::Title,
                     LibrarySort::Title => LibrarySort::Unread,
                     LibrarySort::Unread => LibrarySort::Added,
-                };
+                });
                 s.persist();
             },
         )
@@ -133,12 +91,13 @@ fn library_controls(s: &State, p: Paint) -> El {
             "library-filter",
             p,
             |s: &mut State| {
-                s.profile.library_filter = match s.profile.library_filter {
-                    LibraryFilter::All => LibraryFilter::Unread,
-                    LibraryFilter::Unread => LibraryFilter::Reading,
-                    LibraryFilter::Reading => LibraryFilter::Finished,
-                    LibraryFilter::Finished => LibraryFilter::All,
-                };
+                s.profile
+                    .set_library_filter(match s.profile.library_filter {
+                        LibraryFilter::All => LibraryFilter::Unread,
+                        LibraryFilter::Unread => LibraryFilter::Reading,
+                        LibraryFilter::Reading => LibraryFilter::Finished,
+                        LibraryFilter::Finished => LibraryFilter::All,
+                    });
                 s.persist();
             },
         )
@@ -194,16 +153,7 @@ fn library_view_button(
 }
 
 fn continue_reading(s: &State, p: Paint) -> Option<El> {
-    let (reference, reading) = s
-        .profile
-        .source_refs
-        .values()
-        .filter(|reference| reference.in_library)
-        .filter_map(|reference| {
-            let reading = s.reading_of(reference);
-            (reading.band() == Band::Reading).then_some((reference, reading))
-        })
-        .max_by_key(|(_, reading)| reading.stamp())?;
+    let (reference, reading) = s.profile.shelf_continue()?;
     let key = reference.key.clone();
     let total = reading.total();
     let chapter = reading.chapter_number();

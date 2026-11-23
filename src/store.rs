@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::net::DEFAULT_SYNC_URL;
 use crate::reading::{Progress, ReadChapters};
+use crate::shelf::Shelf;
 use crate::source_catalog::SourceCatalog;
 
 pub const APP_ID: &str = "dev.taishan.reader";
@@ -161,19 +162,13 @@ pub struct Profile {
     #[serde(default)]
     pub progress: BTreeMap<String, Progress>,
     #[serde(default)]
-    pub library_view: LibraryView,
-    #[serde(default)]
-    pub library_sort: LibrarySort,
-    #[serde(default)]
-    pub library_filter: LibraryFilter,
-    #[serde(default)]
     pub last_sync_at: Option<u64>,
     #[serde(default)]
     pub last_sync_device: Option<String>,
     #[serde(default, flatten)]
     pub(crate) sources: SourceCatalog,
-    #[serde(default)]
-    pub source_refs: BTreeMap<String, SourceRef>,
+    #[serde(default, flatten)]
+    pub(crate) shelf: Shelf,
     #[serde(default)]
     pub source_prefs: BTreeMap<String, SourcePrefs>,
     #[serde(default)]
@@ -205,13 +200,10 @@ impl Default for Profile {
             theme_mode: None,
             font_scale: 1.0,
             progress: BTreeMap::new(),
-            library_view: LibraryView::default(),
-            library_sort: LibrarySort::default(),
-            library_filter: LibraryFilter::default(),
             last_sync_at: None,
             last_sync_device: None,
             sources: SourceCatalog::default(),
-            source_refs: BTreeMap::new(),
+            shelf: Shelf::default(),
             source_prefs: BTreeMap::new(),
             schema: 0,
         }
@@ -256,21 +248,7 @@ impl Profile {
             changed = true;
         }
         changed |= self.ensure_identity();
-        for reference in self.source_refs.values_mut() {
-            if reference.chapter_count == 0 && !reference.chapters.is_empty() {
-                reference.chapter_count = reference.chapters.len();
-                changed = true;
-            }
-            if reference.in_library && reference.library_updated_at == 0 {
-                reference.library_updated_at = reference.added_at.max(reference.updated_at).max(1);
-                changed = true;
-            }
-            let cover = crate::covers::sanitize_cover(reference.cover.as_deref());
-            if cover != reference.cover {
-                reference.cover = cover;
-                changed = true;
-            }
-        }
+        changed |= self.shelf.repair();
         if self.schema < SCHEMA_VERSION {
             self.schema = SCHEMA_VERSION;
             changed = true;
@@ -323,6 +301,20 @@ impl Profile {
             changed = true;
         }
         changed
+    }
+}
+
+impl std::ops::Deref for Profile {
+    type Target = Shelf;
+
+    fn deref(&self) -> &Shelf {
+        &self.shelf
+    }
+}
+
+impl std::ops::DerefMut for Profile {
+    fn deref_mut(&mut self) -> &mut Shelf {
+        &mut self.shelf
     }
 }
 

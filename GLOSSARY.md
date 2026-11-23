@@ -20,6 +20,11 @@ _Avoid_: heap size, RAM usage
 Decoded cover images retained for library and story surfaces, bounded by decoded bytes.
 _Avoid_: image cache (Rune's lower-level decoded-image store)
 
+**Shelf**:
+The stories a reader explicitly added to the library, with their cached summary and chapter
+metadata and the library view, sort, and filter preferences.
+_Avoid_: library list, bookshelf
+
 **Reading progress**:
 The place a device stopped reading plus the chapters it has finished.
 _Avoid_: progress row, sync offset

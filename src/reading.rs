@@ -332,6 +332,51 @@ fn total_chapter(total: ChapterTotal, place: Place) -> usize {
 mod tests {
     use super::*;
 
+    #[derive(serde::Deserialize)]
+    struct OrderFixture {
+        cases: Vec<OrderCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OrderCase {
+        name: String,
+        stored: OrderRow,
+        incoming: OrderRow,
+        winner: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OrderRow {
+        chapter: usize,
+        offset: f32,
+        updated_at: u64,
+    }
+
+    #[test]
+    fn place_order_matches_the_shared_sync_fixture() {
+        let fixture: OrderFixture =
+            serde_json::from_str(include_str!("../fixtures/sync-order.json"))
+                .expect("the shared sync-order fixture is valid JSON");
+        for case in fixture.cases {
+            let stored = Place::new(
+                case.stored.chapter,
+                case.stored.offset,
+                case.stored.updated_at,
+            );
+            let incoming = Place::new(
+                case.incoming.chapter,
+                case.incoming.offset,
+                case.incoming.updated_at,
+            );
+            assert_eq!(
+                incoming.later_than(stored),
+                case.winner == "incoming",
+                "{}",
+                case.name
+            );
+        }
+    }
+
     #[test]
     fn place_order_is_stamp_then_chapter_then_fraction() {
         let base = Place::new(2, 0.4, 10);

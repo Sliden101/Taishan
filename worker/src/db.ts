@@ -20,17 +20,22 @@ export function cleanRows(rows: IncomingProgressRow[], device: string): Progress
         Number.isInteger(row.chapter) &&
         row.chapter >= 0 &&
         row.chapter <= 100_000 &&
-        Number.isFinite(row.offset),
+        Number.isFinite(row.offset) &&
+        (row.updated_at === undefined ||
+          (typeof row.updated_at === "number" &&
+            Number.isSafeInteger(row.updated_at) &&
+            row.updated_at >= 0)),
     )
     .slice(0, MAX_ROWS)
     .map((row) => {
       const updated = row.updated_at;
+      const offset = Math.min(1, Math.max(0, row.offset));
       return {
         novel_id: row.novel_id,
         chapter: row.chapter,
-        offset: Math.min(1, Math.max(0, row.offset)),
+        offset: offset === 0 ? 0 : offset,
         updated_at:
-          typeof updated === "number" && Number.isInteger(updated) && updated > 0
+          typeof updated === "number" && Number.isSafeInteger(updated) && updated > 0
             ? updated
             : now,
         device: truncateChars(device, 80),
@@ -54,7 +59,12 @@ export async function mergeRows(
            offset = excluded.offset,
            updated_at = excluded.updated_at,
            device = excluded.device
-         WHERE excluded.updated_at > progress.updated_at`,
+         WHERE excluded.updated_at > progress.updated_at
+            OR (excluded.updated_at = progress.updated_at
+                AND excluded.chapter > progress.chapter)
+            OR (excluded.updated_at = progress.updated_at
+                AND excluded.chapter = progress.chapter
+                AND excluded.offset > progress.offset)`,
       )
       .bind(
         username,
@@ -104,31 +114,38 @@ export function cleanLibraryRows(rows: IncomingLibraryRow[]): LibraryRow[] {
         row.plugin_id.length <= 64 &&
         typeof row.path === "string" &&
         row.path.length <= 2_048 &&
-        typeof row.title === "string",
+        typeof row.title === "string" &&
+        (row.updated_at === undefined ||
+          (typeof row.updated_at === "number" &&
+            Number.isSafeInteger(row.updated_at) &&
+            row.updated_at >= 0)) &&
+        (row.library_updated_at === undefined ||
+          (typeof row.library_updated_at === "number" &&
+            Number.isSafeInteger(row.library_updated_at) &&
+            row.library_updated_at >= 0)),
     )
-    .slice(0, MAX_LIBRARY_ROWS)
     .map((row) => {
       const updated =
         typeof row.updated_at === "number" &&
-        Number.isInteger(row.updated_at) &&
+        Number.isSafeInteger(row.updated_at) &&
         row.updated_at > 0
           ? row.updated_at
           : now;
       const inLibrary = row.in_library === true;
       let libraryUpdated =
         typeof row.library_updated_at === "number" &&
-        Number.isInteger(row.library_updated_at) &&
+        Number.isSafeInteger(row.library_updated_at) &&
         row.library_updated_at > 0
           ? row.library_updated_at
           : 0;
       if (inLibrary && libraryUpdated === 0) libraryUpdated = updated;
       const added =
         typeof row.added_at === "number" &&
-        Number.isInteger(row.added_at) &&
+        Number.isSafeInteger(row.added_at) &&
         row.added_at > 0
           ? row.added_at
           : inLibrary
-            ? libraryUpdated
+            ? Math.max(libraryUpdated, updated)
             : 0;
       return {
         key: row.key,
@@ -154,7 +171,8 @@ export function cleanLibraryRows(rows: IncomingLibraryRow[]): LibraryRow[] {
         library_updated_at: libraryUpdated,
       };
     })
-    .filter((row) => row.title.length > 0 && (row.in_library || row.library_updated_at > 0));
+    .filter((row) => row.title.length > 0 && (row.in_library || row.library_updated_at > 0))
+    .slice(0, MAX_LIBRARY_ROWS);
 }
 
 export async function mergeLibraryRows(
