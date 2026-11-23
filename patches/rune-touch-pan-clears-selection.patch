@@ -1,0 +1,15 @@
+--- a/crates/rune/src/runtime/input/touch.rs
++++ b/crates/rune/src/runtime/input/touch.rs
+@@ -140,6 +140,12 @@
+         if let Mode::Pending { scroll } = f.mode && dx.hypot(dy) > TOUCH_SLOP {
+             let origin = f.origin;
+             let (scroll, horizontal) = if self.press_drags() { (None, false) } else { self.touch_scroll_pan(origin.0, origin.1, dx.abs() > dy.abs(), scroll) };
++            // The press starts a text selection before the slop decides tap vs pan. Once the
++            // pan owns the gesture, that selection is not the reader's: clear it so a scroll
++            // never leaves a word selected under the finger.
++            if scroll.is_some() {
++                self.clear_text_selection();
++            }
+             self.touch.finger.as_mut().unwrap().mode = match scroll {
+                 Some(scroll) => Mode::Pan { scroll, horizontal },
+                 None => Mode::Drag,

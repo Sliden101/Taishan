@@ -516,6 +516,65 @@ fn phone_touch_scroll_settles_like_a_browser() {
     );
 }
 
+#[test]
+fn touch_scrolling_chapter_text_does_not_select_it() {
+    let dir = TempDir::new("touch-reader-selection");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (900.0, 420.0),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.invalidate();
+    rt.frame(0.1);
+    rt.frame(0.0);
+    let text_key = format!("{key}-text-0");
+    let (text, _) = rt
+        .presented(&text_key)
+        .expect("the first paragraph is on screen");
+    let (x, y) = rt.find(&text_key).expect("the first paragraph is hittable");
+    let before = text[1];
+
+    // A reader who has already tapped the page (the scroll region holds focus) then drags.
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.update(|_, tx| tx.clear_text_selection());
+    rt.frame(0.0);
+
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for i in 1..=5 {
+        rt.touch(
+            1,
+            rune::TouchPhase::Moved,
+            x,
+            y - i as f32 * 20.0,
+            i as f64 * 0.01,
+        );
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y - 100.0, 0.06);
+    rt.frame(0.0);
+
+    let after = rt
+        .presented(&format!("{key}-text-0"))
+        .expect("the first paragraph is still mounted")
+        .0[1];
+    assert!(
+        after < before - 20.0,
+        "the touch pans the chapter: {before} -> {after}"
+    );
+    assert_eq!(
+        rt.selected_text(),
+        None,
+        "a touch pan scrolls the chapter without selecting its text"
+    );
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn wheel_scrolling_coasts_after_the_gesture() {

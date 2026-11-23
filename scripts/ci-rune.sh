@@ -10,6 +10,7 @@ dest="${RUNE_DIR:-$(dirname "$root")/rune}"
 base=3cbc9eb53c7aedac2800fa4e6ee9fa1df78b8f0b
 patches=(
     "$root/patches/rune-touch-fling.patch"
+    "$root/patches/rune-touch-pan-clears-selection.patch"
     "$root/patches/rune-web-image-resize.patch"
 )
 

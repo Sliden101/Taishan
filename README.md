@@ -34,7 +34,7 @@ Rust source plugins. Built with [Rune](https://github.com/anomalyco/rune).
 
 - Rust 1.99.1 (pinned by `rust-toolchain.toml`)
 - A sibling Rune checkout at `../rune`; `scripts/ci-rune.sh` creates it from the pinned commit and
-  applies `patches/rune-touch-fling.patch`
+  applies `patches/rune-touch-fling.patch` and `patches/rune-touch-pan-clears-selection.patch`
 - Linux: `libxkbcommon` and `libwayland-client` development packages
 - NixOS: use the included `shell.nix`
 - A Vulkan-capable GPU or a software Vulkan driver
