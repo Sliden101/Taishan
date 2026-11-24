@@ -10,6 +10,27 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 - Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 
+## Archive
+
+Completed features move to `.scratch/archive/<feature-slug>/`. Archived directories are history;
+they are not active work and must not be scanned for the frontier.
+
+Add the archive state near the top of the archived spec:
+
+```markdown
+**Status:** done
+**Archived:** YYYY-MM-DD
+**Shipped in:** `<commit>`
+```
+
+If the feature shipped only partly, use `**Status:** partial`, `**Shipped through:** <commit>`, and
+a `**Remainder moved to:**` line naming the active follow-up spec. A follow-up gets a new thin spec
+and tickets that point back to the archived spec and tickets; do not move or rewrite the historical
+ticket files.
+
+Do not backfill historical acceptance checkboxes when archiving. The archive is a snapshot, and
+`scripts/check-ticket.sh` enforcement applies to active tickets only.
+
 ## Ticket status
 
 Implementation tickets start with a triage status such as `ready-for-agent` and end in one of two

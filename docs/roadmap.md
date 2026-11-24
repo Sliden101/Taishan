@@ -4,11 +4,12 @@
 
 - Local-first library, reader, progress, accounts, and last-write-wins shelf and progress sync.
 - Native Rust source plugins plus browser wasm source plugins.
-- Curated source index and one-link source installs.
-- Eleven English source ports; every one also builds as a browser wasm source. The deployed web
-  curated index lists all eleven.
+- Curated source index and one-link source installs. The deployed web index lists all eleven
+  bundled sources; the native default curated index is still empty pending publication.
+- Eleven English source ports; every one also builds as a browser wasm source.
 - A Settings hub with System/Light/Dark appearance, reader text size, and mirrored library
   view/sort/filter controls.
+- Reader arrow-key scrolling, boundary-aware chrome, and touch scrolling that does not select text.
 - Library grid/list switching, sort/filter, continue reading, and cover-cache pruning.
 - Per-chapter read state, chapter search, bulk mark-read, and source-level sort/filter/latest
   preferences.
@@ -17,31 +18,32 @@
   pruning.
 - Notched wheel scrolling uses the platform's native step; precise trackpads retain a short
   synthetic coast.
+- Content-hashed web wasm, a Brotli boot path, static cache rules, warm plugin runtimes, and a
+  worker-backed sign-in KDF. The committed cold-boot gate is still red.
 - A native release workflow and packaging script for Linux, macOS, and Windows.
 
 ## Shipped recently
 
-- Added the Settings hub, System/Light/Dark theme modes, and persisted library view/sort/filter
-  controls.
-- Synced shelf membership and lightweight story metadata across devices, with independent
-  timestamps for metadata and add/remove.
-- Added native cover fetching and the source-aware Worker cover proxy, including CORS and host
-  checks.
-- Normalized every bundled source's cover extraction to an absolute HTTPS URL, so relative paths,
-  `http://` links, `data:` badges, and theme placeholders are never stored as artwork.
-- Sent per-source headers on native cover fetches for hosts that gate hotlinks and rejected
-  non-image error bodies before they reach the decoder.
-- Published all eleven bundled sources as curated wasm installs, with per-source Worker hosts.
-- Added chapter search, per-chapter read state, bulk mark-read, and persisted source controls.
-- Added plugin version history and rollback, and a three-platform native release workflow.
-- Fixed notched wheel scrolling, which previously added synthetic momentum on top of every
-  platform step.
+- Deepened the reader, source session, catalog, cover, and profile state ownership, including a
+  total-ordered reading-progress path.
+- Added reader arrow-key scrolling and chrome that hides on downward scroll and returns at chapter
+  boundaries.
+- Kept touch panning from selecting chapter text while preserving double-tap word selection.
+- Landed most of the web performance follow-up: paragraph virtualization, memoized chapter bodies,
+  paragraph-anchored progress, a worker-backed sign-in KDF, warm plugin runtimes, binary plugin
+  storage, static cache rules, and a precompressed wasm boot path.
+- Rebuilt and shipped the committed `web-dist` bundle against the current Rune touch patches.
+- Added agent guardrails: ticket status checks, formatting and wasm-target CI, and test-seam
+  standards.
 
-## Next
+## Now
 
-### 1. Reader typography and chrome (spec ready)
+### Reader typography and chrome
 
-The next daily-reading slice. The spec is ready at `.scratch/reader-typography/spec.md`:
+The next daily-reading slice. Spec:
+`.scratch/reader-typography/spec.md`. Start with
+`.scratch/reader-typography/issues/01-reader-typography-foundation-and-aa-panel.md`; it is the only
+unblocked ticket.
 
 - Persisted device-local reader preferences: typeface, leading, measure, and paragraph alignment.
 - An **Aa** panel in the reader plus the same controls in Settings and Account & sync.
@@ -50,39 +52,66 @@ The next daily-reading slice. The spec is ready at `.scratch/reader-typography/s
   percentage.
 - Defaults that closely reproduce the current reader, with migration and safe clamping.
 
-### 2. Local backup, export, and import
+## Next
 
-Taishan keeps everything in one profile JSON, so a local archive is the simplest portability
-path. Export should cover the profile and plugin inventory without requiring an account; import
-should validate and merge without overwriting unrelated reading state.
+### 1. Native curated catalog publication (needs spec)
 
-### 3. Appearance and library depth
+Publish native entries through the default catalog URL that Discover uses. The deployed web index
+already lists all eleven sources; the native default index currently returns an empty list. The
+spec must settle cross-platform binary requirements and whether the web index remains a separate
+URL. Do not implement from the roadmap alone; grill and write the spec first.
 
-- Date format and relative timestamps for library and chapter metadata.
-- Library density and badge controls.
-- Optional palette/accent work only after the higher-value reading controls land.
+### 2. Web performance remainder (spec ready)
 
-### 4. Plugin artifact integrity
+Spec: `.scratch/web-performance-remainder/spec.md`.
 
-Signed or hashed plugin artifacts. The current plugin ABI has no integrity field, so a repository
-can serve a replacement binary without an authenticated version-to-artifact binding.
+- Compact profile writes and no chapter-list serialization on progress saves.
+- A measured LTO/`panic=abort` decision instead of an unconditional build-profile override.
+- An ordered wasm pressure governor beyond the cover cache.
+- Boot progress from compressed transfer bytes, with an honest indeterminate state.
 
-### 5. WebGPU fallback or an explicit hard requirement
+The cold-boot gate remains red until the Rune-side work and a fresh gate run land. A red gate stays
+red.
 
-Either provide a browser fallback for machines without a WebGPU adapter or document the hard
-requirement prominently. The web reader currently probes for an adapter and blocks startup with an
-actionable message.
+### 3. Cover cache transport seam (spec ready)
+
+Spec: `.scratch/cover-cache-seam/spec.md`. One transport interface for native, browser, and test
+adapters; typed internal failures; late-completion guard after a cache clear; LRU tests through the
+cache interface.
+
+### 4. Web verification debt (spec ready)
+
+Spec: `.scratch/web-verification-debt/spec.md`.
+
+- A browser end-to-end harness for sign-in, sync, wasm install, chapter read, curated discovery,
+  and proxied fetch.
+- A refreshed performance gate against the current committed `web-dist`.
+- A scheduled read-only check for curated index, manifest, and binary links.
 
 ## Later
 
-- Offline chapter downloads and a download queue.
-- Reading statistics, history, and broader export formats.
-- Notifications for new chapters.
-- Multi-user self-hosted deployments and stronger account/session management.
-- Mobile-first layout and input polish.
+- **Rune web performance** — active spec at `.scratch/rune-web-performance/spec.md`, deferred
+  behind the Taishan queue because it changes the sibling Rune checkout. Complex-script
+  segmentation data, GPU-direct covers, GPU scroll hygiene, and WOFF2/glyph-miss loading.
+- **Local backup, export, and import** — needs a spec. Export the profile and plugin inventory
+  without an account; import validates and merges without overwriting unrelated reading state.
+- **Appearance and library depth** — date format and relative timestamps, library density and badge
+  controls, then optional palette/accent work.
+- **Plugin artifact integrity** — signed or hashed artifacts with an authenticated
+  version-to-artifact binding.
+- **WebGPU fallback or an explicit hard requirement** — either support browsers without an adapter
+  or make the requirement prominent.
+- **Profile-repair test-only item** — the archived deepen spec left one legacy migration test
+  booting the full Runtime instead of exercising the store interface.
+- **Offline chapter downloads and a download queue.**
+- **Reading statistics, history, and broader export formats.**
+- **Notifications for new chapters.**
+- **Multi-user self-hosted deployments and stronger account/session management.**
+- **Mobile-first layout and input polish.**
 
 ## Research
 
-Reader and settings research is complete enough for the next two slices. Tracking services,
-notifications, and downloads remain research targets; local backup/export has moved into
-implementation planning.
+Reader and settings research is complete enough for the reader-typography slice. Native catalog
+publication and local backup/export need grilling before they get specs. Rune web performance work
+needs measurements from the current gate before choosing the next payload or GPU cut. Tracking
+services, notifications, and downloads remain research targets.
