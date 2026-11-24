@@ -133,14 +133,16 @@ pub(crate) fn account(s: &State, p: Paint) -> El {
                     row()
                         .gap(6.0)
                         .center_y()
-                        .child(reader_icon_button(
+                        .child(reader_text_button(
                             "A-",
+                            "Smaller text",
                             "prefs-font-down",
                             p,
                             |s: &mut State| s.font_step(-0.05),
                         ))
-                        .child(reader_icon_button(
+                        .child(reader_text_button(
                             "A+",
+                            "Larger text",
                             "prefs-font-up",
                             p,
                             |s: &mut State| s.font_step(0.05),

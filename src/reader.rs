@@ -209,6 +209,18 @@ impl ReaderSession {
         self.inner.visible.set(start);
     }
 
+    /// Keep the same fraction of the chapter after a typography change reflows its content.
+    /// The next scroll report has the new extent, and `poll_motion` lands the target.
+    pub(crate) fn preserve_place(&self) {
+        if self.inner.key.borrow().is_empty() {
+            return;
+        }
+        self.inner
+            .pending_fraction
+            .set(Some(self.inner.fraction.get()));
+        self.inner.restoring.set(true);
+    }
+
     pub(crate) fn layout_moved(&self, tx: &mut Tx) {
         self.inner.last_motion.set(now_ms() as f64);
         tx.live_only();

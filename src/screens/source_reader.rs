@@ -17,6 +17,8 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
         return empty_source(p, "Open a chapter from a source first.");
     };
     let scale = s.profile.font_scale;
+    let prefs = s.profile.reader_prefs;
+    let leading = prefs.line_height.multiplier();
     let count = s
         .source
         .novel
@@ -40,10 +42,11 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
         reader.key.clone(),
         reader.chapter_index,
         scale.to_bits(),
+        prefs.line_height,
         p.dark,
         page_w.to_bits(),
     );
-    let body = rune::memo(
+    let body_column = rune::memo(
         format!("reader-body-{}", reader.key),
         body_version,
         move || {
@@ -56,7 +59,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     paragraph_count,
-                    31.0 * scale + paragraph_gap,
+                    17.0 * scale * leading + 2.0 * scale + paragraph_gap,
                     move |s: &State, i| {
                         let chapter = s
                             .source
@@ -75,9 +78,9 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                             text(para)
                                 .key(text_key)
                                 .font(if i == 0 {
-                                    TextStyle::new(19.0 * scale, 450.0).lh(31.0 * scale)
+                                    body_font_at(19.0 * scale, 450.0, leading)
                                 } else {
-                                    body_font(scale)
+                                    body_font(scale, leading)
                                 })
                                 .color(if i == 0 {
                                     p.t.text
@@ -108,6 +111,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                 .child(el().h(10.0))
                 .child(
                     text(reader.chapter_title.clone())
+                        .key("reader-chapter-title")
                         .font(title_font(30.0 * scale))
                         .color(p.t.text)
                         .wrap()
@@ -129,6 +133,11 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
     .on_layout_tx(|s: &mut State, _rect, tx| {
         s.reader.layout_moved(tx);
     });
+    let body = col()
+        .key("reader-body-column")
+        .w(page_w)
+        .max_w(page_w)
+        .child(body_column);
     let scroll = col()
         .key(key)
         .w_full()
@@ -190,41 +199,62 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                         .truncate(),
                 ),
         )
-        .child(
-            row()
-                .gap(4.0)
-                .center_y()
-                .child(reader_icon_button(
-                    "A-",
-                    "source-font-down",
-                    p,
-                    |s: &mut State| s.font_step(-0.05),
-                ))
-                .child(reader_icon_button(
-                    "A+",
-                    "source-font-up",
-                    p,
-                    |s: &mut State| s.font_step(0.05),
-                ))
-                .child(reader_glyph_button(
-                    if p.dark {
-                        "Use light theme"
-                    } else {
-                        "Use dark theme"
-                    },
-                    if p.dark { &SUN } else { &MOON },
-                    "source-theme",
-                    p,
-                    {
-                        let target = if p.dark {
-                            ThemeMode::Light
+        .child({
+            let mut controls = row().gap(4.0).center_y();
+            if !p.mobile {
+                controls = controls
+                    .child(reader_text_button(
+                        "A-",
+                        "Smaller text",
+                        "source-font-down",
+                        p,
+                        |s: &mut State| s.font_step(-0.05),
+                    ))
+                    .child(reader_text_button(
+                        "A+",
+                        "Larger text",
+                        "source-font-up",
+                        p,
+                        |s: &mut State| s.font_step(0.05),
+                    ))
+                    .child(reader_glyph_button(
+                        if p.dark {
+                            "Use light theme"
                         } else {
-                            ThemeMode::Dark
-                        };
-                        move |s: &mut State| s.set_theme_mode(target)
-                    },
-                )),
-        );
+                            "Use dark theme"
+                        },
+                        if p.dark { &SUN } else { &MOON },
+                        "source-theme",
+                        p,
+                        {
+                            let target = if p.dark {
+                                ThemeMode::Light
+                            } else {
+                                ThemeMode::Dark
+                            };
+                            move |s: &mut State| s.set_theme_mode(target)
+                        },
+                    ));
+            }
+            // Phones keep the toolbar to Aa; text size, theme, and leading live in the sheet.
+            controls.child(
+                el().key("source-typography")
+                    .role("button")
+                    .label("Typography settings")
+                    .checked(s.typography_open)
+                    .expanded(s.typography_open)
+                    .size(30.0, 30.0)
+                    .center()
+                    .radius(radius::SM)
+                    .fill(p.t.control_track.alpha(0.0))
+                    .hover(p.t.hover)
+                    .press(p.t.press)
+                    .cursor(Cursor::Pointer)
+                    .focusable(true)
+                    .on_press(|s: &mut State| s.typography_open = !s.typography_open)
+                    .child(text("Aa").font(TextStyle::new(12.0, 650.0)).color(p.t.text)),
+            )
+        });
     let can_prev = reader.chapter_index > 0;
     let can_next = reader.chapter_index + 1 < count;
     let bottom = row()
@@ -280,7 +310,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
             can_next,
             |s: &mut State| s.source_step_chapter(1),
         ));
-    col()
+    let mut root = col()
         .w_full()
         .h_full()
         .fill(p.paper)
@@ -297,5 +327,20 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                 .w_full()
                 .live_offset(bottom_motion.smooth(Spring::new(0.24, 0.0)))
                 .raise(),
-        )
+        );
+    if s.typography_open {
+        root = root
+            .child(
+                el().key("reader-typography-scrim")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .fill(oklcha(0.0, 0.0, 0.0, if p.dark { 0.32 } else { 0.18 }))
+                    .a11y_hidden()
+                    .raise()
+                    .on_press(|s: &mut State| s.typography_open = false),
+            )
+            .child(reader_typography_panel(s, p, top_h));
+    }
+    root
 }

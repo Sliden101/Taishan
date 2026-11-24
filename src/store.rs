@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::net::DEFAULT_SYNC_URL;
+use crate::reader_prefs::ReaderPrefs;
 use crate::reading::{Progress, ReadChapters};
 use crate::shelf::Shelf;
 use crate::source_catalog::SourceCatalog;
@@ -157,8 +158,12 @@ pub struct Profile {
     /// Missing on profiles written before theme modes existed; `theme_set`/`dark` migrate it.
     #[serde(default)]
     pub theme_mode: Option<ThemeMode>,
-    #[serde(default = "default_font_scale")]
+    #[serde(default = "default_font_scale", deserialize_with = "load_font_scale")]
     pub font_scale: f32,
+    /// Device-local reading preferences. Missing on profiles written before typography controls
+    /// existed, so it loads as the standard page.
+    #[serde(default)]
+    pub reader_prefs: ReaderPrefs,
     #[serde(default)]
     pub progress: BTreeMap<String, Progress>,
     #[serde(default)]
@@ -183,6 +188,20 @@ fn default_font_scale() -> f32 {
     1.0
 }
 
+/// Text size is persisted as a percentage but clamped to the reader's usable range. A wrong JSON
+/// type falls back to the default rather than making the whole profile unreadable.
+fn load_font_scale<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_f64()
+        .filter(|value| value.is_finite())
+        .map_or_else(default_font_scale, |value| value as f32)
+        .clamp(0.85, 1.45))
+}
+
 fn default_dark() -> bool {
     true
 }
@@ -199,6 +218,7 @@ impl Default for Profile {
             theme_set: false,
             theme_mode: None,
             font_scale: 1.0,
+            reader_prefs: ReaderPrefs::default(),
             progress: BTreeMap::new(),
             last_sync_at: None,
             last_sync_device: None,
@@ -221,8 +241,13 @@ impl Profile {
             self.device_name = device_name();
             changed = true;
         }
-        if self.font_scale <= 0.5 || self.font_scale > 2.5 {
-            self.font_scale = 1.0;
+        let font_scale = if self.font_scale.is_finite() {
+            self.font_scale.clamp(0.85, 1.45)
+        } else {
+            default_font_scale()
+        };
+        if !self.font_scale.is_finite() || (font_scale - self.font_scale).abs() > 0.000_1 {
+            self.font_scale = font_scale;
             changed = true;
         }
         if self.server.trim().is_empty() {

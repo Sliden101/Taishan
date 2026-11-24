@@ -13,6 +13,7 @@ pub mod plugins;
 mod prelude;
 mod progress;
 mod reader;
+pub mod reader_prefs;
 pub mod reading;
 mod screens;
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,6 +49,7 @@ use crate::plugins::{
 };
 use crate::progress::ago;
 use crate::reader::ReaderSession;
+use crate::reader_prefs::{LineHeight, ReaderPrefs};
 use crate::reading::{ChapterTotal, Place, Progress, ReadingState};
 use crate::screens::{auth_screen, shell, source_reader};
 use crate::shelf::{ShelfEntry, ShelfRow};
@@ -363,6 +365,8 @@ pub struct State {
     library_query: TextEdit,
     covers: RefCell<CoverCache>,
     mobile: Cell<bool>,
+    /// Whether the reader's typography surface is open. Transient reader UI state.
+    pub(crate) typography_open: bool,
     source: SourceSession,
 }
 
@@ -427,6 +431,7 @@ impl State {
             library_query: TextEdit::new(""),
             covers: RefCell::new(CoverCache::default()),
             mobile: Cell::new(false),
+            typography_open: false,
             source: SourceSession::new(plugins_dir),
         };
         state
@@ -538,6 +543,7 @@ impl State {
         chapter: usize,
         count: usize,
     ) -> crate::reader::Save {
+        self.typography_open = false;
         let paragraphs = self
             .source
             .reader
@@ -641,6 +647,7 @@ impl State {
             self.record_save(save);
             self.persist();
         }
+        self.typography_open = false;
         self.source.reader = None;
         self.screen = Screen::SourceNovel;
         self.request_sync();
@@ -1321,7 +1328,29 @@ impl State {
     fn font_step(&mut self, delta: f32) {
         let next = (self.profile.font_scale + delta).clamp(0.85, 1.45);
         if (next - self.profile.font_scale).abs() > f32::EPSILON {
+            self.reader.preserve_place();
             self.profile.font_scale = (next * 100.0).round() / 100.0;
+            self.persist();
+        }
+    }
+
+    fn set_line_height(&mut self, line_height: LineHeight) {
+        if self.profile.reader_prefs.line_height != line_height {
+            self.reader.preserve_place();
+            self.profile.reader_prefs.line_height = line_height;
+            self.persist();
+        }
+    }
+
+    /// Return text size and leading to the page a fresh profile gets. Theme, progress, shelf
+    /// membership, and sync state are untouched.
+    fn reset_reader_typography(&mut self) {
+        if self.profile.reader_prefs != ReaderPrefs::default()
+            || (self.profile.font_scale - 1.0).abs() > f32::EPSILON
+        {
+            self.reader.preserve_place();
+            self.profile.reader_prefs = ReaderPrefs::default();
+            self.profile.font_scale = 1.0;
             self.persist();
         }
     }
@@ -1496,6 +1525,10 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return match s.screen {
             Screen::Account | Screen::Discover => {
                 s.screen = Screen::Library;
+                true
+            }
+            Screen::SourceReader if s.typography_open => {
+                s.typography_open = false;
                 true
             }
             Screen::SourceReader => {

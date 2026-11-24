@@ -134,16 +134,17 @@ pub(crate) fn back_icon(key: &str, label: &str, p: Paint, on: impl Fn(&mut State
         .child(glyph(&BACK, 16.0, p.t.text))
 }
 
-pub(crate) fn reader_icon_button(label: &str, key: &str, p: Paint, on: fn(&mut State)) -> El {
+/// A compact reader toolbar button with visible text and an explicit accessible name.
+pub(crate) fn reader_text_button(
+    visible: &str,
+    label: &str,
+    key: &str,
+    p: Paint,
+    on: fn(&mut State),
+) -> El {
     el().key(key)
         .role("button")
-        .label(if key.ends_with("font-down") {
-            "Smaller text"
-        } else if key.ends_with("font-up") {
-            "Larger text"
-        } else {
-            "Toggle theme"
-        })
+        .label(label)
         .size(30.0, 30.0)
         .center()
         .radius(radius::SM)
@@ -154,7 +155,7 @@ pub(crate) fn reader_icon_button(label: &str, key: &str, p: Paint, on: fn(&mut S
         .focusable(true)
         .on_press(on)
         .child(
-            text(label)
+            text(visible)
                 .font(TextStyle::new(12.0, 600.0))
                 .color(p.t.text),
         )

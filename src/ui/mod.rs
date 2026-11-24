@@ -10,6 +10,7 @@ mod scroll;
 mod status;
 mod switch;
 mod theme;
+mod typography;
 
 pub(crate) use brand::*;
 pub(crate) use buttons::*;
@@ -21,3 +22,4 @@ pub(crate) use scroll::*;
 pub(crate) use status::*;
 pub(crate) use switch::*;
 pub(crate) use theme::*;
+pub(crate) use typography::*;

@@ -67,14 +67,16 @@ fn reading_card(s: &State, p: Paint) -> El {
             row()
                 .gap(6.0)
                 .center_y()
-                .child(reader_icon_button(
+                .child(reader_text_button(
                     "A-",
+                    "Smaller text",
                     "settings-font-down",
                     p,
                     |s: &mut State| s.font_step(-0.05),
                 ))
-                .child(reader_icon_button(
+                .child(reader_text_button(
                     "A+",
+                    "Larger text",
                     "settings-font-up",
                     p,
                     |s: &mut State| s.font_step(0.05),
@@ -222,47 +224,4 @@ fn detail_row(label: &str, value: impl Into<String>, p: Paint) -> El {
                 .color(p.t.text)
                 .truncate(),
         )
-}
-
-fn segmented<T: Copy + PartialEq + 'static>(
-    options: &[(&'static str, &'static str, T)],
-    selected: T,
-    p: Paint,
-    on: fn(&mut State, T),
-) -> El {
-    let mut row = row()
-        .w_full()
-        .h(38.0)
-        .padding(3.0)
-        .gap(2.0)
-        .radius(radius::MD)
-        .fill(p.t.control_track);
-    for &(label, key, value) in options {
-        let active = value == selected;
-        row = row.child(
-            el().key(key)
-                .role("radio")
-                .label(label)
-                .checked(active)
-                .grow(1.0)
-                .h_full()
-                .center()
-                .radius(radius::SM)
-                .fill(if active {
-                    p.t.card
-                } else {
-                    p.t.control_track.alpha(0.0)
-                })
-                .hover(p.t.hover)
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .on_press(move |s: &mut State| on(s, value))
-                .child(
-                    text(label)
-                        .font(TextStyle::new(11.5, 550.0))
-                        .color(if active { p.t.text } else { p.t.text_secondary }),
-                ),
-        );
-    }
-    row
 }

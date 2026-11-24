@@ -4270,3 +4270,447 @@ fn a_page_hide_save_request_persists_the_reader_place() {
     assert!((place.place().offset() - 0.31).abs() < 0.01);
     assert!(!rt.state.reader.save_requested(), "the request is consumed");
 }
+
+fn keyed_text(rt: &Runtime<State>, key: &str) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(key))
+        .and_then(|element| element.text)
+}
+
+fn a11y_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    if node.get("key").and_then(|value| value.as_str()) == Some(key) {
+        return Some(node);
+    }
+    node.get("children")?
+        .as_array()?
+        .iter()
+        .find_map(|child| a11y_node(child, key))
+}
+
+fn has_a11y_state(node: &serde_json::Value, state: &str) -> bool {
+    node.get("states")
+        .and_then(|states| states.as_array())
+        .is_some_and(|states| states.iter().any(|value| value == state))
+}
+
+#[test]
+fn reader_typography_defaults_and_leading_reflow_live() {
+    let dir = TempDir::new("reader-typography-live");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    assert_eq!(
+        state.profile.reader_prefs,
+        crate::reader_prefs::ReaderPrefs::default()
+    );
+    assert_eq!(state.profile.font_scale, 1.0);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    let mut rt = runtime(state);
+    rt.set_viewport((1180.0, 780.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    assert!(
+        rt.find("source-font-down").is_some() && rt.find("source-theme").is_some(),
+        "desktop keeps the existing reader quick actions"
+    );
+    let paragraph = format!("{key}-text-1");
+    let standard_height = rt.presented(&paragraph).expect("body paragraph").0[3];
+    let title_height = rt
+        .presented("reader-chapter-title")
+        .expect("chapter title")
+        .0[3];
+
+    tap(&mut rt, "source-typography");
+    assert!(rt.find("reader-typography-panel").is_some());
+    assert_eq!(
+        keyed_text(&rt, "reader-typography-size-value").as_deref(),
+        Some("100%")
+    );
+    let tree = rt.accessibility_json();
+    let standard = a11y_node(&tree, "reader-typography-leading-standard")
+        .expect("standard leading is exposed");
+    assert_eq!(standard["role"], "radio-button");
+    assert_eq!(standard["name"], "Standard");
+    assert!(has_a11y_state(standard, "checked"));
+    assert!(has_a11y_state(
+        a11y_node(&tree, "reader-typography-leading-relaxed").expect("relaxed leading"),
+        "unchecked"
+    ));
+    assert_eq!(
+        a11y_node(&tree, "reader-typography-font-down").expect("smaller text")["name"],
+        "Smaller text"
+    );
+
+    tap(&mut rt, "reader-typography-leading-compact");
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let compact_height = rt.presented(&paragraph).expect("body paragraph").0[3];
+
+    tap(&mut rt, "reader-typography-leading-standard");
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let standard_again = rt.presented(&paragraph).expect("body paragraph").0[3];
+
+    tap(&mut rt, "reader-typography-leading-relaxed");
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let relaxed_height = rt.presented(&paragraph).expect("body paragraph").0[3];
+
+    assert!(
+        compact_height < standard_again && standard_again < relaxed_height,
+        "leading choices grow the body paragraph: {compact_height} < {standard_again} < {relaxed_height}"
+    );
+    assert!(
+        compact_height < standard_height,
+        "compact leading is tighter than the default: {compact_height} < {standard_height}"
+    );
+    assert_eq!(
+        rt.presented("reader-chapter-title")
+            .expect("chapter title")
+            .0[3],
+        title_height,
+        "the chapter title keeps its display leading"
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.line_height,
+        crate::reader_prefs::LineHeight::Relaxed
+    );
+    assert_eq!(
+        rt.state.source.reader.as_ref().unwrap().chapter_index,
+        3,
+        "changing leading keeps the same chapter"
+    );
+    assert_eq!(
+        Store::at(dir.path())
+            .load()
+            .profile
+            .reader_prefs
+            .line_height,
+        crate::reader_prefs::LineHeight::Relaxed,
+        "the choice is written immediately"
+    );
+}
+
+#[test]
+fn reader_typography_survives_restart_and_reset_keeps_reading_state() {
+    let dir = TempDir::new("reader-typography-restart");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let key = state.source.reader.as_ref().unwrap().key.clone();
+    state.profile.progress.insert(
+        key.clone(),
+        Progress::first(Place::new(3, 0.42, 77), Some(Anchor { paragraph: 1 })),
+    );
+    state.profile.set_theme_mode(ThemeMode::Light);
+    if let Some(reference) = state.profile.source_refs.get_mut(&key) {
+        reference.in_library = true;
+        reference.added_at = 9;
+    }
+    state.profile.username = Some("wren".into());
+    state.profile.token = Some("token".into());
+    state.profile.last_sync_at = Some(1234);
+    state.profile.last_sync_device = Some("studio".into());
+
+    let mut rt = runtime(state);
+    let paragraph = format!("{key}-text-1");
+    let before_size = rt.presented(&paragraph).expect("body paragraph").0[3];
+    tap(&mut rt, "source-typography");
+    tap(&mut rt, "reader-typography-font-up");
+    let after_size = rt.presented(&paragraph).expect("body paragraph").0[3];
+    assert!(
+        after_size > before_size,
+        "a text-size step reflows the open chapter: {before_size} -> {after_size}"
+    );
+    tap(&mut rt, "reader-typography-leading-relaxed");
+    assert!((rt.state.profile.font_scale - 1.05).abs() < 0.001);
+    assert_eq!(
+        rt.state.profile.reader_prefs.line_height,
+        crate::reader_prefs::LineHeight::Relaxed
+    );
+
+    let saved = Store::at(dir.path()).load().profile;
+    assert!((saved.font_scale - 1.05).abs() < 0.001);
+    assert_eq!(
+        saved.reader_prefs.line_height,
+        crate::reader_prefs::LineHeight::Relaxed
+    );
+    drop(rt);
+
+    let mut restarted = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut restarted);
+    let mut rt = runtime(restarted);
+    assert!((rt.state.profile.font_scale - 1.05).abs() < 0.001);
+    assert_eq!(
+        rt.state.profile.reader_prefs.line_height,
+        crate::reader_prefs::LineHeight::Relaxed
+    );
+    tap(&mut rt, "source-typography");
+    assert_eq!(
+        keyed_text(&rt, "reader-typography-size-value").as_deref(),
+        Some("105%"),
+        "the reopened panel shows the persisted text size"
+    );
+    let tree = rt.accessibility_json();
+    assert!(has_a11y_state(
+        a11y_node(&tree, "reader-typography-leading-relaxed").expect("relaxed leading"),
+        "checked"
+    ));
+
+    let before_place = rt
+        .state
+        .profile
+        .progress
+        .get(&key)
+        .expect("reading progress")
+        .place();
+    let before_theme = rt.state.profile.theme_mode();
+    let membership = rt.state.profile.source_refs.get(&key).cloned();
+    let before_sync = (
+        rt.state.profile.username.clone(),
+        rt.state.profile.token.clone(),
+        rt.state.profile.last_sync_at,
+        rt.state.profile.last_sync_device.clone(),
+        rt.state.sync_label(),
+    );
+
+    tap(&mut rt, "reader-typography-reset");
+    assert_eq!(
+        rt.state.profile.reader_prefs,
+        crate::reader_prefs::ReaderPrefs::default()
+    );
+    assert_eq!(rt.state.profile.font_scale, 1.0);
+    assert_eq!(
+        keyed_text(&rt, "reader-typography-size-value").as_deref(),
+        Some("100%")
+    );
+    assert_eq!(
+        rt.state.profile.progress.get(&key).unwrap().place(),
+        before_place
+    );
+    assert_eq!(rt.state.profile.theme_mode(), before_theme);
+    let after_membership = rt.state.profile.source_refs.get(&key).expect("source ref");
+    let membership = membership.expect("source ref");
+    assert_eq!(after_membership.in_library, membership.in_library);
+    assert_eq!(after_membership.added_at, membership.added_at);
+    assert_eq!(
+        (
+            rt.state.profile.username.clone(),
+            rt.state.profile.token.clone(),
+            rt.state.profile.last_sync_at,
+            rt.state.profile.last_sync_device.clone(),
+            rt.state.sync_label(),
+        ),
+        before_sync,
+        "reset leaves sync state and credentials alone"
+    );
+    let saved = Store::at(dir.path()).load().profile;
+    assert_eq!(
+        saved.reader_prefs,
+        crate::reader_prefs::ReaderPrefs::default()
+    );
+    assert_eq!(saved.font_scale, 1.0);
+}
+
+#[test]
+fn reader_typography_change_keeps_the_scrolled_fraction() {
+    let dir = TempDir::new("reader-typography-scroll");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let mut rt = runtime(state);
+    rt.set_viewport((900.0, 420.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        -20_000.0,
+    );
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        300.0,
+    );
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let before = rt.state.reader.offset();
+    assert!(
+        (0.05..0.95).contains(&before),
+        "the fixture is scrolled into the chapter: {before}"
+    );
+    assert!(
+        !rt.state.reader.chrome_hidden(),
+        "scrolling up reveals the Aa control before the change"
+    );
+
+    tap(&mut rt, "source-typography");
+    tap(&mut rt, "reader-typography-leading-relaxed");
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    let after = rt.state.reader.offset();
+    assert!(
+        (after - before).abs() < 0.03,
+        "a leading change keeps the chapter fraction: {before} -> {after}"
+    );
+    assert!(after > 0.01 && after < 0.99, "the reader is not at an edge");
+}
+
+#[test]
+fn reader_typography_panel_fits_a_phone_and_exposes_state() {
+    let dir = TempDir::new("reader-typography-phone");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let mut rt = runtime(state);
+    rt.set_viewport((390.0, 844.0), 2.0);
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+
+    assert!(
+        rt.find("source-font-down").is_none() && rt.find("source-theme").is_none(),
+        "the phone toolbar collapses to Aa"
+    );
+    let (aa, _) = rt.presented("source-typography").expect("Aa control");
+    assert!(aa[0] >= 0.0 && aa[0] + aa[2] <= 390.0, "Aa fits: {aa:?}");
+
+    tap(&mut rt, "source-typography");
+    let (panel, _) = rt
+        .presented("reader-typography-panel")
+        .expect("typography sheet");
+    assert!(
+        panel[0] >= 0.0 && panel[0] + panel[2] <= 390.0,
+        "phone sheet stays inside the viewport: {panel:?}"
+    );
+    assert!(
+        panel[1] >= 0.0 && panel[1] + panel[3] <= 844.0,
+        "phone sheet stays inside the viewport: {panel:?}"
+    );
+    assert_eq!(
+        keyed_text(&rt, "reader-typography-size-value").as_deref(),
+        Some("100%")
+    );
+    let tree = rt.accessibility_json();
+    let dialog = a11y_node(&tree, "reader-typography-panel").expect("dialog is exposed");
+    assert_eq!(dialog["role"], "dialog");
+    assert_eq!(dialog["name"], "Typography");
+
+    tap(&mut rt, "reader-typography-leading-compact");
+    assert_eq!(
+        rt.state.profile.reader_prefs.line_height,
+        crate::reader_prefs::LineHeight::Compact
+    );
+    tap(&mut rt, "reader-typography-close");
+    assert!(
+        rt.find("reader-typography-panel").is_none(),
+        "the close control dismisses the sheet"
+    );
+
+    tap(&mut rt, "source-typography");
+    tap(&mut rt, "reader-typography-scrim");
+    assert!(
+        rt.find("reader-typography-panel").is_none(),
+        "tapping outside dismisses the sheet"
+    );
+
+    tap(&mut rt, "source-typography");
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.find("reader-typography-panel").is_none(),
+        "Escape dismisses the sheet"
+    );
+    assert_eq!(
+        rt.state.screen,
+        Screen::SourceReader,
+        "Escape keeps reading"
+    );
+}
+
+#[test]
+fn legacy_and_malformed_typography_load_safe_values() {
+    let dir = TempDir::new("reader-typography-legacy");
+    let store = Store::at(dir.path());
+
+    std::fs::write(
+        store.path(),
+        serde_json::json!({
+            "device_id": "legacy",
+            "device_name": "Legacy",
+            "font_scale": 1.0
+        })
+        .to_string(),
+    )
+    .expect("write legacy profile");
+    let loaded = store.load();
+    assert!(
+        loaded.notice.is_none(),
+        "a legacy profile loads without a warning: {:?}",
+        loaded.notice
+    );
+    assert_eq!(
+        loaded.profile.reader_prefs,
+        crate::reader_prefs::ReaderPrefs::default()
+    );
+    assert_eq!(loaded.profile.font_scale, 1.0);
+
+    std::fs::write(
+        store.path(),
+        serde_json::json!({
+            "device_id": "malformed",
+            "device_name": "Malformed",
+            "font_scale": 99.0,
+            "reader_prefs": {
+                "typeface": "cursive",
+                "line_height": "airy",
+                "measure": 17,
+                "alignment": "sideways"
+            }
+        })
+        .to_string(),
+    )
+    .expect("write malformed profile");
+    let loaded = store.load();
+    assert!(
+        loaded.notice.is_none(),
+        "malformed preferences do not reject the profile: {:?}",
+        loaded.notice
+    );
+    assert_eq!(loaded.profile.font_scale, 1.45, "text size clamps");
+    assert_eq!(
+        loaded.profile.reader_prefs,
+        crate::reader_prefs::ReaderPrefs::default(),
+        "each invalid enum value falls back to its default"
+    );
+
+    std::fs::write(
+        store.path(),
+        serde_json::json!({
+            "device_id": "wrong-shape",
+            "device_name": "Wrong",
+            "font_scale": -4.0,
+            "reader_prefs": "tall"
+        })
+        .to_string(),
+    )
+    .expect("write wrong-shaped profile");
+    let loaded = store.load();
+    assert_eq!(loaded.profile.font_scale, 0.85, "text size clamps upward");
+    assert_eq!(
+        loaded.profile.reader_prefs,
+        crate::reader_prefs::ReaderPrefs::default()
+    );
+}
