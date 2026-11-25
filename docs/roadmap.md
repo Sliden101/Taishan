@@ -29,6 +29,8 @@
 - Added reader arrow-key scrolling and chrome that hides on downward scroll and returns at chapter
   boundaries.
 - Kept touch panning from selecting chapter text while preserving double-tap word selection.
+- Added persisted reader typography preferences and the reader **Aa** panel; measure, alignment,
+  serif, focus mode, and chapter percentage remain.
 - Landed most of the web performance follow-up: paragraph virtualization, memoized chapter bodies,
   paragraph-anchored progress, a worker-backed sign-in KDF, warm plugin runtimes, binary plugin
   storage, static cache rules, and a precompressed wasm boot path.
@@ -41,9 +43,12 @@
 ### Reader typography and chrome
 
 The next daily-reading slice. Spec:
-`.scratch/reader-typography/spec.md`. Start with
-`.scratch/reader-typography/issues/01-reader-typography-foundation-and-aa-panel.md`; it is the only
-unblocked ticket.
+`.scratch/reader-typography/spec.md`. Ticket 01 (persisted preferences and the **Aa** panel)
+shipped in `6fe6888`.
+
+Next: `.scratch/reader-typography/issues/02-measure-alignment-and-serif.md`. Tickets 04 (focus
+mode) and 05 (chapter percentage) are also unblocked; ticket 03 (Settings and Account surfaces)
+waits on 02.
 
 - Persisted device-local reader preferences: typeface, leading, measure, and paragraph alignment.
 - An **Aa** panel in the reader plus the same controls in Settings and Account & sync.
