@@ -97,6 +97,15 @@ pub(crate) fn back_button(
     p: Paint,
     on: impl Fn(&mut State) + 'static,
 ) -> El {
+    back_button_tx(label, key, p, move |s, _| on(s))
+}
+
+pub(crate) fn back_button_tx(
+    label: &str,
+    key: &str,
+    p: Paint,
+    on: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     row()
         .key(key)
         .role("button")
@@ -110,7 +119,7 @@ pub(crate) fn back_button(
         .press(p.t.press)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press(on)
+        .on_press_tx(on)
         .child(glyph(&BACK, 14.0, p.t.text_secondary))
         .child(
             text(label)
@@ -120,6 +129,15 @@ pub(crate) fn back_button(
 }
 
 pub(crate) fn back_icon(key: &str, label: &str, p: Paint, on: impl Fn(&mut State) + 'static) -> El {
+    back_icon_tx(key, label, p, move |s, _| on(s))
+}
+
+pub(crate) fn back_icon_tx(
+    key: &str,
+    label: &str,
+    p: Paint,
+    on: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     el().key(key)
         .role("button")
         .label(label)
@@ -130,7 +148,7 @@ pub(crate) fn back_icon(key: &str, label: &str, p: Paint, on: impl Fn(&mut State
         .press(p.t.press)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press(on)
+        .on_press_tx(on)
         .child(glyph(&BACK, 16.0, p.t.text))
 }
 
@@ -168,6 +186,16 @@ pub(crate) fn reader_glyph_button(
     p: Paint,
     on: impl Fn(&mut State) + 'static,
 ) -> El {
+    reader_glyph_button_tx(label, icon, key, p, move |s, _| on(s))
+}
+
+pub(crate) fn reader_glyph_button_tx(
+    label: &str,
+    icon: &'static rune::Icon,
+    key: &str,
+    p: Paint,
+    on: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     el().key(key)
         .role("button")
         .label(label)
@@ -179,7 +207,7 @@ pub(crate) fn reader_glyph_button(
         .press(p.t.press)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press(on)
+        .on_press_tx(on)
         .child(glyph(icon, 16.0, p.t.text))
 }
 

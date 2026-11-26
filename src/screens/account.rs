@@ -110,45 +110,7 @@ pub(crate) fn account(s: &State, p: Paint) -> El {
                 })),
         )
         .child(el().h(1.0).w_full().fill(p.line))
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .center_y()
-                .child(
-                    col()
-                        .gap(2.0)
-                        .child(
-                            text("Text size")
-                                .font(TextStyle::new(12.5, 500.0))
-                                .color(p.t.text),
-                        )
-                        .child(
-                            text(format!("{:.0}%", s.profile.font_scale * 100.0))
-                                .font(TextStyle::new(10.5, 400.0))
-                                .color(p.t.text_secondary),
-                        ),
-                )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(reader_text_button(
-                            "A-",
-                            "Smaller text",
-                            "prefs-font-down",
-                            p,
-                            |s: &mut State| s.font_step(-0.05),
-                        ))
-                        .child(reader_text_button(
-                            "A+",
-                            "Larger text",
-                            "prefs-font-up",
-                            p,
-                            |s: &mut State| s.font_step(0.05),
-                        )),
-                ),
-        );
+        .child(typography_controls(s, p));
 
     let content = col()
         .w_full()

@@ -156,6 +156,25 @@ pub(crate) fn alignment_control(s: &State, p: Paint) -> El {
     )
 }
 
+/// The full control set shared by the reader Aa surface, Settings → Reading, and Account &
+/// sync. Labels, option sets, and keys are identical so the three surfaces cannot drift.
+pub(crate) fn typography_controls(s: &State, p: Paint) -> El {
+    col()
+        .w_full()
+        .gap(14.0)
+        .child(text_size_control(s, p))
+        .child(leading_control(s, p))
+        .child(typeface_control(s, p))
+        .child(measure_control(s, p))
+        .child(alignment_control(s, p))
+        .child(quiet_button(
+            "Reset to defaults",
+            "reader-typography-reset",
+            p,
+            |s: &mut State| s.reset_reader_typography(),
+        ))
+}
+
 /// The reader's dismissible Aa surface: an anchored panel on desktop and a bottom sheet on
 /// phones. It floats above the reader chrome and the page.
 pub(crate) fn reader_typography_panel(s: &State, p: Paint, top_h: f32) -> El {
@@ -175,22 +194,9 @@ pub(crate) fn reader_typography_panel(s: &State, p: Paint, top_h: f32) -> El {
         top_h + 8.0
     };
     let panel_h = MAX_SHEET_HEIGHT.min((p.height - top - 12.0).max(MIN_PANEL_HEIGHT));
-    let controls = col()
-        .w_full()
+    let controls = typography_controls(s, p)
         .grow(1.0)
         .min_h(0.0)
-        .gap(14.0)
-        .child(text_size_control(s, p))
-        .child(leading_control(s, p))
-        .child(typeface_control(s, p))
-        .child(measure_control(s, p))
-        .child(alignment_control(s, p))
-        .child(quiet_button(
-            "Reset to defaults",
-            "reader-typography-reset",
-            p,
-            |s: &mut State| s.reset_reader_typography(),
-        ))
         .scroll(ScrollSpec {
             stick_bottom: false,
         });

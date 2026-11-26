@@ -9,7 +9,8 @@
 - Eleven English source ports; every one also builds as a browser wasm source.
 - A Settings hub with System/Light/Dark appearance, reader text size, typeface, leading,
   measure, and alignment, plus mirrored library view/sort/filter controls.
-- Reader arrow-key scrolling, boundary-aware chrome, and touch scrolling that does not select text.
+- Reader arrow-key scrolling, boundary-aware chrome, chrome-free focus mode, a live chapter
+  percentage, and touch scrolling that does not select text.
 - Library grid/list switching, sort/filter, continue reading, and cover-cache pruning.
 - Per-chapter read state, chapter search, bulk mark-read, and source-level sort/filter/latest
   preferences.
@@ -29,9 +30,9 @@
 - Added reader arrow-key scrolling and chrome that hides on downward scroll and returns at chapter
   boundaries.
 - Kept touch panning from selecting chapter text while preserving double-tap word selection.
-- Added persisted reader typography preferences and the reader **Aa** panel, including
-  Narrow/Standard/Wide measure, Start/Justify alignment, and a bundled Literata serif with sans
-  fallback; focus mode and chapter percentage remain.
+- Completed reader typography: persisted text size, leading, measure, alignment, and a bundled
+  Literata serif with sans fallback; shared controls in the reader, Settings, and Account & sync;
+  chrome-free focus mode; and a live chapter percentage.
 - Landed most of the web performance follow-up: paragraph virtualization, memoized chapter bodies,
   paragraph-anchored progress, a worker-backed sign-in KDF, warm plugin runtimes, binary plugin
   storage, static cache rules, and a precompressed wasm boot path.
@@ -41,32 +42,7 @@
 
 ## Now
 
-### Reader typography and chrome
-
-The next daily-reading slice. Spec:
-`.scratch/reader-typography/spec.md`. Ticket 01 (persisted preferences and the **Aa** panel)
-shipped in `6fe6888`; ticket 02 (measure, alignment, and Literata serif) shipped in `2300602`.
-
-Next: `.scratch/reader-typography/issues/03-settings-and-account-surfaces.md`. Tickets 04 (focus
-mode) and 05 (chapter percentage) are also unblocked.
-
-- Persisted device-local reader preferences: typeface, leading, measure, and paragraph alignment.
-- An **Aa** panel in the reader plus the same controls in Settings and Account & sync.
-- Literata serif with sans fallback.
-- Focus mode, scroll preservation across reflow, reset-to-defaults, and a chapter progress
-  percentage.
-- Defaults that closely reproduce the current reader, with migration and safe clamping.
-
-## Next
-
-### 1. Native curated catalog publication (needs spec)
-
-Publish native entries through the default catalog URL that Discover uses. The deployed web index
-already lists all eleven sources; the native default index currently returns an empty list. The
-spec must settle cross-platform binary requirements and whether the web index remains a separate
-URL. Do not implement from the roadmap alone; grill and write the spec first.
-
-### 2. Web performance remainder (spec ready)
+### Web performance remainder
 
 Spec: `.scratch/web-performance-remainder/spec.md`.
 
@@ -78,13 +54,22 @@ Spec: `.scratch/web-performance-remainder/spec.md`.
 The cold-boot gate remains red until the Rune-side work and a fresh gate run land. A red gate stays
 red.
 
-### 3. Cover cache transport seam (spec ready)
+## Next
+
+### 1. Native curated catalog publication (needs spec)
+
+Publish native entries through the default catalog URL that Discover uses. The deployed web index
+already lists all eleven sources; the native default index currently returns an empty list. The
+spec must settle cross-platform binary requirements and whether the web index remains a separate
+URL. Do not implement from the roadmap alone; grill and write the spec first.
+
+### 2. Cover cache transport seam (spec ready)
 
 Spec: `.scratch/cover-cache-seam/spec.md`. One transport interface for native, browser, and test
 adapters; typed internal failures; late-completion guard after a cache clear; LRU tests through the
 cache interface.
 
-### 4. Web verification debt (spec ready)
+### 3. Web verification debt (spec ready)
 
 Spec: `.scratch/web-verification-debt/spec.md`.
 

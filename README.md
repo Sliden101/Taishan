@@ -11,9 +11,10 @@ Rust source plugins. Built with [Rune](https://github.com/anomalyco/rune).
 - **Local-first library and reader.** The library starts empty; browse a source, add the stories
   you want, and continue where you stopped. Sort and filter the shelf, switch between cover grid
   and compact list, search chapters, mark chapters read, change type size, typeface, leading,
-  measure, and paragraph alignment, and switch between paper and dark themes. Arrow keys scroll
-  the chapter; reading chrome slides away as you scroll, returns when you scroll up, and is always
-  visible at the start or end of a chapter.
+  measure, and paragraph alignment, and switch between paper and dark themes. Enter a chrome-free
+  focus mode from the reader. Arrow keys scroll the chapter; reading chrome slides away as you
+  scroll, returns when you scroll up, and is always visible at the start or end of a chapter. The
+  footer shows a live chapter percentage.
 - **Accounts and sync.** `taishan-sync` stores one last-write-wins progress row per story per
   account, plus shelf membership and lightweight story metadata. Signing in elsewhere restores the
   chapter, scroll offset, and shelf. Chapter lists and plugin binaries stay local and are fetched

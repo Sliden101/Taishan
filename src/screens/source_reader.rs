@@ -35,7 +35,18 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
     let live_bar = session.progress();
     let top_motion = session.chrome_top();
     let bottom_motion = session.chrome_bottom();
+    let percent = session.percent();
     let paragraph_gap = 20.0 * scale;
+    let content_top = if s.focus_mode {
+        16.0
+    } else {
+        top_h + if p.mobile { 28.0 } else { 34.0 } * scale
+    };
+    let content_bottom = if s.focus_mode {
+        16.0
+    } else {
+        bottom_h + if p.mobile { 28.0 } else { 34.0 } * scale
+    };
     let body_version = (
         reader.key.clone(),
         reader.chapter_index,
@@ -163,8 +174,8 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
             col()
                 .w_full()
                 .items_center()
-                .pt(top_h + if p.mobile { 28.0 } else { 34.0 } * scale)
-                .pb(bottom_h + if p.mobile { 28.0 } else { 34.0 } * scale)
+                .pt(content_top)
+                .pb(content_bottom)
                 .px(padding)
                 .child(body),
         );
@@ -177,12 +188,12 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
         .justify_between()
         .fill(p.paper)
         .child(if p.mobile {
-            back_icon("source-reader-back", "Story", p, |s: &mut State| {
-                s.leave_reader();
+            back_icon_tx("source-reader-back", "Story", p, |s: &mut State, tx| {
+                s.leave_reader_request(tx);
             })
         } else {
-            back_button("Story", "source-reader-back", p, |s: &mut State| {
-                s.leave_reader();
+            back_button_tx("Story", "source-reader-back", p, |s: &mut State, tx| {
+                s.leave_reader_request(tx);
             })
         })
         .child(
@@ -239,7 +250,14 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                         },
                     ));
             }
-            // Phones keep the toolbar to Aa; text size, theme, and leading live in the sheet.
+            // Phones keep the toolbar to focus and Aa; the rest lives in the sheet.
+            controls = controls.child(reader_glyph_button_tx(
+                "Enter focus mode",
+                &FOCUS,
+                "source-focus",
+                p,
+                |s: &mut State, tx| s.toggle_focus_mode(tx),
+            ));
             controls.child(
                 el().key("source-typography")
                     .role("button")
@@ -295,15 +313,33 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                                 .live_scale(&live_bar),
                         ),
                 )
-                .child(
-                    text(if s.source.loading {
-                        "Loading…".into()
-                    } else {
-                        format!("Chapter {} of {}", reader.chapter_index + 1, count)
-                    })
-                    .font(TextStyle::new(10.5, 450.0))
-                    .color(p.t.text_secondary),
-                ),
+                .child({
+                    let mut readout = row().gap(2.0).center_y().child(
+                        text(if s.source.loading {
+                            "Loading…".into()
+                        } else {
+                            format!("Chapter {} of {}", reader.chapter_index + 1, count)
+                        })
+                        .font(TextStyle::new(10.5, 450.0))
+                        .color(p.t.text_secondary),
+                    );
+                    if !s.source.loading {
+                        readout = readout
+                            .child(
+                                text(" · ")
+                                    .font(TextStyle::new(10.5, 450.0))
+                                    .color(p.t.text_secondary),
+                            )
+                            .child(
+                                text("100%")
+                                    .key("source-chapter-percent")
+                                    .font(TextStyle::new(10.5, 450.0))
+                                    .color(p.t.text_secondary)
+                                    .live_text(&percent),
+                            );
+                    }
+                    readout
+                }),
         )
         .child(chapter_nav_button(
             "Next chapter",
@@ -313,24 +349,38 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
             can_next,
             |s: &mut State| s.source_step_chapter(1),
         ));
-    let mut root = col()
-        .w_full()
-        .h_full()
-        .fill(p.paper)
-        .child(scroll)
-        .child(
-            top.absolute(0.0, 0.0)
-                .w_full()
-                .live_offset(top_motion.smooth(Spring::new(0.24, 0.0)))
-                .raise(),
-        )
-        .child(
-            bottom
-                .absolute(0.0, (p.height - bottom_h).max(0.0))
-                .w_full()
-                .live_offset(bottom_motion.smooth(Spring::new(0.24, 0.0)))
-                .raise(),
+    let mut root = col().w_full().h_full().fill(p.paper).child(scroll);
+    if s.focus_mode {
+        root = root.child(
+            reader_glyph_button_tx(
+                "Exit focus mode",
+                &EXIT_FOCUS,
+                "reader-focus-exit",
+                p,
+                |s: &mut State, tx| s.toggle_focus_mode(tx),
+            )
+            .absolute((p.width - 42.0).max(10.0), 10.0)
+            .fill(p.t.card)
+            .border(1.0, p.t.card_border)
+            .shadow(0.0, 12.0, p.t.shadow_soft)
+            .raise(),
         );
+    } else {
+        root = root
+            .child(
+                top.absolute(0.0, 0.0)
+                    .w_full()
+                    .live_offset(top_motion.smooth(Spring::new(0.24, 0.0)))
+                    .raise(),
+            )
+            .child(
+                bottom
+                    .absolute(0.0, (p.height - bottom_h).max(0.0))
+                    .w_full()
+                    .live_offset(bottom_motion.smooth(Spring::new(0.24, 0.0)))
+                    .raise(),
+            );
+    }
     if s.typography_open {
         root = root
             .child(

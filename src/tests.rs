@@ -3595,7 +3595,7 @@ fn settings_theme_and_library_controls_persist() {
         Some("http://127.0.0.1:1".into()),
     ));
     rt.state.screen = Screen::Settings;
-    rt.set_viewport((1180.0, 1000.0), 2.0);
+    rt.set_viewport((1180.0, 1600.0), 2.0);
     rt.invalidate();
     rt.frame(0.0);
 
@@ -3627,7 +3627,7 @@ fn settings_theme_and_library_controls_persist() {
     );
 
     let before = rt.state.profile.font_scale;
-    tap(&mut rt, "settings-font-up");
+    tap(&mut rt, "reader-typography-font-up");
     assert!(rt.state.profile.font_scale > before);
     drop(rt);
 
@@ -3665,6 +3665,185 @@ fn account_theme_switch_sets_an_explicit_mode() {
     tap(&mut rt, "prefs-theme");
     assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Dark);
     assert!(rt.state.profile.dark);
+}
+
+#[test]
+fn settings_and_account_share_reader_typography_values() {
+    let dir = TempDir::new("settings-account-typography");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    state.profile.set_theme_mode(ThemeMode::Light);
+    state.profile.progress.insert(
+        source_key("fixture", "/one"),
+        Progress::first(Place::new(3, 0.25, 7), None),
+    );
+    let mut rt = runtime(state);
+    rt.set_viewport((1180.0, 1500.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    tap(&mut rt, "source-typography");
+    tap(&mut rt, "reader-typography-leading-relaxed");
+    tap(&mut rt, "reader-typography-typeface-serif");
+    tap(&mut rt, "reader-typography-measure-wide");
+    tap(&mut rt, "reader-typography-alignment-justify");
+
+    rt.state.screen = Screen::Settings;
+    rt.invalidate();
+    rt.frame(0.0);
+    let tree = rt.accessibility_json();
+    for key in [
+        "reader-typography-leading-relaxed",
+        "reader-typography-typeface-serif",
+        "reader-typography-measure-wide",
+        "reader-typography-alignment-justify",
+    ] {
+        assert!(
+            has_a11y_state(
+                a11y_node(&tree, key).unwrap_or_else(|| panic!("settings exposes {key}")),
+                "checked"
+            ),
+            "Settings shows the reader value for {key}"
+        );
+    }
+    assert_eq!(
+        a11y_node(&tree, "reader-typography-font-up").expect("settings text size")["name"],
+        "Larger text"
+    );
+
+    tap(&mut rt, "reader-typography-measure-narrow");
+    rt.state.screen = Screen::Account;
+    rt.invalidate();
+    rt.frame(0.0);
+    let tree = rt.accessibility_json();
+    assert!(has_a11y_state(
+        a11y_node(&tree, "reader-typography-measure-narrow").expect("account measure"),
+        "checked"
+    ));
+    tap(&mut rt, "reader-typography-typeface-sans");
+    tap(&mut rt, "reader-typography-measure-wide");
+    assert_eq!(
+        rt.state.profile.reader_prefs.typeface,
+        crate::reader_prefs::Typeface::Sans
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.measure,
+        crate::reader_prefs::Measure::Wide
+    );
+
+    rt.state.screen = Screen::SourceReader;
+    rt.set_viewport((1180.0, 780.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        (rt.presented("reader-body-column").expect("reader body").0[2] - 760.0).abs() < 0.75,
+        "the Account change drives the next reader view"
+    );
+
+    rt.state.screen = Screen::Settings;
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "reader-typography-reset");
+    assert_eq!(
+        rt.state.profile.reader_prefs,
+        crate::reader_prefs::ReaderPrefs::default()
+    );
+    assert_eq!(rt.state.profile.font_scale, 1.0);
+    assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Light);
+    assert_eq!(
+        rt.state
+            .profile
+            .progress
+            .get(&source_key("fixture", "/one"))
+            .expect("progress")
+            .place()
+            .offset(),
+        0.25
+    );
+
+    rt.state.screen = Screen::Account;
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "reader-typography-typeface-serif");
+    let (account_scroll, _) = rt.presented("account-scroll").expect("account scroll");
+    rt.wheel(
+        account_scroll[0] + account_scroll[2] / 2.0,
+        account_scroll[1] + account_scroll[3] / 2.0,
+        -2000.0,
+    );
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    tap(&mut rt, "reader-typography-reset");
+    assert_eq!(
+        rt.state.profile.reader_prefs,
+        crate::reader_prefs::ReaderPrefs::default(),
+        "Account reset restores the same defaults"
+    );
+    assert_eq!(rt.state.profile.font_scale, 1.0);
+    assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Light);
+}
+
+#[test]
+fn settings_typography_controls_fit_phone_and_desktop_widths() {
+    let dir = TempDir::new("settings-account-phone");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.set_viewport((390.0, 844.0), 2.0);
+    rt.state.screen = Screen::Settings;
+    rt.invalidate();
+    rt.frame(0.0);
+    for key in [
+        "reader-typography-font-down",
+        "reader-typography-leading-standard",
+        "reader-typography-typeface-serif",
+        "reader-typography-measure-wide",
+        "reader-typography-alignment-justify",
+        "reader-typography-reset",
+    ] {
+        let (rect, _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} is present"));
+        assert!(
+            rect[0] >= -0.5 && rect[0] + rect[2] <= 390.5,
+            "{key} fits the phone width: {rect:?}"
+        );
+    }
+
+    rt.state.screen = Screen::Account;
+    rt.invalidate();
+    rt.frame(0.0);
+    for key in [
+        "reader-typography-typeface-serif",
+        "reader-typography-measure-wide",
+        "reader-typography-alignment-justify",
+        "reader-typography-reset",
+    ] {
+        let (rect, _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} is present"));
+        assert!(
+            rect[0] >= -0.5 && rect[0] + rect[2] <= 390.5,
+            "{key} fits the phone width: {rect:?}"
+        );
+    }
+
+    rt.set_viewport((1180.0, 1000.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    for key in [
+        "reader-typography-typeface-serif",
+        "reader-typography-measure-wide",
+        "reader-typography-alignment-justify",
+        "reader-typography-reset",
+    ] {
+        let (rect, _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} is present"));
+        assert!(
+            rect[0] >= -0.5 && rect[0] + rect[2] <= 1180.5,
+            "{key} fits the desktop width: {rect:?}"
+        );
+    }
 }
 
 #[test]
@@ -4787,6 +4966,322 @@ fn reader_typography_panel_fits_a_phone_and_exposes_state() {
         Screen::SourceReader,
         "Escape keeps reading"
     );
+}
+
+#[test]
+fn reader_shows_live_chapter_percentage() {
+    let dir = TempDir::new("reader-percent");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let mut rt = runtime(state);
+    rt.set_viewport((900.0, 600.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(
+        keyed_text(&rt, "source-chapter-percent").as_deref(),
+        Some("0%"),
+        "the chapter starts at zero"
+    );
+
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        -80_000.0,
+    );
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        300.0,
+    );
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let mid_offset = rt.state.reader.offset();
+    let mid = keyed_text(&rt, "source-chapter-percent").expect("mid percentage");
+    let mid_value: u32 = mid
+        .trim_end_matches('%')
+        .parse()
+        .expect("numeric percentage");
+    assert!(
+        (5..95).contains(&mid_value),
+        "mid-chapter percentage is bounded: {mid}"
+    );
+    assert!(
+        (mid_value as f32 - mid_offset * 100.0).abs() <= 1.0,
+        "percentage follows the saved fraction: {mid} vs {mid_offset}"
+    );
+
+    tap(&mut rt, "source-typography");
+    tap(&mut rt, "reader-typography-leading-relaxed");
+    tap(&mut rt, "reader-typography-measure-wide");
+    tap(&mut rt, "reader-typography-close");
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    let after = keyed_text(&rt, "source-chapter-percent").expect("percentage after reflow");
+    let after_value: u32 = after
+        .trim_end_matches('%')
+        .parse()
+        .expect("numeric percentage");
+    assert!(
+        after_value.abs_diff(mid_value) <= 3,
+        "reflow keeps the percentage near the preserved place: {mid} -> {after}"
+    );
+    assert!(
+        (1..100).contains(&after_value),
+        "reflow does not jump to an edge: {after}"
+    );
+
+    for _ in 0..20 {
+        rt.wheel(
+            scroll[0] + scroll[2] / 2.0,
+            scroll[1] + scroll[3] / 2.0,
+            -200_000.0,
+        );
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        keyed_text(&rt, "source-chapter-percent").as_deref(),
+        Some("100%"),
+        "the chapter ends at one hundred"
+    );
+}
+
+#[test]
+fn reader_chapter_percent_fits_phone_and_desktop() {
+    let dir = TempDir::new("reader-percent-layout");
+    let mut phone_state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut phone_state);
+    let mut phone = runtime(phone_state);
+    phone.set_viewport((390.0, 844.0), 2.0);
+    for _ in 0..8 {
+        phone.frame(1.0 / 120.0);
+    }
+    let (rect, _) = phone
+        .presented("source-chapter-percent")
+        .expect("phone percentage");
+    assert!(rect[0] >= 0.0 && rect[0] + rect[2] <= 390.0);
+    drop(phone);
+
+    let mut desktop_state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut desktop_state);
+    let mut desktop = runtime(desktop_state);
+    desktop.set_viewport((1180.0, 780.0), 2.0);
+    desktop.invalidate();
+    desktop.frame(0.0);
+    let (rect, _) = desktop
+        .presented("source-chapter-percent")
+        .expect("desktop percentage");
+    assert!(rect[0] >= 0.0 && rect[0] + rect[2] <= 1180.0);
+}
+
+#[test]
+fn reader_focus_mode_hides_chrome_and_preserves_the_place() {
+    let dir = TempDir::new("reader-focus");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    state.profile.reader_prefs = crate::reader_prefs::ReaderPrefs {
+        typeface: crate::reader_prefs::Typeface::Serif,
+        line_height: crate::reader_prefs::LineHeight::Relaxed,
+        measure: crate::reader_prefs::Measure::Wide,
+        alignment: crate::reader_prefs::Alignment::Justify,
+    };
+    let mut rt = runtime(state);
+    rt.set_viewport((1180.0, 780.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        -80_000.0,
+    );
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        300.0,
+    );
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let before = rt.state.reader.offset();
+    assert!(
+        (0.05..0.95).contains(&before),
+        "scrolled into the chapter: {before}"
+    );
+    let chapter = keyed_text(&rt, "reader-chapter-title").expect("chapter title");
+    let prefs = rt.state.profile.reader_prefs;
+
+    tap(&mut rt, "source-focus");
+    assert!(rt.state.focus_mode, "focus mode is on");
+    assert!(
+        rt.find("source-reader-back").is_none(),
+        "top chrome is hidden"
+    );
+    assert!(
+        rt.find("source-progress-track").is_none(),
+        "bottom chrome is hidden"
+    );
+    assert!(
+        rt.find("reader-focus-exit").is_some(),
+        "exit control remains"
+    );
+    assert!(
+        rt.presented("reader-paragraphs").is_some(),
+        "chapter remains visible"
+    );
+    assert_eq!(
+        keyed_text(&rt, "reader-chapter-title").as_deref(),
+        Some(chapter.as_str())
+    );
+    assert_eq!(rt.state.profile.reader_prefs, prefs);
+    assert!(
+        (rt.state.reader.offset() - before).abs() < 0.03,
+        "focus keeps the place: {before} -> {}",
+        rt.state.reader.offset()
+    );
+
+    tap(&mut rt, "reader-focus-exit");
+    assert!(!rt.state.focus_mode, "exit control leaves focus");
+    assert!(
+        rt.find("source-reader-back").is_some(),
+        "top chrome returns"
+    );
+    assert!(
+        rt.find("source-progress-track").is_some(),
+        "bottom chrome returns"
+    );
+    assert!(
+        (rt.state.reader.offset() - before).abs() < 0.03,
+        "exiting focus keeps the place"
+    );
+}
+
+#[test]
+fn reader_exiting_focus_reveals_the_chrome_after_scroll() {
+    let dir = TempDir::new("reader-focus-reveal");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader_long(&mut state);
+    let mut rt = runtime(state);
+    rt.set_viewport((900.0, 600.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "source-focus");
+    assert!(rt.state.focus_mode);
+    let (scroll, _) = rt
+        .presented("source-reader-scroll-3")
+        .expect("reader scroll");
+    rt.wheel(
+        scroll[0] + scroll[2] / 2.0,
+        scroll[1] + scroll[3] / 2.0,
+        -4_000.0,
+    );
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    tap(&mut rt, "reader-focus-exit");
+    assert!(!rt.state.focus_mode);
+    let (back, _) = rt
+        .presented("source-reader-back")
+        .expect("back after focus");
+    assert!(
+        back[1] >= -0.5,
+        "exiting focus reveals the top chrome: {back:?}"
+    );
+}
+
+#[test]
+fn reader_focus_escape_exits_before_leaving_the_reader() {
+    let dir = TempDir::new("reader-focus-escape");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let mut rt = runtime(state);
+    rt.set_viewport((1180.0, 780.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    tap(&mut rt, "source-focus");
+    assert!(rt.state.focus_mode);
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert!(!rt.state.focus_mode, "Escape leaves focus first");
+    assert_eq!(
+        rt.state.screen,
+        Screen::SourceReader,
+        "the reader stays open"
+    );
+    assert!(rt.find("source-reader-back").is_some());
+
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.screen,
+        Screen::SourceNovel,
+        "the next Escape leaves"
+    );
+    assert!(!rt.state.focus_mode, "leaving the reader ends focus");
+}
+
+#[test]
+fn reader_focus_control_fits_phone_and_desktop_and_is_transient() {
+    let dir = TempDir::new("reader-focus-layout");
+    let mut phone_state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut phone_state);
+    let mut phone = runtime(phone_state);
+    phone.set_viewport((390.0, 844.0), 2.0);
+    for _ in 0..8 {
+        phone.frame(1.0 / 120.0);
+    }
+    let (control, _) = phone.presented("source-focus").expect("focus control");
+    assert!(control[0] >= 0.0 && control[0] + control[2] <= 390.0);
+    let tree = phone.accessibility_json();
+    assert_eq!(
+        a11y_node(&tree, "source-focus").expect("focus label")["name"],
+        "Enter focus mode"
+    );
+    tap(&mut phone, "source-focus");
+    let tree = phone.accessibility_json();
+    assert_eq!(
+        a11y_node(&tree, "reader-focus-exit").expect("exit label")["name"],
+        "Exit focus mode"
+    );
+    let (exit, _) = phone.presented("reader-focus-exit").expect("exit control");
+    assert!(exit[0] >= 0.0 && exit[0] + exit[2] <= 390.0);
+    assert!(exit[1] >= 0.0 && exit[1] + exit[3] <= 844.0);
+    drop(phone);
+
+    let mut desktop_state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut desktop_state);
+    let mut desktop = runtime(desktop_state);
+    desktop.set_viewport((1180.0, 780.0), 2.0);
+    desktop.invalidate();
+    desktop.frame(0.0);
+    let (control, _) = desktop.presented("source-focus").expect("focus control");
+    assert!(control[0] >= 0.0 && control[0] + control[2] <= 1180.0);
+    tap(&mut desktop, "source-focus");
+    assert!(desktop.state.focus_mode);
+    drop(desktop);
+
+    let mut reopened = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut reopened);
+    assert!(!reopened.focus_mode, "focus mode is not persisted");
 }
 
 #[test]

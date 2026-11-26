@@ -368,6 +368,8 @@ pub struct State {
     mobile: Cell<bool>,
     /// Whether the reader's typography surface is open. Transient reader UI state.
     pub(crate) typography_open: bool,
+    /// Whether the reader is in transient focus mode. Not persisted.
+    pub(crate) focus_mode: bool,
     source: SourceSession,
 }
 
@@ -433,6 +435,7 @@ impl State {
             covers: RefCell::new(CoverCache::default()),
             mobile: Cell::new(false),
             typography_open: false,
+            focus_mode: false,
             source: SourceSession::new(plugins_dir),
         };
         state
@@ -649,6 +652,7 @@ impl State {
             self.persist();
         }
         self.typography_open = false;
+        self.focus_mode = false;
         self.source.reader = None;
         self.screen = Screen::SourceNovel;
         self.request_sync();
@@ -1374,6 +1378,27 @@ impl State {
         }
     }
 
+    fn toggle_focus_mode(&mut self, tx: &mut Tx) {
+        if self.screen != Screen::SourceReader {
+            return;
+        }
+        self.reader.preserve_place();
+        self.typography_open = false;
+        self.focus_mode = !self.focus_mode;
+        if !self.focus_mode {
+            self.reader.reveal_chrome();
+        }
+        tx.toggle_full_screen();
+    }
+
+    /// Leave the reader, returning the native window from focus full screen first when needed.
+    fn leave_reader_request(&mut self, tx: &mut Tx) {
+        if self.focus_mode {
+            tx.toggle_full_screen();
+        }
+        self.leave_reader();
+    }
+
     fn set_theme_mode(&mut self, mode: ThemeMode) {
         if self.profile.theme_mode() != mode || !self.profile.theme_set {
             self.profile.set_theme_mode(mode);
@@ -1550,8 +1575,12 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 s.typography_open = false;
                 true
             }
+            Screen::SourceReader if s.focus_mode => {
+                s.toggle_focus_mode(tx);
+                true
+            }
             Screen::SourceReader => {
-                s.leave_reader();
+                s.leave_reader_request(tx);
                 true
             }
             Screen::SourceNovel => {

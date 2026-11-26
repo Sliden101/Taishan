@@ -55,35 +55,7 @@ fn appearance_card(s: &State, p: Paint) -> El {
 }
 
 fn reading_card(s: &State, p: Paint) -> El {
-    card_section(
-        p,
-        "Reading",
-        setting_block(
-            "Text size",
-            format!(
-                "{:.0}% of the reader's base size.",
-                s.profile.font_scale * 100.0
-            ),
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(reader_text_button(
-                    "A-",
-                    "Smaller text",
-                    "settings-font-down",
-                    p,
-                    |s: &mut State| s.font_step(-0.05),
-                ))
-                .child(reader_text_button(
-                    "A+",
-                    "Larger text",
-                    "settings-font-up",
-                    p,
-                    |s: &mut State| s.font_step(0.05),
-                )),
-            p,
-        ),
-    )
+    card_section(p, "Reading", typography_controls(s, p))
 }
 
 fn library_card(s: &State, p: Paint) -> El {
