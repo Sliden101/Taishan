@@ -7,8 +7,8 @@
 - Curated source index and one-link source installs. The deployed web index lists all eleven
   bundled sources; the native default curated index is still empty pending publication.
 - Eleven English source ports; every one also builds as a browser wasm source.
-- A Settings hub with System/Light/Dark appearance, reader text size, and mirrored library
-  view/sort/filter controls.
+- A Settings hub with System/Light/Dark appearance, reader text size, typeface, leading,
+  measure, and alignment, plus mirrored library view/sort/filter controls.
 - Reader arrow-key scrolling, boundary-aware chrome, and touch scrolling that does not select text.
 - Library grid/list switching, sort/filter, continue reading, and cover-cache pruning.
 - Per-chapter read state, chapter search, bulk mark-read, and source-level sort/filter/latest
@@ -29,8 +29,9 @@
 - Added reader arrow-key scrolling and chrome that hides on downward scroll and returns at chapter
   boundaries.
 - Kept touch panning from selecting chapter text while preserving double-tap word selection.
-- Added persisted reader typography preferences and the reader **Aa** panel; measure, alignment,
-  serif, focus mode, and chapter percentage remain.
+- Added persisted reader typography preferences and the reader **Aa** panel, including
+  Narrow/Standard/Wide measure, Start/Justify alignment, and a bundled Literata serif with sans
+  fallback; focus mode and chapter percentage remain.
 - Landed most of the web performance follow-up: paragraph virtualization, memoized chapter bodies,
   paragraph-anchored progress, a worker-backed sign-in KDF, warm plugin runtimes, binary plugin
   storage, static cache rules, and a precompressed wasm boot path.
@@ -44,11 +45,10 @@
 
 The next daily-reading slice. Spec:
 `.scratch/reader-typography/spec.md`. Ticket 01 (persisted preferences and the **Aa** panel)
-shipped in `6fe6888`.
+shipped in `6fe6888`; ticket 02 (measure, alignment, and Literata serif) shipped in `2300602`.
 
-Next: `.scratch/reader-typography/issues/02-measure-alignment-and-serif.md`. Tickets 04 (focus
-mode) and 05 (chapter percentage) are also unblocked; ticket 03 (Settings and Account surfaces)
-waits on 02.
+Next: `.scratch/reader-typography/issues/03-settings-and-account-surfaces.md`. Tickets 04 (focus
+mode) and 05 (chapter percentage) are also unblocked.
 
 - Persisted device-local reader preferences: typeface, leading, measure, and paragraph alignment.
 - An **Aa** panel in the reader plus the same controls in Settings and Account & sync.
