@@ -101,7 +101,7 @@ Spec: `.scratch/web-verification-debt/spec.md`.
 
 ## Research
 
-Reader and settings research is complete enough for the reader-typography slice. Native catalog
-publication and local backup/export need grilling before they get specs. Rune web performance work
-needs measurements from the current gate before choosing the next payload or GPU cut. Tracking
-services, notifications, and downloads remain research targets.
+Reader typography and chrome is complete. Native catalog publication and local backup/export need
+grilling before they get specs. Rune web performance work needs measurements from the current gate
+before choosing the next payload or GPU cut. Tracking services, notifications, and downloads remain
+research targets.
