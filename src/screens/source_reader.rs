@@ -19,6 +19,9 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
     let scale = s.profile.font_scale;
     let prefs = s.profile.reader_prefs;
     let leading = prefs.line_height.multiplier();
+    let family = prefs.typeface.family();
+    let padding = prefs.measure.padding(p.mobile);
+    let page_w = prefs.measure.column_width(p.width, p.mobile);
     let count = s
         .source
         .novel
@@ -32,17 +35,15 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
     let live_bar = session.progress();
     let top_motion = session.chrome_top();
     let bottom_motion = session.chrome_bottom();
-    let page_w = if p.mobile {
-        (p.width - 40.0).max(260.0)
-    } else {
-        700.0
-    };
     let paragraph_gap = 20.0 * scale;
     let body_version = (
         reader.key.clone(),
         reader.chapter_index,
         scale.to_bits(),
         prefs.line_height,
+        prefs.measure,
+        prefs.alignment,
+        prefs.typeface,
         p.dark,
         page_w.to_bits(),
     );
@@ -74,25 +75,27 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                         };
                         let para = reader.paragraph(i).to_string();
                         let text_key = format!("{}-text-{i}", reader.key);
-                        col().w_full().pb(paragraph_gap).child(
-                            text(para)
-                                .key(text_key)
-                                .font(if i == 0 {
-                                    body_font_at(19.0 * scale, 450.0, leading)
-                                } else {
-                                    body_font(scale, leading)
-                                })
-                                .color(if i == 0 {
-                                    p.t.text
-                                } else if p.dark {
-                                    oklch(0.88, 0.004, 72.0)
-                                } else {
-                                    oklch(0.30, 0.007, 70.0)
-                                })
-                                .w_full()
-                                .wrap()
-                                .selectable(true),
-                        )
+                        let mut body = text(para)
+                            .key(text_key)
+                            .font(if i == 0 {
+                                body_font_at_for(19.0 * scale, 450.0, leading, family)
+                            } else {
+                                body_font_for(scale, leading, family)
+                            })
+                            .color(if i == 0 {
+                                p.t.text
+                            } else if p.dark {
+                                oklch(0.88, 0.004, 72.0)
+                            } else {
+                                oklch(0.30, 0.007, 70.0)
+                            })
+                            .w_full()
+                            .wrap()
+                            .selectable(true);
+                        if prefs.alignment.justifies() {
+                            body = body.justify();
+                        }
+                        col().w_full().pb(paragraph_gap).child(body)
                     },
                 )
                 .on_visible_rows(|s: &mut State, range| {
@@ -112,7 +115,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                 .child(
                     text(reader.chapter_title.clone())
                         .key("reader-chapter-title")
-                        .font(title_font(30.0 * scale))
+                        .font(title_font_for(30.0 * scale, family))
                         .color(p.t.text)
                         .wrap()
                         .w_full(),
@@ -162,7 +165,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                 .items_center()
                 .pt(top_h + if p.mobile { 28.0 } else { 34.0 } * scale)
                 .pb(bottom_h + if p.mobile { 28.0 } else { 34.0 } * scale)
-                .px(if p.mobile { 20.0 } else { 28.0 })
+                .px(padding)
                 .child(body),
         );
     let top = row()

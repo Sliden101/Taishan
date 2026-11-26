@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Subset the late Inter faces copied beside the web app.
+"""Subset the reader faces copied beside the web app.
 
 Rune does not read WOFF2, so the build keeps TTF and drops glyphs the UI never draws.
-Latin, Greek, Cyrillic, Vietnamese and the punctuation/symbol ranges the app uses stay.
+Latin, Greek, Cyrillic, Vietnamese and the punctuation/symbol ranges the app uses stay. This
+covers Inter's late UI faces and the Literata serif fetched after the first frame.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ def main() -> None:
         print("pyftsubset not found; keeping full web fonts", file=sys.stderr)
         return
     out = Path(sys.argv[1])
-    for font in sorted(out.glob("Inter-*.ttf")):
+    for font in sorted(list(out.glob("Inter-*.ttf")) + list(out.glob("Literata*.ttf"))):
         tmp = font.with_name(font.name + ".subset")
         subprocess.run(
             [

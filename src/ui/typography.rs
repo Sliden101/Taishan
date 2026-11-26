@@ -6,10 +6,11 @@ use super::forms::*;
 use super::icons::*;
 use super::theme::*;
 use crate::prelude::*;
-use crate::reader_prefs::LineHeight;
+use crate::reader_prefs::{Alignment, LineHeight, Measure, Typeface};
 
 const PANEL_WIDTH: f32 = 316.0;
-const SHEET_HEIGHT: f32 = 286.0;
+const MAX_SHEET_HEIGHT: f32 = 500.0;
+const MIN_PANEL_HEIGHT: f32 = 240.0;
 
 pub(crate) fn text_size_control(s: &State, p: Paint) -> El {
     col()
@@ -55,38 +56,104 @@ pub(crate) fn text_size_control(s: &State, p: Paint) -> El {
         )
 }
 
-pub(crate) fn leading_control(s: &State, p: Paint) -> El {
-    let options = [
-        (
-            "Compact",
-            "reader-typography-leading-compact",
-            LineHeight::Compact,
-        ),
-        (
-            "Standard",
-            "reader-typography-leading-standard",
-            LineHeight::Standard,
-        ),
-        (
-            "Relaxed",
-            "reader-typography-leading-relaxed",
-            LineHeight::Relaxed,
-        ),
-    ];
+fn choice_control<T: Copy + PartialEq + 'static>(
+    label: &'static str,
+    options: &[(&'static str, &'static str, T)],
+    selected: T,
+    p: Paint,
+    on: fn(&mut State, T),
+) -> El {
     col()
         .w_full()
         .gap(7.0)
         .child(
-            text("Leading")
+            text(label)
                 .font(TextStyle::new(12.5, 550.0))
                 .color(p.t.text),
         )
-        .child(segmented(
-            &options,
-            s.profile.reader_prefs.line_height,
-            p,
-            |s, line_height| s.set_line_height(line_height),
-        ))
+        .child(segmented(options, selected, p, on))
+}
+
+pub(crate) fn leading_control(s: &State, p: Paint) -> El {
+    choice_control(
+        "Leading",
+        &[
+            (
+                "Compact",
+                "reader-typography-leading-compact",
+                LineHeight::Compact,
+            ),
+            (
+                "Standard",
+                "reader-typography-leading-standard",
+                LineHeight::Standard,
+            ),
+            (
+                "Relaxed",
+                "reader-typography-leading-relaxed",
+                LineHeight::Relaxed,
+            ),
+        ],
+        s.profile.reader_prefs.line_height,
+        p,
+        |s, line_height| s.set_line_height(line_height),
+    )
+}
+
+pub(crate) fn typeface_control(s: &State, p: Paint) -> El {
+    choice_control(
+        "Typeface",
+        &[
+            ("Sans", "reader-typography-typeface-sans", Typeface::Sans),
+            ("Serif", "reader-typography-typeface-serif", Typeface::Serif),
+        ],
+        s.profile.reader_prefs.typeface,
+        p,
+        |s, typeface| s.set_typeface(typeface),
+    )
+}
+
+pub(crate) fn measure_control(s: &State, p: Paint) -> El {
+    choice_control(
+        "Measure",
+        &[
+            (
+                "Narrow",
+                "reader-typography-measure-narrow",
+                Measure::Narrow,
+            ),
+            (
+                "Standard",
+                "reader-typography-measure-standard",
+                Measure::Standard,
+            ),
+            ("Wide", "reader-typography-measure-wide", Measure::Wide),
+        ],
+        s.profile.reader_prefs.measure,
+        p,
+        |s, measure| s.set_measure(measure),
+    )
+}
+
+pub(crate) fn alignment_control(s: &State, p: Paint) -> El {
+    choice_control(
+        "Alignment",
+        &[
+            (
+                "Start",
+                "reader-typography-alignment-start",
+                Alignment::Start,
+            ),
+            (
+                "Justify",
+                "reader-typography-alignment-justify",
+                Alignment::Justify,
+            ),
+        ],
+        s.profile.reader_prefs.alignment,
+        p,
+        |s, alignment| s.set_alignment(alignment),
+    )
 }
 
 /// The reader's dismissible Aa surface: an anchored panel on desktop and a bottom sheet on
@@ -103,16 +170,37 @@ pub(crate) fn reader_typography_panel(s: &State, p: Paint, top_h: f32) -> El {
         (p.width - width - 20.0).max(12.0)
     };
     let top = if p.mobile {
-        (p.height - SHEET_HEIGHT - 12.0).max(top_h + 8.0)
+        (p.height - MAX_SHEET_HEIGHT - 12.0).max(top_h + 8.0)
     } else {
         top_h + 8.0
     };
-    let mut panel = col()
+    let panel_h = MAX_SHEET_HEIGHT.min((p.height - top - 12.0).max(MIN_PANEL_HEIGHT));
+    let controls = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(14.0)
+        .child(text_size_control(s, p))
+        .child(leading_control(s, p))
+        .child(typeface_control(s, p))
+        .child(measure_control(s, p))
+        .child(alignment_control(s, p))
+        .child(quiet_button(
+            "Reset to defaults",
+            "reader-typography-reset",
+            p,
+            |s: &mut State| s.reset_reader_typography(),
+        ))
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    col()
         .key("reader-typography-panel")
         .role("dialog")
         .label("Typography")
         .absolute(left, top)
         .w(width)
+        .h(panel_h)
         .padding(16.0)
         .gap(14.0)
         .radius(radius::LG)
@@ -139,18 +227,7 @@ pub(crate) fn reader_typography_panel(s: &State, p: Paint, top_h: f32) -> El {
                     |s: &mut State| s.typography_open = false,
                 )),
         )
-        .child(text_size_control(s, p))
-        .child(leading_control(s, p))
-        .child(quiet_button(
-            "Reset to defaults",
-            "reader-typography-reset",
-            p,
-            |s: &mut State| s.reset_reader_typography(),
-        ));
-    if p.mobile {
-        panel = panel.h(SHEET_HEIGHT);
-    }
-    panel
+        .child(controls)
 }
 
 fn size_step_button(visible: &str, label: &str, key: &str, p: Paint, on: fn(&mut State)) -> El {

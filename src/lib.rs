@@ -8,6 +8,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod catalog;
 mod covers;
+mod fonts;
 pub mod net;
 pub mod plugins;
 mod prelude;
@@ -49,7 +50,7 @@ use crate::plugins::{
 };
 use crate::progress::ago;
 use crate::reader::ReaderSession;
-use crate::reader_prefs::{LineHeight, ReaderPrefs};
+use crate::reader_prefs::{Alignment, LineHeight, Measure, ReaderPrefs, Typeface};
 use crate::reading::{ChapterTotal, Place, Progress, ReadingState};
 use crate::screens::{auth_screen, shell, source_reader};
 use crate::shelf::{ShelfEntry, ShelfRow};
@@ -1334,16 +1335,34 @@ impl State {
         }
     }
 
-    fn set_line_height(&mut self, line_height: LineHeight) {
-        if self.profile.reader_prefs.line_height != line_height {
+    fn change_reader_prefs(&mut self, change: impl FnOnce(&mut ReaderPrefs)) {
+        let mut prefs = self.profile.reader_prefs;
+        change(&mut prefs);
+        if self.profile.reader_prefs != prefs {
             self.reader.preserve_place();
-            self.profile.reader_prefs.line_height = line_height;
+            self.profile.reader_prefs = prefs;
             self.persist();
         }
     }
 
-    /// Return text size and leading to the page a fresh profile gets. Theme, progress, shelf
-    /// membership, and sync state are untouched.
+    fn set_line_height(&mut self, line_height: LineHeight) {
+        self.change_reader_prefs(|prefs| prefs.line_height = line_height);
+    }
+
+    fn set_typeface(&mut self, typeface: Typeface) {
+        self.change_reader_prefs(|prefs| prefs.typeface = typeface);
+    }
+
+    fn set_measure(&mut self, measure: Measure) {
+        self.change_reader_prefs(|prefs| prefs.measure = measure);
+    }
+
+    fn set_alignment(&mut self, alignment: Alignment) {
+        self.change_reader_prefs(|prefs| prefs.alignment = alignment);
+    }
+
+    /// Return text size, leading, typeface, measure, and alignment to the page a fresh profile
+    /// gets. Theme, progress, shelf membership, and sync state are untouched.
     fn reset_reader_typography(&mut self) {
         if self.profile.reader_prefs != ReaderPrefs::default()
             || (self.profile.font_scale - 1.0).abs() > f32::EPSILON
@@ -2002,13 +2021,15 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
 pub fn start_web() {
     console_error_panic_hook::set_once();
     rune::task::start_runners();
-    rune::run(spec());
+    rune::App::new(spec()).font_url_later("Literata.ttf").run();
 }
 
 pub fn spec() -> AppSpec<State> {
     AppSpec {
         min_size: Some((360.0, 560.0)),
         scenes: scenes(),
+        fonts: fonts::FONTS,
+        families: fonts::FAMILIES,
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

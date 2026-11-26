@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#151515">
-  <link rel="modulepreload" href="./app.js?v=5e6a1a791c55">
-  <link rel="preload" href="./app_bg.36d3b5d46376f0dd.wasm.br" as="fetch" type="application/wasm" data-wasm-bytes="3867818" data-wasm-decoded-bytes="9619494" crossorigin="anonymous">
+  <link rel="modulepreload" href="./app.js?v=cd3249f104d6">
+  <link rel="preload" href="./app_bg.c08cb3da427f990b.wasm.br" as="fetch" type="application/wasm" data-wasm-bytes="3876218" data-wasm-decoded-bytes="9660297" crossorigin="anonymous">
   <link rel="preconnect" href="https://taishan-sync.barei.cc" crossorigin>
   <title>Taishan — web serial reader</title>
   <style>
@@ -122,7 +122,7 @@ window.TAISHAN_CONFIG = {
     } else {
       document.addEventListener('runepresent', () => { boot.hidden = true; }, { once: true });
       try {
-        const modulePromise = import('./app.js?v=5e6a1a791c55');
+        const modulePromise = import('./app.js?v=cd3249f104d6');
         const wasmLink = document.querySelector(
           'link[rel="preload"][as="fetch"][type="application/wasm"]',
         );

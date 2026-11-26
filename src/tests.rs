@@ -35,7 +35,42 @@ impl Drop for TempDir {
 }
 
 fn runtime(state: State) -> Runtime<State> {
-    let mut rt = Runtime::new(
+    runtime_with(
+        state,
+        view,
+        rune::text::TextSystem::new(crate::fonts::FONTS, crate::fonts::FAMILIES),
+    )
+}
+
+thread_local! {
+    static LAST_SELECTION: std::cell::RefCell<Vec<[f32; 4]>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn recording_view(s: &State, cx: &mut Cx<State>) -> El {
+    let el = view(s, cx);
+    LAST_SELECTION.with(|rects| *rects.borrow_mut() = cx.selection_rects());
+    el
+}
+
+fn runtime_recording(state: State) -> Runtime<State> {
+    runtime_with(
+        state,
+        recording_view,
+        rune::text::TextSystem::new(crate::fonts::FONTS, crate::fonts::FAMILIES),
+    )
+}
+
+fn runtime_recording_with_text(state: State, text: rune::text::TextSystem) -> Runtime<State> {
+    runtime_with(state, recording_view, text)
+}
+
+fn runtime_with(
+    state: State,
+    view: fn(&State, &mut Cx<State>) -> El,
+    text: rune::text::TextSystem,
+) -> Runtime<State> {
+    let mut rt = Runtime::with_text(
         state,
         view,
         (1180.0, 780.0),
@@ -43,11 +78,24 @@ fn runtime(state: State) -> Runtime<State> {
             system_dark: true,
             scale: 2.0,
         },
+        text,
     );
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
     rt.frame(0.0);
     rt
+}
+
+fn selection_rects(rt: &mut Runtime<State>) -> Vec<[f32; 4]> {
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(0.0);
+    LAST_SELECTION.with(|rects| rects.borrow().clone())
 }
 
 fn tap(rt: &mut Runtime<State>, key: &str) {
@@ -4341,6 +4389,14 @@ fn reader_typography_defaults_and_leading_reflow_live() {
         a11y_node(&tree, "reader-typography-font-down").expect("smaller text")["name"],
         "Smaller text"
     );
+    for key in [
+        "reader-typography-typeface-sans",
+        "reader-typography-measure-standard",
+        "reader-typography-alignment-start",
+    ] {
+        let node = a11y_node(&tree, key).unwrap_or_else(|| panic!("{key} is exposed"));
+        assert!(has_a11y_state(node, "checked"), "{key} is the default");
+    }
 
     tap(&mut rt, "reader-typography-leading-compact");
     for _ in 0..20 {
@@ -4399,12 +4455,12 @@ fn reader_typography_defaults_and_leading_reflow_live() {
 fn reader_typography_survives_restart_and_reset_keeps_reading_state() {
     let dir = TempDir::new("reader-typography-restart");
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    let key = source_key("fixture", "/one");
+    state
+        .profile
+        .progress
+        .insert(key.clone(), Progress::first(Place::new(3, 0.42, 77), None));
     scene_source_reader(&mut state);
-    let key = state.source.reader.as_ref().unwrap().key.clone();
-    state.profile.progress.insert(
-        key.clone(),
-        Progress::first(Place::new(3, 0.42, 77), Some(Anchor { paragraph: 1 })),
-    );
     state.profile.set_theme_mode(ThemeMode::Light);
     if let Some(reference) = state.profile.source_refs.get_mut(&key) {
         reference.in_library = true;
@@ -4426,10 +4482,25 @@ fn reader_typography_survives_restart_and_reset_keeps_reading_state() {
         "a text-size step reflows the open chapter: {before_size} -> {after_size}"
     );
     tap(&mut rt, "reader-typography-leading-relaxed");
+    tap(&mut rt, "reader-typography-typeface-serif");
+    tap(&mut rt, "reader-typography-measure-wide");
+    tap(&mut rt, "reader-typography-alignment-justify");
     assert!((rt.state.profile.font_scale - 1.05).abs() < 0.001);
     assert_eq!(
         rt.state.profile.reader_prefs.line_height,
         crate::reader_prefs::LineHeight::Relaxed
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.typeface,
+        crate::reader_prefs::Typeface::Serif
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.measure,
+        crate::reader_prefs::Measure::Wide
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.alignment,
+        crate::reader_prefs::Alignment::Justify
     );
 
     let saved = Store::at(dir.path()).load().profile;
@@ -4437,6 +4508,18 @@ fn reader_typography_survives_restart_and_reset_keeps_reading_state() {
     assert_eq!(
         saved.reader_prefs.line_height,
         crate::reader_prefs::LineHeight::Relaxed
+    );
+    assert_eq!(
+        saved.reader_prefs.typeface,
+        crate::reader_prefs::Typeface::Serif
+    );
+    assert_eq!(
+        saved.reader_prefs.measure,
+        crate::reader_prefs::Measure::Wide
+    );
+    assert_eq!(
+        saved.reader_prefs.alignment,
+        crate::reader_prefs::Alignment::Justify
     );
     drop(rt);
 
@@ -4447,6 +4530,18 @@ fn reader_typography_survives_restart_and_reset_keeps_reading_state() {
     assert_eq!(
         rt.state.profile.reader_prefs.line_height,
         crate::reader_prefs::LineHeight::Relaxed
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.typeface,
+        crate::reader_prefs::Typeface::Serif
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.measure,
+        crate::reader_prefs::Measure::Wide
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.alignment,
+        crate::reader_prefs::Alignment::Justify
     );
     tap(&mut rt, "source-typography");
     assert_eq!(
@@ -4459,6 +4554,19 @@ fn reader_typography_survives_restart_and_reset_keeps_reading_state() {
         a11y_node(&tree, "reader-typography-leading-relaxed").expect("relaxed leading"),
         "checked"
     ));
+    for key in [
+        "reader-typography-typeface-serif",
+        "reader-typography-measure-wide",
+        "reader-typography-alignment-justify",
+    ] {
+        assert!(
+            has_a11y_state(
+                a11y_node(&tree, key).unwrap_or_else(|| panic!("{key} is exposed")),
+                "checked"
+            ),
+            "{key} keeps its persisted value"
+        );
+    }
 
     let before_place = rt
         .state
@@ -4483,6 +4591,18 @@ fn reader_typography_survives_restart_and_reset_keeps_reading_state() {
         crate::reader_prefs::ReaderPrefs::default()
     );
     assert_eq!(rt.state.profile.font_scale, 1.0);
+    assert_eq!(
+        rt.state.profile.reader_prefs.typeface,
+        crate::reader_prefs::Typeface::Sans
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.measure,
+        crate::reader_prefs::Measure::Standard
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.alignment,
+        crate::reader_prefs::Alignment::Start
+    );
     assert_eq!(
         keyed_text(&rt, "reader-typography-size-value").as_deref(),
         Some("100%")
@@ -4521,7 +4641,7 @@ fn reader_typography_change_keeps_the_scrolled_fraction() {
     let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
     scene_source_reader_long(&mut state);
     let mut rt = runtime(state);
-    rt.set_viewport((900.0, 420.0), 2.0);
+    rt.set_viewport((900.0, 600.0), 2.0);
     rt.invalidate();
     rt.frame(0.0);
 
@@ -4556,15 +4676,27 @@ fn reader_typography_change_keeps_the_scrolled_fraction() {
 
     tap(&mut rt, "source-typography");
     tap(&mut rt, "reader-typography-leading-relaxed");
+    tap(&mut rt, "reader-typography-typeface-serif");
+    tap(&mut rt, "reader-typography-measure-wide");
+    tap(&mut rt, "reader-typography-alignment-justify");
     for _ in 0..40 {
         rt.frame(1.0 / 60.0);
     }
     let after = rt.state.reader.offset();
     assert!(
         (after - before).abs() < 0.03,
-        "a leading change keeps the chapter fraction: {before} -> {after}"
+        "typography changes keep the chapter fraction: {before} -> {after}"
     );
     assert!(after > 0.01 && after < 0.99, "the reader is not at an edge");
+    assert_eq!(
+        rt.state.profile.reader_prefs,
+        crate::reader_prefs::ReaderPrefs {
+            typeface: crate::reader_prefs::Typeface::Serif,
+            line_height: crate::reader_prefs::LineHeight::Relaxed,
+            measure: crate::reader_prefs::Measure::Wide,
+            alignment: crate::reader_prefs::Alignment::Justify,
+        }
+    );
 }
 
 #[test]
@@ -4604,6 +4736,23 @@ fn reader_typography_panel_fits_a_phone_and_exposes_state() {
     let dialog = a11y_node(&tree, "reader-typography-panel").expect("dialog is exposed");
     assert_eq!(dialog["role"], "dialog");
     assert_eq!(dialog["name"], "Typography");
+    for key in [
+        "reader-typography-typeface-sans",
+        "reader-typography-typeface-serif",
+        "reader-typography-measure-narrow",
+        "reader-typography-measure-standard",
+        "reader-typography-measure-wide",
+        "reader-typography-alignment-start",
+        "reader-typography-alignment-justify",
+    ] {
+        let (rect, _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} is visible"));
+        assert!(
+            rect[1] >= panel[1] - 0.5 && rect[1] + rect[3] <= panel[1] + panel[3] + 0.5,
+            "{key} fits the phone sheet: {rect:?} in {panel:?}"
+        );
+    }
 
     tap(&mut rt, "reader-typography-leading-compact");
     assert_eq!(
@@ -4637,6 +4786,181 @@ fn reader_typography_panel_fits_a_phone_and_exposes_state() {
         rt.state.screen,
         Screen::SourceReader,
         "Escape keeps reading"
+    );
+}
+
+#[test]
+fn reader_measure_controls_set_column_geometry() {
+    let dir = TempDir::new("reader-typography-measure");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let mut rt = runtime(state);
+    rt.set_viewport((1180.0, 780.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let column = |rt: &Runtime<State>| rt.presented("reader-body-column").expect("body column").0;
+
+    let standard = column(&rt);
+    assert!(
+        (standard[2] - 700.0).abs() < 0.75,
+        "standard measure: {standard:?}"
+    );
+    tap(&mut rt, "source-typography");
+    tap(&mut rt, "reader-typography-measure-narrow");
+    let narrow = column(&rt);
+    assert!(
+        (narrow[2] - 620.0).abs() < 0.75,
+        "narrow measure: {narrow:?}"
+    );
+    tap(&mut rt, "reader-typography-measure-wide");
+    let wide = column(&rt);
+    assert!((wide[2] - 760.0).abs() < 0.75, "wide measure: {wide:?}");
+    assert!(
+        narrow[2] < standard[2] && standard[2] < wide[2],
+        "measure grows the column: {narrow:?} < {standard:?} < {wide:?}"
+    );
+    assert_eq!(
+        rt.state.profile.reader_prefs.measure,
+        crate::reader_prefs::Measure::Wide
+    );
+    let tree = rt.accessibility_json();
+    assert!(has_a11y_state(
+        a11y_node(&tree, "reader-typography-measure-wide").expect("wide measure"),
+        "checked"
+    ));
+
+    let phone_dir = TempDir::new("reader-typography-measure-phone");
+    let mut phone_state = State::new(
+        Store::at(phone_dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    );
+    scene_source_reader(&mut phone_state);
+    let mut phone = runtime(phone_state);
+    phone.set_viewport((390.0, 844.0), 2.0);
+    phone.invalidate();
+    phone.frame(0.0);
+    phone.frame(0.0);
+    tap(&mut phone, "source-typography");
+    let standard = column(&phone);
+    assert!(
+        (standard[2] - 350.0).abs() < 0.75,
+        "phone standard: {standard:?}"
+    );
+    assert!(
+        standard[0] >= 19.5 && standard[0] + standard[2] <= 370.5,
+        "standard measure keeps phone padding: {standard:?}"
+    );
+    tap(&mut phone, "reader-typography-measure-narrow");
+    let narrow = column(&phone);
+    assert!((narrow[2] - 326.0).abs() < 0.75, "phone narrow: {narrow:?}");
+    assert!(
+        narrow[0] >= 31.5 && narrow[0] + narrow[2] <= 358.5,
+        "narrow measure keeps phone padding: {narrow:?}"
+    );
+    tap(&mut phone, "reader-typography-measure-wide");
+    let wide = column(&phone);
+    assert!((wide[2] - 358.0).abs() < 0.75, "phone wide: {wide:?}");
+    assert!(
+        wide[0] >= 15.5 && wide[0] + wide[2] <= 374.5,
+        "wide measure keeps phone padding: {wide:?}"
+    );
+    assert!(
+        narrow[2] < standard[2] && standard[2] < wide[2],
+        "phone measure grows the column: {narrow:?} < {standard:?} < {wide:?}"
+    );
+}
+
+#[test]
+fn reader_serif_changes_body_line_widths() {
+    let dir = TempDir::new("reader-typography-typeface");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let key = source_key("fixture", "/one");
+    let body = format!("{key}-text-1");
+    let mut rt = runtime_recording(state);
+    rt.set_viewport((900.0, 600.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    tap(&mut rt, &body);
+    let sans = selection_rects(&mut rt);
+    let sans_width: f32 = sans.iter().map(|rect| rect[2]).sum();
+
+    tap(&mut rt, "source-typography");
+    tap(&mut rt, "reader-typography-typeface-serif");
+    tap(&mut rt, "reader-typography-close");
+    tap(&mut rt, &body);
+    let serif = selection_rects(&mut rt);
+    let serif_width: f32 = serif.iter().map(|rect| rect[2]).sum();
+    assert!(
+        (serif_width - sans_width).abs() > 1.0,
+        "the serif face changes the selected body lines: {sans_width} -> {serif_width}"
+    );
+
+    assert_eq!(
+        rt.state.profile.reader_prefs.typeface,
+        crate::reader_prefs::Typeface::Serif
+    );
+}
+
+/// Justification is checked through the public `Cx::selection_rects` seam: it returns the same
+/// per-line glyph boxes the headless PNG smoke inspects, without a production test hook.
+#[test]
+fn reader_justification_fills_body_lines() {
+    let dir = TempDir::new("reader-justification");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let mut rt = runtime_recording(state);
+    rt.set_viewport((900.0, 600.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let key = source_key("fixture", "/one");
+    let body = format!("{key}-text-1");
+    tap(&mut rt, &body);
+
+    let start = selection_rects(&mut rt);
+    assert!(!start.is_empty(), "the chapter text is selectable");
+    let start_sum: f32 = start.iter().map(|rect| rect[2]).sum();
+
+    tap(&mut rt, "source-typography");
+    tap(&mut rt, "reader-typography-alignment-justify");
+    tap(&mut rt, "reader-typography-close");
+    let justified = selection_rects(&mut rt);
+    assert_eq!(
+        justified.len(),
+        start.len(),
+        "justifying never rewraps the selected text"
+    );
+    let justified_sum: f32 = justified.iter().map(|rect| rect[2]).sum();
+    assert!(
+        justified_sum > start_sum + 10.0,
+        "justified lines fill the column: {start_sum} -> {justified_sum}"
+    );
+}
+
+#[test]
+fn reader_serif_falls_back_to_sans_when_literata_is_absent() {
+    let dir = TempDir::new("reader-typography-fallback");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    state.profile.reader_prefs.typeface = crate::reader_prefs::Typeface::Serif;
+    scene_source_reader(&mut state);
+    let key = source_key("fixture", "/one");
+    let mut rt = runtime_recording_with_text(
+        state,
+        rune::text::TextSystem::new(&[], crate::fonts::FAMILIES),
+    );
+    rt.set_viewport((1180.0, 780.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let paragraph = format!("{key}-text-1");
+    assert!(
+        rt.presented(&paragraph).is_some(),
+        "the body still lays out without the Literata asset"
+    );
+    tap(&mut rt, &paragraph);
+    assert!(
+        !selection_rects(&mut rt).is_empty(),
+        "the fallback face still selects and renders the chapter text"
     );
 }
 

@@ -91,7 +91,12 @@ if [[ -d web/sources ]]; then
   rm -rf "$out/sources"
   cp -R web/sources "$out/sources"
 fi
+if [[ -f assets/fonts/Literata.ttf ]]; then
+  cp assets/fonts/Literata.ttf "$out"/
+fi
 if [[ -d ../rune/crates/rune/assets/web ]]; then
   cp ../rune/crates/rune/assets/web/Inter-*.ttf "$out"/
+fi
+if compgen -G "$out/Inter-*.ttf" >/dev/null || compgen -G "$out/Literata*.ttf" >/dev/null; then
   python3 scripts/subset-web-fonts.py "$out"
 fi

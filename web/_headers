@@ -18,6 +18,9 @@
 /Inter-*.ttf
   Cache-Control: public, max-age=31536000, immutable
 
+/Literata.ttf
+  Cache-Control: public, max-age=604800
+
 /kdf.wasm
   Content-Type: application/wasm
   Cache-Control: public, max-age=86400

@@ -1,5 +1,5 @@
 use rune::tok;
-use rune::{Color, TextStyle, oklch, oklcha};
+use rune::{Color, Family, TextStyle, oklch, oklcha};
 
 pub(crate) const ACCENT_HUE: f32 = 48.0;
 
@@ -61,15 +61,21 @@ pub(crate) fn paint(dark: bool, width: f32, height: f32, scale: f32) -> Paint {
 
 /// Body type at the reader's text size and leading multiplier. The first paragraph uses the
 /// same multiplier at its slightly larger size, so the chapter keeps one rhythm.
-pub(crate) fn body_font(scale: f32, leading: f32) -> TextStyle {
-    body_font_at(17.0 * scale, 400.0, leading)
+pub(crate) fn body_font_for(scale: f32, leading: f32, family: Family) -> TextStyle {
+    body_font_at_for(17.0 * scale, 400.0, leading, family)
 }
 
-pub(crate) fn body_font_at(size: f32, weight: f32, leading: f32) -> TextStyle {
-    TextStyle::new(size, weight).lh(size * leading)
+pub(crate) fn body_font_at_for(size: f32, weight: f32, leading: f32, family: Family) -> TextStyle {
+    TextStyle::new(size, weight)
+        .family(family)
+        .lh(size * leading)
 }
 
 /// Display headings keep their own leading; body leading never stretches a chapter title.
 pub(crate) fn title_font(size: f32) -> TextStyle {
-    TextStyle::new(size, 650.0).lh(size * 1.25)
+    title_font_for(size, Family::Sans)
+}
+
+pub(crate) fn title_font_for(size: f32, family: Family) -> TextStyle {
+    TextStyle::new(size, 650.0).family(family).lh(size * 1.25)
 }
