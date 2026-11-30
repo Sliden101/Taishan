@@ -1,3 +1,10 @@
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
 /app_bg.*.wasm
   Cache-Control: public, max-age=31536000, immutable
 
@@ -8,6 +15,15 @@
 
 /app.js
   Cache-Control: public, max-age=31536000, immutable
+
+/boot.js
+  Cache-Control: no-store
+
+/boot.css
+  Cache-Control: public, max-age=0, must-revalidate
+
+/config.js
+  Cache-Control: no-store
 
 /snippets/*
   Cache-Control: public, max-age=31536000, immutable
