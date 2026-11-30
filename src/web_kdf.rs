@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use serde_json::Value;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -57,8 +56,7 @@ pub fn derive_verifier(password: &str, salt_hex: &str) -> Result<String, String>
     set(&message, "salt", &JsValue::from_str(salt_hex))?;
 
     let on_message = Closure::once_into_js(move |event: web_sys::MessageEvent| {
-        let text = event.data().as_string().unwrap_or_default();
-        let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str(&text));
+        let _ = resolve.call1(&JsValue::NULL, &event.data());
     });
     worker.set_onmessage(Some(on_message.unchecked_ref()));
     let error_reject = reject.clone();
@@ -90,23 +88,24 @@ pub fn derive_verifier(password: &str, salt_hex: &str) -> Result<String, String>
     }
     let _ = web_sys::Url::revoke_object_url(&url);
 
-    let text = result?
-        .as_string()
-        .ok_or("The sign-in worker returned an invalid answer")?;
-    let reply: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("The sign-in worker returned invalid JSON: {e}"))?;
-    if reply.get("ok").and_then(Value::as_bool) == Some(true) {
-        reply
-            .get("verifier")
-            .and_then(Value::as_str)
-            .map(str::to_string)
+    let reply = result?;
+    if !reply.is_object() {
+        return Err("The sign-in worker returned an invalid answer".into());
+    }
+    if js_sys::Reflect::get(&reply, &JsValue::from_str("ok"))
+        .ok()
+        .and_then(|value| value.as_bool())
+        == Some(true)
+    {
+        js_sys::Reflect::get(&reply, &JsValue::from_str("verifier"))
+            .ok()
+            .and_then(|value| value.as_string())
             .ok_or_else(|| "The sign-in worker returned no verifier".to_string())
     } else {
-        Err(reply
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("The account key could not be derived")
-            .to_string())
+        Err(js_sys::Reflect::get(&reply, &JsValue::from_str("error"))
+            .ok()
+            .and_then(|value| value.as_string())
+            .unwrap_or_else(|| "The account key could not be derived".to_string()))
     }
 }
 
