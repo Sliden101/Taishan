@@ -4,7 +4,6 @@
 let memory;
 let instance;
 let source = "";
-let hosts = [];
 let base = "";
 let token = "";
 
@@ -32,29 +31,8 @@ function writeString(text) {
   return pack(ptr, bytes.length);
 }
 
-function hostAllowed(url) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch (_) {
-    return false;
-  }
-  if (parsed.protocol !== "https:") return false;
-  const host = parsed.hostname.toLowerCase();
-  if (!host || host === "localhost" || host.endsWith(".localhost")) return false;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return false;
-  return hosts.some((allowed) => {
-    const rule = String(allowed).toLowerCase();
-    if (rule.startsWith("*.")) return host.endsWith(rule.slice(1)) && host !== rule.slice(2);
-    return host === rule;
-  });
-}
-
 function httpGet(ptr, len) {
   const url = readString(ptr, len);
-  if (!hostAllowed(url)) {
-    return writeString(JSON.stringify({ error: "source host is not allowed" }));
-  }
   const xhr = new XMLHttpRequest();
   try {
     xhr.open("POST", `${base}/api/fetch`, false);
@@ -79,7 +57,6 @@ self.onmessage = async (event) => {
   try {
     const data = event.data;
     source = data.source;
-    hosts = data.hosts || [];
     base = String(data.base || "").replace(/\/+$/, "");
     token = data.token;
     if (!instance || data.wasm) {

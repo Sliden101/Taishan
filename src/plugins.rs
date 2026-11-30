@@ -63,22 +63,28 @@ impl PluginMeta {
         }
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
-        let arch_short = match arch {
-            "x86_64" => "x64",
-            "aarch64" => "arm64",
-            other => other,
-        };
+        let short = arch_alias(arch);
         for key in [
             format!("{os}-{arch}"),
-            format!("{os}-{arch_short}"),
+            format!("{os}-{short}"),
             format!("{os}/{arch}"),
-            format!("{os}/{arch_short}"),
+            format!("{os}/{short}"),
         ] {
             if let Some(url) = self.binaries.get(&key) {
                 return Some(url);
             }
         }
         None
+    }
+}
+
+/// Older manifests spell the architecture as `x64`/`arm64`. Validation and runtime resolve
+/// platform keys through this one mapping.
+pub(crate) fn arch_alias(arch: &str) -> &str {
+    match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
     }
 }
 
@@ -426,19 +432,6 @@ impl PluginHost {
             let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(0o755));
         }
         replace_file(&staged, &live)
-    }
-
-    /// Web builds keep their bytes per version, so rollback just switches the profile back.
-    #[cfg(target_arch = "wasm32")]
-    pub fn install_upgraded(&self, meta: &PluginMeta) -> Result<InstalledPlugin, String> {
-        self.install(meta)
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub fn restore_previous(&self, id: &str) -> Result<(), String> {
-        validate_id(id)?;
-        let _ = id;
-        Ok(())
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {

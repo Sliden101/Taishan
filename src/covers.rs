@@ -162,7 +162,7 @@ impl CoverCache {
         if self.images.contains_key(&key) {
             self.refresh(&key);
             self.touch(&key);
-            let image = self.images.get(&key).expect("cover image");
+            let image = self.images.get(&key)?;
             if image.error().is_some() {
                 // The bytes downloaded but did not decode. Treat it as failed so the gradient
                 // stays and the broken handle is never treated as a cached cover.
@@ -451,13 +451,14 @@ fn looks_like_image(bytes: &[u8]) -> bool {
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return true;
     }
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        if matches!(
+    if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && matches!(
             &bytes[8..12],
             b"avif" | b"avis" | b"heic" | b"heix" | b"hevc" | b"mif1"
-        ) {
-            return true;
-        }
+        )
+    {
+        return true;
     }
     let head = &bytes[..bytes.len().min(512)];
     let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
@@ -646,7 +647,7 @@ mod tests {
         assert_eq!(cache.budget_bytes, Some(COVER_BUDGET_BYTES));
         cache.set_device(true);
         assert_eq!(cache.budget_bytes, Some(PHONE_COVER_BUDGET_BYTES));
-        assert!(PHONE_COVER_BUDGET_BYTES < COVER_BUDGET_BYTES);
+        const { assert!(PHONE_COVER_BUDGET_BYTES < COVER_BUDGET_BYTES) };
     }
 
     #[test]

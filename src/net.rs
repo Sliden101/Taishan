@@ -107,8 +107,8 @@ pub struct AuthRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct SaltRequest {
-    username: String,
+pub(crate) struct SaltRequest {
+    pub username: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -215,6 +215,7 @@ impl Api {
         Ok(reply)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn auth(
         &self,
         path: &str,

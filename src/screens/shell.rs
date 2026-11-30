@@ -181,7 +181,14 @@ fn mobile_body(s: &State, p: Paint) -> El {
         Screen::Discover => discover(s, p),
         Screen::SourceBrowse => source_browse(s, p),
         Screen::SourceNovel => source_novel(s, p),
-        _ => library(s, p),
+        // `view` renders these before the shell is built. Listed explicitly so a new screen
+        // cannot be silently swallowed by a catch-all arm.
+        Screen::Auth | Screen::SourceReader => {
+            #[cfg(debug_assertions)]
+            unreachable!("{:?} is rendered outside the shell", s.screen);
+            #[cfg(not(debug_assertions))]
+            el()
+        }
     };
     col().w_full().grow(1.0).min_h(0.0).child(body)
 }
@@ -521,7 +528,14 @@ pub(crate) fn main(s: &State, p: Paint) -> El {
         Screen::Discover => discover(s, p),
         Screen::SourceBrowse => source_browse(s, p),
         Screen::SourceNovel => source_novel(s, p),
-        _ => library(s, p),
+        // `view` renders these before the shell is built. Listed explicitly so a new screen
+        // cannot be silently swallowed by a catch-all arm.
+        Screen::Auth | Screen::SourceReader => {
+            #[cfg(debug_assertions)]
+            unreachable!("{:?} is rendered outside the shell", s.screen);
+            #[cfg(not(debug_assertions))]
+            el()
+        }
     };
     col()
         .h_full()

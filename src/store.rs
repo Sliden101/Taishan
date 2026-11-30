@@ -299,7 +299,8 @@ impl Profile {
         self.username.is_some() && self.token.is_some()
     }
 
-    /// Drops the old bundled catalogue, demo source and screenshot-session data. Returns whether
+    /// Idempotent legacy cleanup: removes the old bundled catalogue, demo source and
+    /// screenshot-session data left by earlier builds. Safe to run on every load; returns whether
     /// anything changed so the caller can persist immediately.
     pub fn remove_seeded_data(&mut self) -> bool {
         let mut changed = false;
@@ -476,8 +477,19 @@ impl Store {
                 ),
             };
         }
-        if profile.repair() {
-            let _ = self.save(&profile);
+        if profile.repair()
+            && let Err(e) = self.save(&profile)
+        {
+            // A failed migration save would otherwise be invisible: the profile is usable for
+            // this run but the next launch would repair it again from the old file.
+            let notice = match notice {
+                Some(existing) => format!("{existing} Could not save upgraded settings: {e}"),
+                None => format!("Could not save upgraded settings: {e}"),
+            };
+            return Loaded {
+                profile,
+                notice: Some(notice),
+            };
         }
         Loaded { profile, notice }
     }
@@ -534,12 +546,22 @@ pub fn now_ms() -> u64 {
     }
 }
 
-pub fn random_hex(bytes: usize) -> String {
+/// Cryptographic randomness, or an error explaining why it is unavailable.
+///
+/// Auth material (salts, bearer tokens) must use this: [`random_hex`]'s fallback is only safe for
+/// non-secret local identifiers such as a device id.
+pub fn try_random_hex(bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes];
-    if getrandom::fill(&mut buf).is_ok() {
-        return hex(&buf);
+    getrandom::fill(&mut buf).map_err(|e| format!("System entropy is unavailable: {e}"))?;
+    Ok(hex(&buf))
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    if let Ok(value) = try_random_hex(bytes) {
+        return value;
     }
     // A machine without an entropy source can still get a stable-enough id for local files.
+    // Never use this fallback for secrets: use [`try_random_hex`] instead.
     let mut seed = format!(
         "{}-{}-{}",
         now_ms(),
@@ -553,7 +575,7 @@ pub fn random_hex(bytes: usize) -> String {
 }
 
 pub fn unhex(value: &str) -> Option<Vec<u8>> {
-    if value.len() % 2 != 0 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !value.len().is_multiple_of(2) || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = Vec::with_capacity(value.len() / 2);

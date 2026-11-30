@@ -89,10 +89,10 @@ impl Shelf {
                 page: chapter.page.clone(),
             })
             .collect::<Vec<_>>();
-        if chapters.is_empty() {
-            if let Some(existing) = existing.as_ref() {
-                chapters = existing.chapters.clone();
-            }
+        if chapters.is_empty()
+            && let Some(existing) = existing.as_ref()
+        {
+            chapters = existing.chapters.clone();
         }
         let stored_cover = existing
             .as_ref()

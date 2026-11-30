@@ -92,6 +92,7 @@ impl ReaderSession {
     }
 
     /// A chapter landed. Resets the session and returns the place to record immediately.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
         &self,
         key: String,

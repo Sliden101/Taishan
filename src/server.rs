@@ -18,8 +18,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::net::{AuthRequest, KDF_ID, LibraryRow, ProgressRow, SyncReply, SyncRequest};
-use crate::store::{hex, now_ms, random_hex};
+use crate::net::{
+    AuthRequest, KDF_ID, LibraryRow, ProgressRow, SaltRequest, SyncReply, SyncRequest,
+};
+use crate::store::{hex, now_ms, try_random_hex};
 
 const MAX_BODY: usize = 4 * 1024 * 1024;
 
@@ -37,11 +39,6 @@ struct User {
 
 fn default_kdf() -> String {
     KDF_ID.to_string()
-}
-
-#[derive(Deserialize)]
-struct SaltRequest {
-    username: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -83,6 +80,9 @@ impl SyncServer {
             .map_err(|e| format!("Could not make the listener non-blocking: {e}"))?;
 
         let flag = shutdown.clone();
+        // Deliberately simple for an experimental self-hosted server: one OS thread per
+        // connection and one global `Mutex<Db>`, so every request serializes on the lock and a
+        // slow client ties up a thread. Run it behind a reverse proxy, not on untrusted networks.
         let join = thread::Builder::new()
             .name("taishan-sync".into())
             .spawn(move || {
@@ -238,15 +238,15 @@ fn start_session(db: &mut Db, username: &str, token: &str, now: u64) {
 /// and persisted, so a stale token cannot keep occupying the file.
 fn live_session(db: &mut Db, req: &Request, path: &PathBuf) -> Option<(String, String)> {
     let hash = token_hash(bearer(req)?);
-    if let Some(expiry) = db.session_expiry.get(&hash).copied() {
-        if expiry <= session_now() {
-            db.sessions.remove(&hash);
-            db.session_expiry.remove(&hash);
-            if let Err(e) = save_db(path, db) {
-                eprintln!("taishan-sync: {e}");
-            }
-            return None;
+    if let Some(expiry) = db.session_expiry.get(&hash).copied()
+        && expiry <= session_now()
+    {
+        db.sessions.remove(&hash);
+        db.session_expiry.remove(&hash);
+        if let Err(e) = save_db(path, db) {
+            eprintln!("taishan-sync: {e}");
         }
+        return None;
     }
     db.sessions
         .get(&hash)
@@ -528,9 +528,9 @@ fn library_rows(user: &User) -> Vec<LibraryRow> {
     user.library.values().cloned().collect()
 }
 
-fn reply(user: &User, token: Option<String>) -> SyncReply {
+fn reply(username: &str, user: &User, token: Option<String>) -> SyncReply {
     SyncReply {
-        username: String::new(),
+        username: username.to_string(),
         token,
         progress: rows(user),
         library: library_rows(user),
@@ -621,11 +621,16 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
                 Ok(g) => g,
                 Err(_) => return error(&mut stream, &cors, 500, "Sync storage is unavailable"),
             };
-            let (value, kdf) = guard
-                .users
-                .get(&username)
-                .map(|u| (u.salt.clone(), u.kdf.clone()))
-                .unwrap_or_else(|| (random_hex(16), KDF_ID.to_string()));
+            let (value, kdf) = match guard.users.get(&username) {
+                Some(user) => (user.salt.clone(), user.kdf.clone()),
+                None => match try_random_hex(16) {
+                    Ok(salt) => (salt, KDF_ID.to_string()),
+                    Err(e) => {
+                        eprintln!("taishan-sync: {e}");
+                        return error(&mut stream, &cors, 500, "System entropy is unavailable");
+                    }
+                },
+            };
             json_response(
                 &mut stream,
                 &cors,
@@ -675,7 +680,13 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
             };
             merge(&mut user, auth.progress, &auth.device);
             merge_library(&mut user, auth.library);
-            let token = random_hex(32);
+            let token = match try_random_hex(32) {
+                Ok(token) => token,
+                Err(e) => {
+                    eprintln!("taishan-sync: {e}");
+                    return error(&mut stream, &cors, 500, "System entropy is unavailable");
+                }
+            };
             guard.users.insert(username.clone(), user);
             start_session(&mut guard, &username, &token, now);
             let user = guard.users.get(&username).cloned().unwrap_or_default();
@@ -683,8 +694,7 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
                 eprintln!("taishan-sync: {e}");
                 return error(&mut stream, &cors, 500, "Could not save the new account");
             }
-            let mut reply = reply(&user, Some(token));
-            reply.username = username;
+            let reply = reply(&username, &user, Some(token));
             json_response(&mut stream, &cors, 201, &reply);
         }
         "/api/login" => {
@@ -709,7 +719,13 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
             if !same(&candidate, &existing.verifier_hash) {
                 return error(&mut stream, &cors, 401, "Incorrect username or password");
             }
-            let token = random_hex(32);
+            let token = match try_random_hex(32) {
+                Ok(token) => token,
+                Err(e) => {
+                    eprintln!("taishan-sync: {e}");
+                    return error(&mut stream, &cors, 500, "System entropy is unavailable");
+                }
+            };
             let Some(user) = guard.users.get_mut(&username) else {
                 return error(&mut stream, &cors, 500, "Account disappeared");
             };
@@ -721,8 +737,7 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
                 eprintln!("taishan-sync: {e}");
                 return error(&mut stream, &cors, 500, "Could not save the session");
             }
-            let mut reply = reply(&user, Some(token));
-            reply.username = username;
+            let reply = reply(&username, &user, Some(token));
             json_response(&mut stream, &cors, 200, &reply);
         }
         "/api/sync" => {
@@ -755,22 +770,21 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
                 eprintln!("taishan-sync: {e}");
                 return error(&mut stream, &cors, 500, "Sync data was not saved");
             }
-            let mut reply = reply(&user, None);
-            reply.username = username;
+            let reply = reply(&username, &user, None);
             json_response(&mut stream, &cors, 200, &reply);
         }
         "/api/logout" => {
             // Signing out is never an error, and an unknown or already revoked token is not worth
             // distinguishing: the answer is the same either way.
-            if let Ok(mut guard) = db.lock() {
-                if let Some(hash) = bearer(&req).map(token_hash) {
-                    let revoked = guard.sessions.remove(&hash).is_some();
-                    let expired = guard.session_expiry.remove(&hash).is_some();
-                    if revoked || expired {
-                        if let Err(e) = save_db(&path, &guard) {
-                            eprintln!("taishan-sync: {e}");
-                        }
-                    }
+            if let Ok(mut guard) = db.lock()
+                && let Some(hash) = bearer(&req).map(token_hash)
+            {
+                let revoked = guard.sessions.remove(&hash).is_some();
+                let expired = guard.session_expiry.remove(&hash).is_some();
+                if (revoked || expired)
+                    && let Err(e) = save_db(&path, &guard)
+                {
+                    eprintln!("taishan-sync: {e}");
                 }
             }
             json_response(&mut stream, &cors, 200, &serde_json::json!({ "ok": true }));

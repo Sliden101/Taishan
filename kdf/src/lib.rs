@@ -26,6 +26,10 @@ pub extern "C" fn taishan_kdf_alloc(len: usize) -> *mut u8 {
 }
 
 /// Frees memory returned by [`taishan_kdf_alloc`].
+///
+/// The wasm ABI cannot mark this `unsafe` without changing the exported signature the browser
+/// worker calls; the safety contract is the caller's, as with `taishan_kdf_derive`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn taishan_kdf_dealloc(ptr: *mut u8, len: usize) {
     if ptr.is_null() || len == 0 {

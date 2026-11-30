@@ -830,7 +830,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                             "Install",
                             &format!("source-install-{id}"),
                             p,
-                            move |s: &mut State| s.install_catalog_plugin(&id),
+                            move |s: &mut State| s.update_catalog_plugin(&id),
                         )
                     } else {
                         text("Desktop only")
@@ -843,7 +843,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                         "Install",
                         &format!("source-install-{id}"),
                         p,
-                        move |s: &mut State| s.install_catalog_plugin(&id),
+                        move |s: &mut State| s.update_catalog_plugin(&id),
                     )
                 } else {
                     text("Web only")

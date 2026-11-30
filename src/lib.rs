@@ -40,13 +40,16 @@ use std::time::Duration;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, Latest, ScrollPos, TextEdit, Tx, WheelEvent, col};
 
 use serde_json::Value;
-use taishan_plugin_api::{ChapterItem, NovelItem, SourceNovel};
+#[cfg(not(target_arch = "wasm32"))]
+use taishan_plugin_api::NovelItem;
+use taishan_plugin_api::{ChapterItem, SourceNovel};
 
 use crate::covers::{CoverCache, CoverRequest, CoverScope};
 use crate::net::{Api, LibraryRow, ProgressRow, SyncReply, normalize_base};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugins::PluginTarget;
 use crate::plugins::{
-    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, PluginTarget, SourceLink,
-    parse_source_link,
+    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, SourceLink, parse_source_link,
 };
 use crate::progress::ago;
 use crate::reader::ReaderSession;
@@ -57,7 +60,9 @@ use crate::shelf::{ShelfEntry, ShelfRow};
 use crate::source_catalog::{CatalogChange, CatalogEffect};
 use crate::source_index::SourceIndex;
 use crate::source_session::{Ask, Landed, SourceSession};
-use crate::store::{Profile, SourceChapterRef, SourceRef, Store, ThemeMode, now_ms};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::store::SourceChapterRef;
+use crate::store::{Profile, SourceRef, Store, ThemeMode, now_ms};
 use crate::ui::paint;
 
 /// A wasm heap above this is under pressure: shed caches before the hard ceiling fails the tab.
@@ -178,6 +183,7 @@ impl SourceReaderView {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn set_paragraphs(&mut self, paragraphs: Vec<String>) {
         let text = paragraphs.join("\n\n");
         self.set_text(&text);
@@ -652,6 +658,7 @@ impl State {
 
     /// Prepare the reader for a saved place: prefer the local paragraph anchor, fall back to
     /// the sync-safe fractional offset. Returns the fractional offset.
+    #[cfg(not(target_arch = "wasm32"))]
     fn restore_reader_place(&mut self, key: &str, chapter: usize) -> f32 {
         let count = self.chapter_total(key).get();
         self.open_reader_session(key, chapter, count).offset
@@ -985,6 +992,7 @@ impl State {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn set_source_membership(
         &mut self,
         key: &str,
@@ -1071,10 +1079,6 @@ impl State {
         change(prefs);
         self.source.latest = prefs.latest;
         self.persist();
-    }
-
-    fn open_source(&mut self, plugin: InstalledPlugin) {
-        self.open_source_from(Screen::SourceBrowse, plugin);
     }
 
     /// Open a source's browse page and remember where the reader came from, so the story's
@@ -1174,13 +1178,11 @@ impl State {
         self.apply_catalog(CatalogChange::InstallFromCatalog(id.to_string()));
     }
 
-    fn install_catalog_plugin(&mut self, id: &str) {
-        self.apply_catalog(CatalogChange::InstallFromCatalog(id.to_string()));
-    }
-
+    /// Test entry point: open an installed source's browse page from the shelf.
+    #[cfg(test)]
     fn open_source_by_id(&mut self, id: &str) {
         if let Some(plugin) = self.profile.sources.view().installed_source(id).cloned() {
-            self.open_source(plugin);
+            self.open_source_from(Screen::SourceBrowse, plugin);
         }
     }
 
@@ -1319,6 +1321,7 @@ impl State {
         self.auth.error = None;
         self.pending = Some(Pending::Auth);
         self.sync_state = SyncState::SigningIn;
+        #[cfg(any(test, debug_assertions))]
         mark_auth("start");
         self.sync.request(
             (stamp, mode, base, username, password, device, rows, library),
@@ -1339,6 +1342,7 @@ impl State {
             return false;
         }
         let pending = self.pending.take();
+        #[cfg(any(test, debug_assertions))]
         if matches!(&pending, Some(Pending::Auth)) {
             mark_auth("end");
         }
@@ -1577,6 +1581,7 @@ pub(crate) fn task_wait(promise: &js_sys::Promise) -> Result<wasm_bindgen::JsVal
 }
 
 /// Dev-only performance instrumentation sees the wasm heap before and after the KDF worker.
+#[cfg(any(test, debug_assertions))]
 fn mark_auth(phase: &str) {
     #[cfg(target_arch = "wasm32")]
     crate::web_config::mark_auth(phase);
@@ -1824,7 +1829,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 // ---------------------------------------------------------------- scenes
+// Headless scene fixtures for `--scene`/`--list-scenes`. Native-only: the web bundle has no
+// demo data and no scene tooling.
 
+#[cfg(not(target_arch = "wasm32"))]
 fn signed_in(s: &mut State) {
     s.profile.username = Some("wren".into());
     s.profile.token = Some("demo-token".into());
@@ -1838,10 +1846,12 @@ fn signed_in(s: &mut State) {
     s.screen = Screen::Library;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_library(s: &mut State) {
     signed_in(s);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_library_sources(s: &mut State) {
     scene_library(s);
     s.profile.source_refs.clear();
@@ -1878,16 +1888,19 @@ fn scene_library_sources(s: &mut State) {
     ]);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_account(s: &mut State) {
     scene_library(s);
     s.screen = Screen::Account;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_settings(s: &mut State) {
     scene_library(s);
     s.screen = Screen::Settings;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_settings_light(s: &mut State) {
     scene_settings(s);
     s.profile.theme_mode = Some(ThemeMode::Light);
@@ -1895,11 +1908,13 @@ fn scene_settings_light(s: &mut State) {
     s.profile.dark = false;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_discover(s: &mut State) {
     signed_in(s);
     s.screen = Screen::Discover;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_auth(s: &mut State) {
     s.screen = Screen::Auth;
     s.auth_mode = AuthMode::SignIn;
@@ -1911,26 +1926,31 @@ fn scene_auth(s: &mut State) {
     s.notice = None;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_create(s: &mut State) {
     scene_auth(s);
     s.auth_mode = AuthMode::Create;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_auth_server(s: &mut State) {
     scene_auth(s);
     s.auth_advanced = true;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_auth_error(s: &mut State) {
     scene_auth(s);
     s.auth.error = Some("Incorrect username or password.".into());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_auth_dark(s: &mut State) {
     scene_auth(s);
     s.profile.dark = true;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fixture_plugin() -> InstalledPlugin {
     InstalledPlugin {
         id: "fixture".into(),
@@ -1948,6 +1968,7 @@ fn fixture_plugin() -> InstalledPlugin {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fixture_chapters() -> Vec<ChapterItem> {
     (1..=12)
         .map(|i| ChapterItem {
@@ -1958,6 +1979,7 @@ fn fixture_chapters() -> Vec<ChapterItem> {
         .collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fixture_novel(chapters: Vec<ChapterItem>) -> SourceNovelView {
     let key = source_key("fixture", "/one");
     SourceNovelView {
@@ -1979,6 +2001,7 @@ fn fixture_novel(chapters: Vec<ChapterItem>) -> SourceNovelView {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_library_added(s: &mut State) {
     scene_library(s);
     s.profile.source_refs.clear();
@@ -2021,6 +2044,7 @@ fn scene_library_added(s: &mut State) {
     s.screen = Screen::Library;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_browse(s: &mut State) {
     scene_library(s);
     let plugin = fixture_plugin();
@@ -2064,6 +2088,7 @@ fn scene_source_browse(s: &mut State) {
     s.screen = Screen::SourceBrowse;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_novel(s: &mut State) {
     scene_source_browse(s);
     let chapters = fixture_chapters();
@@ -2095,12 +2120,14 @@ fn scene_source_novel(s: &mut State) {
     s.screen = Screen::SourceNovel;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_library_list(s: &mut State) {
     scene_library_added(s);
     s.profile.set_library_view(crate::store::LibraryView::List);
     s.profile.set_library_sort(crate::store::LibrarySort::Title);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_reader(s: &mut State) {
     scene_source_novel(s);
     let Some(novel) = s.source.novel.as_ref() else {
@@ -2128,6 +2155,7 @@ fn scene_source_reader(s: &mut State) {
 
 /// The repeatable long-chapter fixture: 3,000 paragraphs, used by reader virtualization and
 /// progress tests so their cost is a property of the fixture, not of a real source.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_reader_long(s: &mut State) {
     scene_source_novel(s);
     let Some(novel) = s.source.novel.as_ref() else {
@@ -2163,6 +2191,7 @@ fn scene_source_reader_long(s: &mut State) {
     s.screen = Screen::SourceReader;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_novel_added(s: &mut State) {
     scene_source_novel(s);
     if let Some(novel) = s.source.novel.as_ref() {
@@ -2174,12 +2203,17 @@ fn scene_source_novel_added(s: &mut State) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_offline(s: &mut State) {
     scene_library(s);
     s.sync_state = SyncState::Error(format!("Could not reach {}", crate::net::DEFAULT_SYNC_URL));
 }
 
-pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
+#[cfg(not(target_arch = "wasm32"))]
+type Scene = (&'static str, fn(&mut State));
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scenes() -> &'static [Scene] {
     &[
         ("auth", scene_auth),
         ("create", scene_create),
@@ -2201,6 +2235,12 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
         ("source-reader-long", scene_source_reader_long),
         ("offline", scene_offline),
     ]
+}
+
+/// The web bundle carries no demo scenes; `--scene`/`--list-scenes` are native tooling.
+#[cfg(target_arch = "wasm32")]
+pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
+    &[]
 }
 
 #[cfg(target_arch = "wasm32")]

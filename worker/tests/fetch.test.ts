@@ -148,6 +148,31 @@ describe("fetch proxy", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("refuses a redirect to a host outside the allowlist", async () => {
+    const account = await register("proxyredirect");
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://example.com/steal" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const url = `https://api.asurascans.com/${crypto.randomUUID()}/redirect`;
+
+    const response = await post(
+      "/api/fetch",
+      { source: "asurascans", url },
+      account.token,
+    );
+    expect(response.status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({ redirect: "manual" }),
+    );
+  });
+
   it("revokes a fetch session as soon as the row is gone", async () => {
     const account = await register("proxycachetoken");
     const fetchMock = vi.fn(
