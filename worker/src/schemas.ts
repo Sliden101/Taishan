@@ -37,6 +37,12 @@ export const syncSchema = z.object({
   library: z.array(libraryRowSchema).max(1_000).optional(),
 });
 
+export const bearerHeadersSchema = z.object({
+  authorization: z.string().optional(),
+});
+
+export const okSchema = z.object({ ok: z.literal(true) });
+
 export const saltSchema = z.object({ username: z.string() });
 
 export const saltReplySchema = z.object({

@@ -3,7 +3,8 @@
 A protocol-compatible implementation of `taishan-sync` for a free Cloudflare Workers + D1
 deployment. It stores reading progress and the shelf: membership plus lightweight story metadata.
 The Rust client can point at either the local server or this Worker; both speak the same
-`/api/salt`, `/api/register`, `/api/login`, and `/api/sync` JSON protocol.
+`/api/salt`, `/api/register`, `/api/login`, `/api/sync`, `/api/logout`, and `/api/account` JSON
+protocol.
 
 ## Free-plan fit
 
@@ -13,7 +14,37 @@ The Rust client can point at either the local server or this Worker; both speak 
   verifier (64 MiB, 3 passes) on the device. The Worker only hashes that verifier with SHA-256, so
   it does no memory-hard KDF and fits the free CPU budget.
 - Bearer tokens are random 256-bit values. Only their SHA-256 hashes are stored.
+- Sessions expire 30 days after creation. Expired rows are pruned whenever a new session is issued.
+- Auth and sync JSON request bodies are capped at 256 KiB.
 - The verifier is password-equivalent on the wire. Always use HTTPS in production.
+
+## Sessions, logout, and account deletion
+
+Sessions have `expires_at = created_at + 2,592,000` Unix seconds (30 days). Account and sync
+endpoints return `401` with a JSON `{"error": "..."}` body for a missing, unknown, revoked, or
+expired bearer token.
+
+- `POST /api/logout` with `Authorization: Bearer <token>` deletes the presented session. It is
+  idempotent: missing, unknown, or already-revoked tokens still return `200 {"ok": true}`.
+- `DELETE /api/account` with a valid bearer token deletes the user row. Foreign-key cascades remove
+  that user's sessions, progress, and shelf rows, and the token stops working immediately. It
+  returns `200 {"ok": true}`; a missing or expired token returns `401 {"error": "..."}`.
+- `POST /api/salt`, `/api/register`, `/api/login`, and `/api/sync` reject bodies over 256 KiB with
+  `413 {"error": "Request body must be 256 KiB or smaller"}`. The proxy endpoints `/api/fetch` and
+  `/api/cover` keep their own response limits and are not subject to this request-body cap.
+
+## Edge rate limiting
+
+The Worker does not count requests itself. Configure these two Cloudflare rate-limiting rules at
+the edge (dashboard → Security → WAF → Rate limiting rules) so abuse never reaches D1:
+
+| Rule | Matching expression | Rate | Action |
+| --- | --- | --- | --- |
+| Auth per IP | `(http.request.method eq "POST" and http.request.uri.path in {"/api/salt" "/api/register" "/api/login" "/api/logout"}) or (http.request.method eq "DELETE" and http.request.uri.path eq "/api/account")` | 10 requests per 60 seconds, counted by `ip.src` | Block for 60 seconds |
+| Sync per IP | `http.request.method eq "POST" and http.request.uri.path eq "/api/sync"` | 60 requests per 60 seconds, counted by `ip.src` | Block for 60 seconds |
+
+The auth rule covers salt lookup, registration, login, logout, and account deletion; the sync rule
+covers progress and shelf merges. Tune the limits to client behaviour, but keep them edge-side.
 
 ## Local development
 
@@ -97,7 +128,8 @@ pnpm test
 
 The integration tests run the Worker in `workerd` with a real local D1 database and cover health,
 registration, login, bearer sync, duplicate accounts, last-write-wins progress and shelf merging,
-offset clamping, and invalid-row filtering.
+offset clamping, invalid-row filtering, session expiry, logout revocation, account-deletion
+cascades, expired-session pruning, JSON body limits, and CORS preflight.
 
 ## Notes
 

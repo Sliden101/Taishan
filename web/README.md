@@ -36,15 +36,36 @@ The production reader is the committed `web-dist/` directory. Cloudflare Pages p
 scripts/update-web-dist.sh
 ```
 
-The wrapper runs Rune's `web-build.sh`, installs the page shell and fonts, builds the tiny
-`taishan-kdf` wasm module, precompresses the app wasm with Brotli, and copies `web/sources/`
-beside the app. `web/_headers` gives every content-hashed asset an immutable rule; HTML
-revalidates, while source manifests use a short TTL with stale-while-revalidate.
+The wrapper runs Rune's `web-build.sh`, installs the page shell (`index.html`, `boot.css`,
+`boot.js`, and `config.js`) and fonts, builds the tiny `taishan-kdf` wasm module, precompresses the
+app wasm with Brotli, and copies `web/sources/` beside the app. `web/_headers` gives every
+content-hashed asset an immutable rule; HTML and `boot.css` revalidate, `boot.js`/`config.js` are
+`no-store`, while source manifests use a short TTL with stale-while-revalidate.
+
+## Page shell
+
+`index.html` contains no inline JavaScript or CSS. `boot.css` holds the boot card and progress
+styles, and `boot.js` is a module that probes for a WebGPU adapter, streams the wasm download
+progress, and imports the content-hashed `app.js`. The build rewrites the `app.js?v=` it imports
+to the digest of the current build, so `boot.js` and `config.js` are served with `Cache-Control:
+no-store` while hashed app assets stay immutable.
+
+`boot.css` follows `prefers-color-scheme` with a light and dark palette (and matching `theme-color`
+metas), supports pinch-zoom, and pads the boot card and page edges with
+`env(safe-area-inset-*)`. On failure the page shows a `Reload` button instead of a raw error
+string; the unsupported-WebGPU message is a separate, actionable state.
+
+`web/_headers` applies one origin-wide policy: a `Content-Security-Policy` that permits only
+same-origin scripts, styles, fonts, and connections (plus `https:` for sync/source proxying,
+`blob:` workers, and `data:`/`blob:` images), with `wasm-unsafe-eval` for the wasm module. It also
+sets HSTS, `X-Content-Type-Options`, `Referrer-Policy`, and a restrictive `Permissions-Policy`.
+No inline script or style is required by the shell.
 
 ## Configuration
 
-`web/config.js` is the deployment configuration source. The build inlines it into the page shell,
-so loading the reader does not make a parser-blocking config request:
+`web/config.js` is the deployment configuration source. The build copies it beside the page as a
+same-origin classic script and `index.html` loads it before the `boot.js` module, so the runtime
+config is available without inline JavaScript:
 
 ```js
 window.TAISHAN_CONFIG = {
@@ -54,8 +75,10 @@ window.TAISHAN_CONFIG = {
 ```
 
 `syncUrl` is both the sync backend and the fetch-proxy origin. `indexUrl` is the curated index
-shown by Discover. The build also content-hashes the wasm and emits an immutable cache rule for
-the hashed file; old hashed wasm files remain deployable for pages still holding an older app.js.
+shown by Discover. Because the file is unhashed, `_headers` serves it with `Cache-Control:
+no-store`; change it in `web/config.js` and rebuild to deploy. The build also content-hashes the
+wasm and emits an immutable cache rule for the hashed file; old hashed wasm files remain
+deployable for pages still holding an older app.js.
 
 ## Deployed sources
 

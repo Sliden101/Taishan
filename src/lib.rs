@@ -338,10 +338,17 @@ pub struct State {
     auth: AuthForm,
     auth_advanced: bool,
     store: Store,
-    sync: Latest<Result<SyncReply, String>>,
+    sync: Latest<(u64, Result<SyncReply, String>)>,
+    logout_job: Latest<Result<(), String>>,
+    delete_job: Latest<Result<(), String>>,
+    /// Invalidates in-flight auth and sync answers on sign-out, account deletion, or a fresh
+    /// submit. `State` owns this; views never persist it.
+    request_stamp: u64,
     pending: Option<Pending>,
     pub sync_state: SyncState,
     pub notice: Option<String>,
+    /// Whether the account page is asking for a second press before deleting the account.
+    pub delete_confirm: bool,
     scroll: Rc<RefCell<ScrollKinetics>>,
     reader: ReaderSession,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -408,9 +415,13 @@ impl State {
             auth_advanced: false,
             store,
             sync: Latest::default(),
+            logout_job: Latest::default(),
+            delete_job: Latest::default(),
+            request_stamp: 0,
             pending: None,
             sync_state,
             notice: warning,
+            delete_confirm: false,
             scroll: scroll.clone(),
             reader: ReaderSession::new(scroll),
             memory_shed_bytes: 0,
@@ -668,12 +679,16 @@ impl State {
         let rows = self.outgoing_rows();
         let library = self.outgoing_library();
         let device = self.profile.device_name.clone();
+        let stamp = self.request_stamp;
         self.pending = Some(Pending::Sync);
         self.sync_state = SyncState::Syncing;
         self.sync.request(
-            (base, token, device, rows, library),
-            |(base, token, device, rows, library)| {
-                Api::new(base, Some(token)).sync(&device, rows, library)
+            (stamp, base, token, device, rows, library),
+            |(stamp, base, token, device, rows, library)| {
+                (
+                    stamp,
+                    Api::new(base, Some(token)).sync(&device, rows, library),
+                )
             },
         );
     }
@@ -1250,6 +1265,10 @@ impl State {
     }
 
     fn submit_auth(&mut self) {
+        // Enter in either field must not replace a request that already owns the wire.
+        if matches!(self.sync_state, SyncState::SigningIn) {
+            return;
+        }
         let username = self.auth.username.text.trim().to_string();
         let password = self.auth.password.text.clone();
         if username.is_empty() {
@@ -1266,23 +1285,30 @@ impl State {
         let device = self.profile.device_name.clone();
         let rows = self.outgoing_rows();
         let library = self.outgoing_library();
+        self.request_stamp = self.request_stamp.wrapping_add(1);
+        let stamp = self.request_stamp;
         self.auth.error = None;
         self.pending = Some(Pending::Auth);
         self.sync_state = SyncState::SigningIn;
         mark_auth("start");
         self.sync.request(
-            (mode, base, username, password, device, rows, library),
-            |(mode, base, username, password, device, rows, library)| {
+            (stamp, mode, base, username, password, device, rows, library),
+            |(stamp, mode, base, username, password, device, rows, library)| {
                 let api = Api::new(base, None);
-                match mode {
+                let reply = match mode {
                     AuthMode::SignIn => api.login(&username, &password, &device, rows, library),
                     AuthMode::Create => api.register(&username, &password, &device, rows, library),
-                }
+                };
+                (stamp, reply)
             },
         );
     }
 
-    fn finish_request(&mut self, result: Result<SyncReply, String>) -> bool {
+    fn finish_request(&mut self, stamp: u64, result: Result<SyncReply, String>) -> bool {
+        // A reply from before sign-out, account deletion, or a newer submit has nothing to say.
+        if stamp != self.request_stamp {
+            return false;
+        }
         let pending = self.pending.take();
         if matches!(&pending, Some(Pending::Auth)) {
             mark_auth("end");
@@ -1406,18 +1432,91 @@ impl State {
         }
     }
 
+    /// Revoke the server session best-effort, but always forget the local account even when the
+    /// server is unreachable.
     fn sign_out(&mut self) {
+        let token = self.profile.token.clone();
+        let base = normalize_base(&self.profile.server);
+        self.forget_account(None);
+        if let Some(token) = token {
+            self.logout_job.request((base, token), |(base, token)| {
+                Api::new(base, None).logout(&token)
+            });
+        }
+    }
+
+    /// Drop the local account and every piece of remote-derived state. In-flight answers are
+    /// invalidated before they can reinstall the profile or shelf.
+    fn forget_account(&mut self, notice: Option<String>) {
         self.profile.username = None;
         self.profile.token = None;
         self.profile.last_sync_at = None;
         self.profile.last_sync_device = None;
         self.sync_state = SyncState::Local;
+        self.pending = None;
+        self.request_stamp = self.request_stamp.wrapping_add(1);
+        // A landed-but-untaken answer must not survive the stamp bump either.
+        self.sync.cancel();
+        // A deletion confirmed before this sign-out may still finish on the server, but its
+        // answer must not clear a session created afterwards.
+        self.delete_job.cancel();
+        self.delete_confirm = false;
         self.persist();
         self.screen = Screen::Auth;
         self.auth_mode = AuthMode::SignIn;
         self.auth.error = None;
         self.auth.server.replace_text(&self.profile.server);
         self.auth.password.clear();
+        if let Some(notice) = notice {
+            self.notice = Some(notice);
+        }
+    }
+
+    /// Delete the remote account. The view asks for a second press before calling this.
+    fn delete_account(&mut self) {
+        self.delete_confirm = false;
+        // A second confirmation while the first answer is on the wire would race a 401 from the
+        // already-deleted account, so only one deletion owns the slot.
+        if self.deleting() {
+            return;
+        }
+        let Some(token) = self.profile.token.clone() else {
+            self.auth.error = Some("Sign in to delete an account.".into());
+            return;
+        };
+        let base = normalize_base(&self.profile.server);
+        // Deletion now owns the wire, and the canceled request cannot settle. Fall back to the
+        // last known sync so a failed deletion does not leave a permanent "Syncing…" label.
+        if matches!(self.sync_state, SyncState::Syncing | SyncState::SigningIn) {
+            self.sync_state = match self.profile.last_sync_at {
+                Some(at) => SyncState::Synced { at },
+                None => SyncState::Local,
+            };
+        }
+        self.pending = None;
+        self.request_stamp = self.request_stamp.wrapping_add(1);
+        self.sync.cancel();
+        self.delete_job.request((base, token), |(base, token)| {
+            Api::new(base, None).delete_account(&token)
+        });
+    }
+
+    fn deleting(&self) -> bool {
+        self.delete_job.is_pending()
+    }
+
+    fn finish_delete(&mut self, result: Result<(), String>) -> bool {
+        match result {
+            Ok(()) => {
+                self.forget_account(Some("Your account and synced data were deleted.".into()));
+                true
+            }
+            Err(e) => {
+                self.notice = Some(e.clone());
+                self.auth.error = Some(e);
+                true
+            }
+        }
     }
 
     fn sync_label(&self) -> String {
@@ -1488,6 +1587,8 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
     s.covers.borrow_mut().install(waker.clone());
     s.source.set_waker(waker.clone());
     s.sync.set_waker(waker.clone());
+    s.logout_job.set_waker(waker.clone());
+    s.delete_job.set_waker(waker.clone());
     s.plugin_job.set_waker(waker.clone());
     s.manifest_job.set_waker(waker.clone());
     s.update_job.set_waker(waker.clone());
@@ -1532,8 +1633,15 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    if let Some(result) = s.sync.take() {
-        changed |= s.finish_request(result);
+    if let Some((stamp, result)) = s.sync.take() {
+        changed |= s.finish_request(stamp, result);
+    }
+    // Revocation is best-effort: a failure never blocks the local sign-out that already ran.
+    if let Some(result) = s.logout_job.take() {
+        drop(result);
+    }
+    if let Some(result) = s.delete_job.take() {
+        changed |= s.finish_delete(result);
     }
     if let Some(event) = s.plugin_job.take() {
         changed |= s.finish_plugin(event);
@@ -1569,6 +1677,7 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return match s.screen {
             Screen::Account | Screen::Discover => {
                 s.screen = Screen::Library;
+                s.delete_confirm = false;
                 true
             }
             Screen::SourceReader if s.typography_open => {

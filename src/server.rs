@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -51,6 +51,10 @@ struct Db {
     /// Hash of the bearer token -> username. Tokens themselves are never stored.
     #[serde(default)]
     sessions: BTreeMap<String, String>,
+    /// Token hash -> Unix seconds after which the session is refused. Sessions written before
+    /// expiries existed have no entry and stay valid.
+    #[serde(default)]
+    session_expiry: BTreeMap<String, u64>,
 }
 
 pub struct SyncServer {
@@ -200,6 +204,56 @@ fn token_hash(token: &str) -> String {
     ))
 }
 
+/// How long a freshly issued bearer session stays usable.
+const SESSION_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+
+fn session_now() -> u64 {
+    now_ms() / 1_000
+}
+
+/// Drop sessions whose expiry has passed from both maps. A session with no expiry entry predates
+/// expiries and is grandfathered, so it stays valid.
+fn prune_sessions(db: &mut Db, now: u64) {
+    let expired: Vec<String> = db
+        .session_expiry
+        .iter()
+        .filter(|(_, expiry)| **expiry <= now)
+        .map(|(hash, _)| hash.clone())
+        .collect();
+    for hash in &expired {
+        db.sessions.remove(hash);
+        db.session_expiry.remove(hash);
+    }
+}
+
+/// Record a fresh bearer session for `username`, valid for `SESSION_TTL_SECS` from `now`.
+fn start_session(db: &mut Db, username: &str, token: &str, now: u64) {
+    let hash = token_hash(token);
+    db.sessions.insert(hash.clone(), username.to_string());
+    db.session_expiry.insert(hash, now + SESSION_TTL_SECS);
+}
+
+/// Resolve the request's bearer token to a live session as `(token hash, username)`. A missing,
+/// unknown or expired token is `None` without saying which. An expired session is revoked here
+/// and persisted, so a stale token cannot keep occupying the file.
+fn live_session(db: &mut Db, req: &Request, path: &PathBuf) -> Option<(String, String)> {
+    let hash = token_hash(bearer(req)?);
+    if let Some(expiry) = db.session_expiry.get(&hash).copied() {
+        if expiry <= session_now() {
+            db.sessions.remove(&hash);
+            db.session_expiry.remove(&hash);
+            if let Err(e) = save_db(path, db) {
+                eprintln!("taishan-sync: {e}");
+            }
+            return None;
+        }
+    }
+    db.sessions
+        .get(&hash)
+        .cloned()
+        .map(|username| (hash, username))
+}
+
 struct Request {
     method: String,
     path: String,
@@ -269,7 +323,60 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
     })
 }
 
-fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
+/// Browser origins allowed to call this server, from `TAISHAN_SYNC_ORIGINS`
+/// (comma separated, trimmed, empty entries ignored). Empty means no browser
+/// origin is accepted: no CORS headers are emitted and the server stays
+/// same-origin only. Read once per process.
+fn allowed_origins() -> &'static [String] {
+    static ORIGINS: LazyLock<Vec<String>> = LazyLock::new(|| {
+        std::env::var("TAISHAN_SYNC_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty())
+            .map(str::to_string)
+            .collect()
+    });
+    ORIGINS.as_slice()
+}
+
+/// The CORS decision for one response. `origin` is `Some` only when the request
+/// carried an `Origin` that exactly matches the allowlist.
+#[derive(Default)]
+struct Cors {
+    origin: Option<String>,
+}
+
+impl Cors {
+    /// No CORS headers; used when the request could not be read.
+    fn none() -> Cors {
+        Cors::default()
+    }
+
+    fn for_request(req: &Request) -> Cors {
+        let origin = req
+            .headers
+            .get("origin")
+            .filter(|origin| {
+                allowed_origins()
+                    .iter()
+                    .any(|allowed| allowed.as_str() == origin.as_str())
+            })
+            .cloned();
+        Cors { origin }
+    }
+
+    fn headers(&self) -> String {
+        match &self.origin {
+            Some(origin) => format!(
+                "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET,POST,DELETE,OPTIONS\r\nAccess-Control-Allow-Headers: Authorization,Content-Type\r\nAccess-Control-Max-Age: 86400\r\n"
+            ),
+            None => String::new(),
+        }
+    }
+}
+
+fn respond(stream: &mut TcpStream, cors: &Cors, status: u16, body: &[u8]) {
     let reason = match status {
         200 => "OK",
         201 => "Created",
@@ -283,23 +390,25 @@ fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
         _ => "Internal Server Error",
     };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n{}\r\n",
+        body.len(),
+        cors.headers()
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
 }
 
-fn json_response(stream: &mut TcpStream, status: u16, value: &impl Serialize) {
+fn json_response(stream: &mut TcpStream, cors: &Cors, status: u16, value: &impl Serialize) {
     let body =
         serde_json::to_vec(value).unwrap_or_else(|_| br#"{"error":"encoding failed"}"#.to_vec());
-    respond(stream, status, &body);
+    respond(stream, cors, status, &body);
 }
 
-fn error(stream: &mut TcpStream, status: u16, message: impl Into<String>) {
+fn error(stream: &mut TcpStream, cors: &Cors, status: u16, message: impl Into<String>) {
     json_response(
         stream,
+        cors,
         status,
         &serde_json::json!({ "error": message.into() }),
     );
@@ -429,33 +538,74 @@ fn reply(user: &User, token: Option<String>) -> SyncReply {
     }
 }
 
+fn delete_account(
+    stream: &mut TcpStream,
+    cors: &Cors,
+    req: &Request,
+    db: &Arc<Mutex<Db>>,
+    path: &PathBuf,
+) {
+    let mut guard = match db.lock() {
+        Ok(g) => g,
+        Err(_) => return error(stream, cors, 500, "Sync storage is unavailable"),
+    };
+    let Some((_, username)) = live_session(&mut guard, req, path) else {
+        return error(stream, cors, 401, "Sign in to delete an account");
+    };
+    guard.users.remove(&username);
+    let revoked: Vec<String> = guard
+        .sessions
+        .iter()
+        .filter(|(_, owner)| owner.as_str() == username.as_str())
+        .map(|(hash, _)| hash.clone())
+        .collect();
+    for hash in revoked {
+        guard.sessions.remove(&hash);
+        guard.session_expiry.remove(&hash);
+    }
+    if let Err(e) = save_db(path, &guard) {
+        eprintln!("taishan-sync: {e}");
+        return error(stream, cors, 500, "Could not delete the account");
+    }
+    json_response(stream, cors, 200, &serde_json::json!({ "ok": true }));
+}
+
 fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
     let req = match read_request(&mut stream) {
         Ok(req) => req,
         Err(e) => {
-            error(&mut stream, 400, e);
+            error(&mut stream, &Cors::none(), 400, e);
             return;
         }
     };
+    // Native clients send no `Origin` and are unaffected: they simply get no CORS
+    // headers. Requests are never rejected for a missing or unlisted origin.
+    let cors = Cors::for_request(&req);
 
     if req.method == "OPTIONS" {
-        respond(&mut stream, 204, &[]);
+        respond(&mut stream, &cors, 204, &[]);
         return;
     }
 
     if req.method == "GET" && req.path == "/api/health" {
         json_response(
             &mut stream,
+            &cors,
             200,
             &serde_json::json!({ "ok": true, "service": "taishan-sync" }),
         );
         return;
     }
 
+    if req.method == "DELETE" && req.path == "/api/account" {
+        delete_account(&mut stream, &cors, &req, &db, &path);
+        return;
+    }
+
     let body = match req.method.as_str() {
         "POST" => req.body.clone(),
         _ => {
-            error(&mut stream, 405, "Use POST for this endpoint");
+            error(&mut stream, &cors, 405, "Use POST for this endpoint");
             return;
         }
     };
@@ -464,12 +614,12 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
         "/api/salt" => {
             let salt: SaltRequest = match serde_json::from_slice(&body) {
                 Ok(s) => s,
-                Err(e) => return error(&mut stream, 400, format!("Invalid request: {e}")),
+                Err(e) => return error(&mut stream, &cors, 400, format!("Invalid request: {e}")),
             };
             let username = salt.username.trim().to_ascii_lowercase();
             let guard = match db.lock() {
                 Ok(g) => g,
-                Err(_) => return error(&mut stream, 500, "Sync storage is unavailable"),
+                Err(_) => return error(&mut stream, &cors, 500, "Sync storage is unavailable"),
             };
             let (value, kdf) = guard
                 .users
@@ -478,6 +628,7 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
                 .unwrap_or_else(|| (random_hex(16), KDF_ID.to_string()));
             json_response(
                 &mut stream,
+                &cors,
                 200,
                 &serde_json::json!({ "salt": value, "kdf": kdf }),
             );
@@ -485,7 +636,7 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
         "/api/register" => {
             let auth: AuthRequest = match serde_json::from_slice(&body) {
                 Ok(a) => a,
-                Err(e) => return error(&mut stream, 400, format!("Invalid request: {e}")),
+                Err(e) => return error(&mut stream, &cors, 400, format!("Invalid request: {e}")),
             };
             let username = auth.username.trim().to_ascii_lowercase();
             if !(3..=32).contains(&username.len())
@@ -495,22 +646,25 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
             {
                 return error(
                     &mut stream,
+                    &cors,
                     400,
                     "Username must be 3–32 letters, digits, _ or -",
                 );
             }
             let Some(salt) = auth.salt.as_deref() else {
-                return error(&mut stream, 400, "Missing password salt");
+                return error(&mut stream, &cors, 400, "Missing password salt");
             };
             if !valid_hex(salt, 16) || !valid_hex(&auth.verifier, 32) {
-                return error(&mut stream, 400, "Invalid password proof");
+                return error(&mut stream, &cors, 400, "Invalid password proof");
             }
             let mut guard = match db.lock() {
                 Ok(g) => g,
-                Err(_) => return error(&mut stream, 500, "Sync storage is unavailable"),
+                Err(_) => return error(&mut stream, &cors, 500, "Sync storage is unavailable"),
             };
+            let now = session_now();
+            prune_sessions(&mut guard, now);
             if guard.users.contains_key(&username) {
-                return error(&mut stream, 409, "That username is taken");
+                return error(&mut stream, &cors, 409, "That username is taken");
             }
             let mut user = User {
                 salt: salt.to_string(),
@@ -523,82 +677,105 @@ fn handle_connection(mut stream: TcpStream, db: Arc<Mutex<Db>>, path: PathBuf) {
             merge_library(&mut user, auth.library);
             let token = random_hex(32);
             guard.users.insert(username.clone(), user);
-            guard.sessions.insert(token_hash(&token), username.clone());
+            start_session(&mut guard, &username, &token, now);
             let user = guard.users.get(&username).cloned().unwrap_or_default();
             if let Err(e) = save_db(&path, &guard) {
                 eprintln!("taishan-sync: {e}");
-                return error(&mut stream, 500, "Could not save the new account");
+                return error(&mut stream, &cors, 500, "Could not save the new account");
             }
             let mut reply = reply(&user, Some(token));
             reply.username = username;
-            json_response(&mut stream, 201, &reply);
+            json_response(&mut stream, &cors, 201, &reply);
         }
         "/api/login" => {
             let auth: AuthRequest = match serde_json::from_slice(&body) {
                 Ok(a) => a,
-                Err(e) => return error(&mut stream, 400, format!("Invalid request: {e}")),
+                Err(e) => return error(&mut stream, &cors, 400, format!("Invalid request: {e}")),
             };
             let username = auth.username.trim().to_ascii_lowercase();
             let mut guard = match db.lock() {
                 Ok(g) => g,
-                Err(_) => return error(&mut stream, 500, "Sync storage is unavailable"),
+                Err(_) => return error(&mut stream, &cors, 500, "Sync storage is unavailable"),
             };
+            let now = session_now();
+            prune_sessions(&mut guard, now);
             let Some(existing) = guard.users.get(&username).cloned() else {
-                return error(&mut stream, 401, "Incorrect username or password");
+                return error(&mut stream, &cors, 401, "Incorrect username or password");
             };
             if existing.kdf != KDF_ID || !valid_hex(&auth.verifier, 32) {
-                return error(&mut stream, 401, "Incorrect username or password");
+                return error(&mut stream, &cors, 401, "Incorrect username or password");
             }
             let candidate = verifier_hash(&auth.verifier);
             if !same(&candidate, &existing.verifier_hash) {
-                return error(&mut stream, 401, "Incorrect username or password");
+                return error(&mut stream, &cors, 401, "Incorrect username or password");
             }
             let token = random_hex(32);
             let Some(user) = guard.users.get_mut(&username) else {
-                return error(&mut stream, 500, "Account disappeared");
+                return error(&mut stream, &cors, 500, "Account disappeared");
             };
             merge(user, auth.progress, &auth.device);
             merge_library(user, auth.library);
             let user = user.clone();
-            guard.sessions.insert(token_hash(&token), username.clone());
+            start_session(&mut guard, &username, &token, now);
             if let Err(e) = save_db(&path, &guard) {
                 eprintln!("taishan-sync: {e}");
-                return error(&mut stream, 500, "Could not save the session");
+                return error(&mut stream, &cors, 500, "Could not save the session");
             }
             let mut reply = reply(&user, Some(token));
             reply.username = username;
-            json_response(&mut stream, 200, &reply);
+            json_response(&mut stream, &cors, 200, &reply);
         }
         "/api/sync" => {
-            let Some(token) = bearer(&req).map(str::to_string) else {
-                return error(&mut stream, 401, "Sign in to sync");
-            };
+            if bearer(&req).is_none() {
+                return error(&mut stream, &cors, 401, "Sign in to sync");
+            }
             let sync: SyncRequest = match serde_json::from_slice(&body) {
                 Ok(s) => s,
-                Err(e) => return error(&mut stream, 400, format!("Invalid request: {e}")),
+                Err(e) => return error(&mut stream, &cors, 400, format!("Invalid request: {e}")),
             };
             let mut guard = match db.lock() {
                 Ok(g) => g,
-                Err(_) => return error(&mut stream, 500, "Sync storage is unavailable"),
+                Err(_) => return error(&mut stream, &cors, 500, "Sync storage is unavailable"),
             };
-            let Some(username) = guard.sessions.get(&token_hash(&token)).cloned() else {
-                return error(&mut stream, 401, "This session has expired; sign in again");
+            let Some((_, username)) = live_session(&mut guard, &req, &path) else {
+                return error(
+                    &mut stream,
+                    &cors,
+                    401,
+                    "This session has expired; sign in again",
+                );
             };
             let Some(user) = guard.users.get_mut(&username) else {
-                return error(&mut stream, 401, "This account no longer exists");
+                return error(&mut stream, &cors, 401, "This account no longer exists");
             };
             merge(user, sync.progress, &sync.device);
             merge_library(user, sync.library);
             let user = user.clone();
             if let Err(e) = save_db(&path, &guard) {
                 eprintln!("taishan-sync: {e}");
-                return error(&mut stream, 500, "Sync data was not saved");
+                return error(&mut stream, &cors, 500, "Sync data was not saved");
             }
             let mut reply = reply(&user, None);
             reply.username = username;
-            json_response(&mut stream, 200, &reply);
+            json_response(&mut stream, &cors, 200, &reply);
         }
-        _ => error(&mut stream, 404, "No such endpoint"),
+        "/api/logout" => {
+            // Signing out is never an error, and an unknown or already revoked token is not worth
+            // distinguishing: the answer is the same either way.
+            if let Ok(mut guard) = db.lock() {
+                if let Some(hash) = bearer(&req).map(token_hash) {
+                    let revoked = guard.sessions.remove(&hash).is_some();
+                    let expired = guard.session_expiry.remove(&hash).is_some();
+                    if revoked || expired {
+                        if let Err(e) = save_db(&path, &guard) {
+                            eprintln!("taishan-sync: {e}");
+                        }
+                    }
+                }
+            }
+            json_response(&mut stream, &cors, 200, &serde_json::json!({ "ok": true }));
+        }
+        _ => error(&mut stream, &cors, 404, "No such endpoint"),
     }
 }
 

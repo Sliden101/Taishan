@@ -148,7 +148,7 @@ describe("fetch proxy", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("reuses an authenticated session briefly after the row is gone", async () => {
+  it("revokes a fetch session as soon as the row is gone", async () => {
     const account = await register("proxycachetoken");
     const fetchMock = vi.fn(
       async () =>
@@ -168,7 +168,7 @@ describe("fetch proxy", () => {
 
     expect(
       (await post("/api/fetch", { source: "asurascans", url: secondUrl }, account.token)).status,
-    ).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    ).toBe(401);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 })

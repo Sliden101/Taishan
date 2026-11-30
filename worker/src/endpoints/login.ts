@@ -2,10 +2,9 @@ import { contentJson, OpenAPIRoute } from "chanfana";
 import { authSchema, errorSchema, replySchema } from "../schemas";
 import {
   hashVerifier,
-  hashToken,
+  issueSession,
   KDF_ID,
   normalizeUsername,
-  randomHex,
   timingSafeEqualHex,
   validHex,
 } from "../auth";
@@ -56,15 +55,7 @@ export class Login extends OpenAPIRoute {
       return fail(c, 401, "Incorrect username or password");
     }
 
-    const token = randomHex(32);
-    const tokenHash = await hashToken(token);
-    const now = Date.now();
-    await c.env.DB.prepare(
-      `INSERT INTO sessions (token_hash, username, created_at)
-       VALUES (?, ?, ?)`,
-    )
-      .bind(tokenHash, username, now)
-      .run();
+    const token = await issueSession(c.env.DB, username);
     await mergeRows(c.env.DB, username, body.device ?? "", body.progress ?? []);
     await mergeLibraryRows(c.env.DB, username, body.library ?? []);
 

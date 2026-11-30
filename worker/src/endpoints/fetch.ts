@@ -1,11 +1,7 @@
-import { hashToken } from "../auth";
+import { authenticate } from "../auth";
 import { sourcePolicy } from "../source-policy";
 import { fail } from "../responses";
 import type { AppContext } from "../types";
-
-interface SessionRow {
-  username: string;
-}
 
 interface FetchBody {
   source?: unknown;
@@ -19,35 +15,10 @@ const CACHE_PATH = "/__taishan_fetch_cache";
 const CACHE_VERSION = "v1";
 const LISTING_TTL_SECONDS = 300;
 const CHAPTER_TTL_SECONDS = 3_600;
-const TOKEN_TTL_MS = 30_000;
-const TOKEN_CACHE_MAX = 256;
-const TOKEN_CACHE = new Map<string, { username: string; at: number }>();
 
 export async function fetchProxy(c: AppContext) {
-  const header = c.req.header("authorization") ?? "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-  if (!token) return fail(c, 401, "Sign in to use web sources");
-  const tokenHash = await hashToken(token);
-  const cachedToken = TOKEN_CACHE.get(tokenHash);
-  let session: SessionRow | null = null;
-  if (cachedToken && Date.now() - cachedToken.at < TOKEN_TTL_MS) {
-    session = { username: cachedToken.username };
-  } else {
-    session = await c.env.DB.prepare(
-      `SELECT username FROM sessions WHERE token_hash = ?`,
-    )
-      .bind(tokenHash)
-      .first<SessionRow>();
-    if (session) {
-      TOKEN_CACHE.set(tokenHash, { username: session.username, at: Date.now() });
-      while (TOKEN_CACHE.size > TOKEN_CACHE_MAX) {
-        const oldest = TOKEN_CACHE.keys().next().value;
-        if (oldest === undefined) break;
-        TOKEN_CACHE.delete(oldest);
-      }
-    }
-  }
-  if (!session) return fail(c, 401, "This session has expired; sign in again");
+  const session = await authenticate(c.req.raw, c.env);
+  if (session instanceof Response) return session;
 
   let body: FetchBody;
   try {

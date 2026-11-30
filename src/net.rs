@@ -251,6 +251,17 @@ impl Api {
         self.post("/api/sync", &body, Some(token))
     }
 
+    /// End the session for `token`. The acknowledgement body is not needed, so any 2xx is enough;
+    /// a stale or already-revoked token still counts as success.
+    pub fn logout(&self, token: &str) -> Result<(), String> {
+        self.call("POST", "/api/logout", Some(token))
+    }
+
+    /// Delete the account behind `token` and every session and sync row it owns.
+    pub fn delete_account(&self, token: &str) -> Result<(), String> {
+        self.call("DELETE", "/api/account", Some(token))
+    }
+
     fn post<B: Serialize, R: for<'de> Deserialize<'de>>(
         &self,
         path: &str,
@@ -259,16 +270,29 @@ impl Api {
     ) -> Result<R, String> {
         let payload =
             serde_json::to_vec(body).map_err(|e| format!("Could not encode the request: {e}"))?;
-        let (status, bytes) = http_post(&self.base, path, &payload, token)?;
+        let (status, bytes) =
+            http_request(&self.base, "POST", path, Some(payload.as_slice()), token)?;
         if !(200..300).contains(&status) {
-            let message = serde_json::from_slice::<ErrorReply>(&bytes)
-                .map(|e| e.error)
-                .unwrap_or_else(|_| format!("The sync server answered {status}"));
-            return Err(message);
+            return Err(error_message(status, &bytes));
         }
         serde_json::from_slice(&bytes)
             .map_err(|e| format!("The sync server sent an unreadable answer: {e}"))
     }
+
+    /// A request whose success carries nothing this client needs.
+    fn call(&self, method: &str, path: &str, token: Option<&str>) -> Result<(), String> {
+        let (status, bytes) = http_request(&self.base, method, path, None, token)?;
+        if !(200..300).contains(&status) {
+            return Err(error_message(status, &bytes));
+        }
+        Ok(())
+    }
+}
+
+fn error_message(status: u16, bytes: &[u8]) -> String {
+    serde_json::from_slice::<ErrorReply>(bytes)
+        .map(|e| e.error)
+        .unwrap_or_else(|_| format!("The sync server answered {status}"))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -303,12 +327,13 @@ pub fn normalize_base(base: &str) -> String {
     }
 }
 
-/// A blocking POST. Runs on a `Latest` worker, never the UI thread.
+/// A blocking HTTP request. Runs on a `Latest` worker, never the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
-fn http_post(
+fn http_request(
     base: &str,
+    method: &str,
     path: &str,
-    body: &[u8],
+    body: Option<&[u8]>,
     token: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
     let url = format!("{base}{path}");
@@ -316,11 +341,18 @@ fn http_post(
         .timeout(Duration::from_secs(10))
         .user_agent("Taishan/0.1")
         .build();
-    let mut request = agent.post(&url).set("Content-Type", "application/json");
+    let mut request = agent.request(method, &url);
+    if body.is_some() {
+        request = request.set("Content-Type", "application/json");
+    }
     if let Some(token) = token {
         request = request.set("Authorization", &format!("Bearer {token}"));
     }
-    let response = match request.send_bytes(body) {
+    let sent = match body {
+        Some(body) => request.send_bytes(body),
+        None => request.call(),
+    };
+    let response = match sent {
         Ok(response) => response,
         Err(ureq::Error::Status(status, response)) => {
             let mut bytes = Vec::new();
@@ -344,10 +376,11 @@ fn http_post(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn http_post(
+fn http_request(
     base: &str,
+    method: &str,
     path: &str,
-    body: &[u8],
+    body: Option<&[u8]>,
     token: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
     use wasm_bindgen::{JsCast, JsValue};
@@ -355,20 +388,24 @@ fn http_post(
     let url = format!("{base}{path}");
     let window = web_sys::window().ok_or("Browser window is unavailable")?;
     let headers = web_sys::Headers::new().map_err(|_| "Could not create request headers")?;
-    headers
-        .set("Content-Type", "application/json")
-        .map_err(|_| "Could not set the request content type")?;
+    if body.is_some() {
+        headers
+            .set("Content-Type", "application/json")
+            .map_err(|_| "Could not set the request content type")?;
+    }
     if let Some(token) = token {
         headers
             .set("Authorization", &format!("Bearer {token}"))
             .map_err(|_| "Could not set the session header")?;
     }
     let init = web_sys::RequestInit::new();
-    init.set_method("POST");
+    init.set_method(method);
     init.set_headers(&headers);
-    init.set_body(&JsValue::from_str(
-        std::str::from_utf8(body).map_err(|e| format!("Could not encode the request: {e}"))?,
-    ));
+    if let Some(body) = body {
+        init.set_body(&JsValue::from_str(
+            std::str::from_utf8(body).map_err(|e| format!("Could not encode the request: {e}"))?,
+        ));
+    }
     let promise = window.fetch_with_str_and_init(&url, &init);
     let response_value = crate::task_wait(&promise)?;
     let response: web_sys::Response = response_value

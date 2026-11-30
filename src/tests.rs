@@ -484,6 +484,76 @@ fn a_bad_password_keeps_you_on_the_form_with_an_explanation() {
 }
 
 #[test]
+fn a_stale_auth_reply_cannot_restore_a_signed_out_account() {
+    let dir = TempDir::new("stale-auth");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.request_stamp = 7;
+    let stale = rt.state.request_stamp;
+    rt.state.sign_out();
+    let reply = crate::net::SyncReply {
+        username: "wren".into(),
+        token: Some("stale-token".into()),
+        progress: Vec::new(),
+        library: Vec::new(),
+        synced_at: 0,
+    };
+    assert!(!rt.state.finish_request(stale, Ok(reply)));
+    assert!(rt.state.profile.token.is_none());
+    assert!(rt.state.profile.username.is_none());
+}
+
+#[test]
+fn sign_out_revokes_the_self_hosted_session() {
+    let server_dir = TempDir::new("logout-server");
+    let server =
+        SyncServer::start("127.0.0.1:0", server_dir.path().join("sync.json")).expect("sync server");
+    let dir = TempDir::new("logout-client");
+    let mut rt = runtime(State::new(Store::at(dir.path()), Some(server.url())));
+    sign_in(&mut rt, "wren", "lanternlight", true);
+    let token = rt.state.profile.token.clone().expect("signed-in token");
+    rt.state.sign_out();
+    let api = crate::net::Api::new(server.url(), Some(token));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if api.sync("probe", Vec::new(), Vec::new()).is_err() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "logout never revoked the session"
+        );
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn deleting_an_account_removes_the_self_hosted_login() {
+    let server_dir = TempDir::new("delete-server");
+    let server =
+        SyncServer::start("127.0.0.1:0", server_dir.path().join("sync.json")).expect("sync server");
+    let dir = TempDir::new("delete-client");
+    let mut rt = runtime(State::new(Store::at(dir.path()), Some(server.url())));
+    sign_in(&mut rt, "wren", "lanternlight", true);
+    rt.state.delete_account();
+    assert!(
+        pump_until(&mut rt, Duration::from_secs(15), |s| s
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("deleted"))),
+        "account deletion never answered: {:?}",
+        rt.state.notice
+    );
+    assert!(rt.state.profile.token.is_none());
+    let api = crate::net::Api::new(server.url(), None);
+    assert!(
+        api.login("wren", "lanternlight", "probe", Vec::new(), Vec::new())
+            .is_err(),
+        "the deleted account must not sign in"
+    );
+}
+
+#[test]
 fn auth_switches_mode_reveals_the_server_and_can_skip_signing_in() {
     let dir = TempDir::new("auth-ui");
     let mut rt = runtime(State::new(Store::at(dir.path()), None));
