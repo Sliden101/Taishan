@@ -3,7 +3,7 @@ use crate::prelude::*;
 use crate::ui::theme::*;
 
 pub(crate) fn empty_source(p: Paint, message: &str) -> El {
-    col().w_full().h_full().center().padding(30.0).child(
+    col().w_full().center().padding(30.0).child(
         text(message)
             .font(TextStyle::new(13.0, 450.0))
             .color(p.t.text_secondary),
@@ -12,6 +12,7 @@ pub(crate) fn empty_source(p: Paint, message: &str) -> El {
 
 pub(crate) fn loading_row(p: Paint, message: &str) -> El {
     row()
+        .role("status")
         .w_full()
         .padding(12.0)
         .gap(8.0)
@@ -42,9 +43,18 @@ pub(crate) fn notice_banner(notice: &str, p: Paint) -> El {
                 .grow(1.0),
         )
         .child(
-            el().size(18.0, 18.0)
+            el().key("notice-dismiss")
+                .role("button")
+                .label("Dismiss notice")
+                .size(44.0, 44.0)
+                .min_w(44.0)
+                .min_h(44.0)
                 .center()
+                .radius(radius::SM)
+                .hover(p.t.hover)
+                .press(p.t.press)
                 .cursor(Cursor::Pointer)
+                .focusable(true)
                 .on_press(|s: &mut State| {
                     s.notice = None;
                 })
@@ -54,6 +64,7 @@ pub(crate) fn notice_banner(notice: &str, p: Paint) -> El {
 
 pub(crate) fn error_banner(message: &str, p: Paint) -> El {
     row()
+        .role("alert")
         .w_full()
         .padding(10.0)
         .radius(radius::SM)

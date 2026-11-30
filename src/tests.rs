@@ -111,6 +111,29 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
     }
 }
 
+fn scroll_control_into_view(rt: &mut Runtime<State>, viewport: &str, key: &str) {
+    let (view, _) = rt
+        .presented(viewport)
+        .unwrap_or_else(|| panic!("no scroll viewport `{viewport}`"));
+    for _ in 0..12 {
+        let (rect, _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("no element `{key}`"));
+        if rect[1] >= view[1] - 0.5 && rect[1] + rect[3] <= view[1] + view[3] + 0.5 {
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            return;
+        }
+        let delta = if rect[1] < view[1] { 160.0 } else { -160.0 };
+        rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, delta);
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    panic!("`{key}` never scrolled into `{viewport}`");
+}
+
 fn type_text(rt: &mut Runtime<State>, field: &str, text: &str) {
     tap(rt, field);
     rt.key(KeyEvent {
@@ -253,6 +276,9 @@ fn sign_in(rt: &mut Runtime<State>, username: &str, password: &str, create: bool
     }
     type_text(rt, "auth-username", username);
     type_text(rt, "auth-password", password);
+    if create {
+        type_text(rt, "auth-password-confirm", password);
+    }
     tap(rt, "auth-submit");
     let landed = pump_until(rt, Duration::from_secs(15), |s| {
         s.screen == Screen::Library || s.auth.error.is_some()
@@ -568,6 +594,137 @@ fn auth_switches_mode_reveals_the_server_and_can_skip_signing_in() {
     tap(&mut rt, "auth-offline");
     assert_eq!(rt.state.screen, Screen::Library);
     assert!(matches!(rt.state.sync_state, SyncState::Local));
+}
+
+#[test]
+fn auth_fits_a_narrow_desktop_without_clipping() {
+    let dir = TempDir::new("auth-narrow");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.screen = Screen::Auth;
+    rt.set_viewport((800.0, 600.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    for key in [
+        "auth-username",
+        "auth-password",
+        "auth-submit",
+        "auth-server-toggle",
+    ] {
+        let (rect, _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} is laid out"));
+        assert!(
+            rect[0] >= -0.5 && rect[0] + rect[2] <= 800.5,
+            "{key} stays inside the narrow desktop: {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn library_source_card_back_returns_to_library() {
+    let dir = TempDir::new("library-source-back");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.screen = Screen::Library;
+    rt.state
+        .profile
+        .sources
+        .installed_mut()
+        .push(InstalledPlugin {
+            id: "fixture-source".into(),
+            name: "Fixture Source".into(),
+            site: "example.com".into(),
+            lang: "en".into(),
+            version: "1.0.0".into(),
+            abi: 1,
+            path: String::new(),
+            target: PluginTarget::Native,
+            wasm: None,
+            hosts: Vec::new(),
+            ..InstalledPlugin::default()
+        });
+    rt.set_viewport((1180.0, 1500.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    tap(&mut rt, "library-source-fixture-source");
+    assert_eq!(rt.state.screen, Screen::SourceBrowse);
+    assert_eq!(rt.state.source.origin, Some(Screen::Library));
+    tap(&mut rt, "header-back");
+    assert_eq!(rt.state.screen, Screen::Library);
+}
+
+#[test]
+fn phone_reader_aa_sheet_changes_theme() {
+    let dir = TempDir::new("reader-aa-theme");
+    let mut state = State::new(Store::at(dir.path()), Some("http://127.0.0.1:1".into()));
+    scene_source_reader(&mut state);
+    let mut rt = runtime(state);
+    rt.set_viewport((390.0, 844.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "source-typography");
+    tap(&mut rt, "reader-theme-light");
+    assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Light);
+    tap(&mut rt, "reader-theme-dark");
+    assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Dark);
+}
+
+#[test]
+fn notice_dismiss_is_labelled_and_focusable() {
+    let dir = TempDir::new("notice-dismiss");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+    rt.state.notice = Some("Saved your change".into());
+    rt.invalidate();
+    rt.frame(0.0);
+    let tree = rt.accessibility_json();
+    let dismiss = a11y_node(&tree, "notice-dismiss").expect("notice close is exposed");
+    assert_eq!(dismiss["name"], "Dismiss notice");
+    tap(&mut rt, "notice-dismiss");
+    assert!(rt.state.notice.is_none());
+}
+
+#[test]
+fn account_sign_out_requires_confirmation() {
+    let dir = TempDir::new("account-signout");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    rt.state.profile.username = Some("wren".into());
+    rt.state.profile.token = Some("token".into());
+    rt.state.screen = Screen::Account;
+    rt.set_viewport((1180.0, 900.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+
+    tap(&mut rt, "account-signout");
+    assert!(rt.state.profile.token.is_some(), "first press only arms");
+    assert!(rt.find("account-signout-confirm").is_some());
+    tap(&mut rt, "account-signout-cancel");
+    assert!(rt.state.profile.token.is_some());
+
+    tap(&mut rt, "account-signout");
+    tap(&mut rt, "account-signout-confirm");
+    assert!(rt.state.profile.token.is_none());
+    assert_eq!(rt.state.screen, Screen::Auth);
+}
+
+#[test]
+fn chapter_search_empty_state_is_clearable() {
+    let dir = TempDir::new("chapter-search-empty");
+    let mut rt = runtime(State::new(
+        Store::at(dir.path()),
+        Some("http://127.0.0.1:1".into()),
+    ));
+    open_fixture_source(&mut rt);
+    tap(&mut rt, "source-item-0");
+    assert!(pump_until(&mut rt, Duration::from_secs(5), |s| s.screen
+        == Screen::SourceNovel));
+
+    type_text(&mut rt, "chapter-search", "no such chapter");
+    assert!(rt.find("chapter-search-clear").is_some());
+    tap(&mut rt, "chapter-search-clear");
+    assert!(rt.find("source-chapter-0").is_some());
 }
 
 #[test]
@@ -2432,13 +2589,13 @@ fn a_fresh_install_opens_on_a_dark_empty_library() {
     rt.frame(0.0);
     assert!(rt.find("library-search").is_some());
     assert!(rt.find("library-empty").is_some());
-    assert!(rt.find("library-empty-browse").is_some());
+    assert!(rt.find("library-find-sources").is_some());
     assert!(rt.find("book-lantern-road").is_none(), "no demo books");
     rt.set_viewport((390.0, 844.0), 2.0);
     rt.frame(1.0 / 120.0);
     rt.frame(1.0 / 120.0);
     assert!(rt.find("library-empty").is_some(), "phone empty state");
-    tap(&mut rt, "library-empty-browse");
+    tap(&mut rt, "library-find-sources");
     assert_eq!(rt.state.screen, Screen::Discover);
 }
 
@@ -2657,7 +2814,7 @@ fn library_shows_only_explicit_members_and_filters_them() {
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.find("library-empty").is_some());
-    assert!(rt.find("library-empty-browse").is_some());
+    assert!(rt.find("library-find-sources").is_some());
 }
 
 #[test]
@@ -3729,10 +3886,10 @@ fn account_theme_switch_sets_an_explicit_mode() {
     rt.invalidate();
     rt.frame(0.0);
 
-    tap(&mut rt, "prefs-theme");
+    tap(&mut rt, "account-theme-light");
     assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Light);
     assert!(!rt.state.profile.dark);
-    tap(&mut rt, "prefs-theme");
+    tap(&mut rt, "account-theme-dark");
     assert_eq!(rt.state.profile.theme_mode(), ThemeMode::Dark);
     assert!(rt.state.profile.dark);
 }
@@ -3753,10 +3910,15 @@ fn settings_and_account_share_reader_typography_values() {
     rt.frame(0.0);
 
     tap(&mut rt, "source-typography");
-    tap(&mut rt, "reader-typography-leading-relaxed");
-    tap(&mut rt, "reader-typography-typeface-serif");
-    tap(&mut rt, "reader-typography-measure-wide");
-    tap(&mut rt, "reader-typography-alignment-justify");
+    for key in [
+        "reader-typography-leading-relaxed",
+        "reader-typography-typeface-serif",
+        "reader-typography-measure-wide",
+        "reader-typography-alignment-justify",
+    ] {
+        scroll_control_into_view(&mut rt, "reader-typography-panel", key);
+        tap(&mut rt, key);
+    }
 
     rt.state.screen = Screen::Settings;
     rt.invalidate();
@@ -3813,6 +3975,7 @@ fn settings_and_account_share_reader_typography_values() {
     rt.state.screen = Screen::Settings;
     rt.invalidate();
     rt.frame(0.0);
+    scroll_control_into_view(&mut rt, "settings-scroll", "reader-typography-reset");
     tap(&mut rt, "reader-typography-reset");
     assert_eq!(
         rt.state.profile.reader_prefs,
@@ -3834,16 +3997,13 @@ fn settings_and_account_share_reader_typography_values() {
     rt.state.screen = Screen::Account;
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "reader-typography-typeface-serif");
-    let (account_scroll, _) = rt.presented("account-scroll").expect("account scroll");
-    rt.wheel(
-        account_scroll[0] + account_scroll[2] / 2.0,
-        account_scroll[1] + account_scroll[3] / 2.0,
-        -2000.0,
+    scroll_control_into_view(
+        &mut rt,
+        "account-scroll",
+        "reader-typography-typeface-serif",
     );
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
-    }
+    tap(&mut rt, "reader-typography-typeface-serif");
+    scroll_control_into_view(&mut rt, "account-scroll", "reader-typography-reset");
     tap(&mut rt, "reader-typography-reset");
     assert_eq!(
         rt.state.profile.reader_prefs,
@@ -3963,6 +4123,7 @@ fn chapter_search_bulk_mark_read_and_opening_mark_read_state() {
         "opening a chapter marks it read"
     );
     tap(&mut rt, "source-mark-all-read");
+    tap(&mut rt, "source-mark-all-confirm");
     rt.frame(0.0);
     assert_eq!(
         rt.state
@@ -4924,10 +5085,15 @@ fn reader_typography_change_keeps_the_scrolled_fraction() {
     );
 
     tap(&mut rt, "source-typography");
-    tap(&mut rt, "reader-typography-leading-relaxed");
-    tap(&mut rt, "reader-typography-typeface-serif");
-    tap(&mut rt, "reader-typography-measure-wide");
-    tap(&mut rt, "reader-typography-alignment-justify");
+    for key in [
+        "reader-typography-leading-relaxed",
+        "reader-typography-typeface-serif",
+        "reader-typography-measure-wide",
+        "reader-typography-alignment-justify",
+    ] {
+        scroll_control_into_view(&mut rt, "reader-typography-panel", key);
+        tap(&mut rt, key);
+    }
     for _ in 0..40 {
         rt.frame(1.0 / 60.0);
     }
@@ -5488,6 +5654,11 @@ fn reader_justification_fills_body_lines() {
     let start_sum: f32 = start.iter().map(|rect| rect[2]).sum();
 
     tap(&mut rt, "source-typography");
+    scroll_control_into_view(
+        &mut rt,
+        "reader-typography-panel",
+        "reader-typography-alignment-justify",
+    );
     tap(&mut rt, "reader-typography-alignment-justify");
     tap(&mut rt, "reader-typography-close");
     let justified = selection_rects(&mut rt);

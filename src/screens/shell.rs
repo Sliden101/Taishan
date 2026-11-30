@@ -23,7 +23,107 @@ pub(crate) fn desktop_shell(s: &State, p: Paint) -> El {
 }
 
 fn came_from_library(s: &State) -> bool {
-    s.screen == Screen::SourceNovel && s.source.origin == Some(Screen::Library)
+    matches!(s.screen, Screen::SourceBrowse | Screen::SourceNovel)
+        && s.source.origin == Some(Screen::Library)
+}
+
+/// Navigate from the shell's chrome, clearing transient confirmations owned by the screen we
+/// leave. Screen-local handlers reset their own; this covers a nav jump away mid-confirmation.
+fn go(s: &mut State, screen: Screen) {
+    if s.screen != screen {
+        if s.screen == Screen::Account {
+            s.sign_out_confirm = false;
+        }
+        if s.screen == Screen::SourceNovel {
+            s.mark_all_confirm = false;
+        }
+    }
+    s.screen = screen;
+}
+
+/// The heading and, when a screen has one, the back destination both shells draw. One match
+/// keeps the phone and desktop headers from drifting as screens are added; [`go`] clears
+/// transient confirmations for either layout.
+fn screen_chrome(s: &State) -> (String, Option<(&'static str, Screen)>) {
+    match s.screen {
+        Screen::Library => ("My library".to_string(), None),
+        Screen::Account => (
+            "Account & sync".to_string(),
+            Some(("Library", Screen::Library)),
+        ),
+        Screen::Settings => ("Settings".to_string(), Some(("Library", Screen::Library))),
+        Screen::Discover => ("Discover sources".to_string(), None),
+        Screen::SourceBrowse => {
+            // The browse page is entered from the shelf or Discover and back returns there,
+            // not always to Discover.
+            let back = s.source.origin.unwrap_or(Screen::Discover);
+            let label = if back == Screen::Library {
+                "Library"
+            } else {
+                "Discover"
+            };
+            (
+                s.source
+                    .plugin
+                    .as_ref()
+                    .map_or("Source".to_string(), |p| p.name.clone()),
+                Some((label, back)),
+            )
+        }
+        Screen::SourceNovel => {
+            // A story opened from the shelf returns to the shelf; one opened while browsing a
+            // source returns to that source's listing.
+            let back = s.source.origin.unwrap_or(Screen::SourceBrowse);
+            let label = if back == Screen::Library {
+                "Library"
+            } else {
+                "Source"
+            };
+            (
+                s.source
+                    .novel
+                    .as_ref()
+                    .map_or("Story".to_string(), |n| n.meta.name.clone()),
+                Some((label, back)),
+            )
+        }
+        Screen::SourceReader => (String::new(), None),
+        Screen::Auth => ("Sign in".to_string(), None),
+    }
+}
+
+/// The phone header's sync affordance. Signed out there is nothing to sync, so it is a plain
+/// status rather than a button that does nothing. Signed in it keeps the manual sync action,
+/// with a full-size hit target around the dot.
+fn mobile_sync_status(s: &State, p: Paint) -> El {
+    if !s.profile.signed_in() {
+        return row()
+            .key("sync-chip")
+            .role("status")
+            .label("Local only")
+            .h(44.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .child(el().size(7.0, 7.0).radius(3.5).fill(p.t.text_secondary))
+            .child(
+                text("Local only")
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(p.t.text_secondary),
+            );
+    }
+    el().key("sync-chip")
+        .role("button")
+        .label(format!("Sync: {}", s.sync_label()))
+        .size(44.0, 44.0)
+        .center()
+        .radius(radius::MD)
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .on_press(|s: &mut State| s.request_sync())
+        .child(el().size(8.0, 8.0).radius(4.0).fill(status_color(s, p)))
 }
 
 fn mobile_shell(s: &State, p: Paint) -> El {
@@ -39,42 +139,12 @@ fn mobile_shell(s: &State, p: Paint) -> El {
 }
 
 fn mobile_header(s: &State, p: Paint) -> El {
-    let (title, leading) = match s.screen {
-        Screen::Library => ("My library".to_string(), None),
-        Screen::Account => ("Account & sync".to_string(), None),
-        Screen::Settings => ("Settings".to_string(), None),
-        Screen::Discover => ("Discover sources".to_string(), None),
-        Screen::SourceBrowse => (
-            s.source
-                .plugin
-                .as_ref()
-                .map_or("Source".to_string(), |p| p.name.clone()),
-            Some(back_icon("header-back", "Discover", p, |s: &mut State| {
-                s.screen = Screen::Discover
-            })),
-        ),
-        Screen::SourceNovel => {
-            let back = s.source.origin.unwrap_or(Screen::SourceBrowse);
-            let label = if back == Screen::Library {
-                "Library"
-            } else {
-                "Source"
-            };
-            (
-                s.source
-                    .novel
-                    .as_ref()
-                    .map_or("Story".to_string(), |n| n.meta.name.clone()),
-                Some(back_icon("header-back", label, p, move |s: &mut State| {
-                    s.screen = back
-                })),
-            )
-        }
-        Screen::SourceReader | Screen::Auth => (String::new(), None),
-    };
+    let (title, leading) = screen_chrome(s);
     let mut left = row().min_w(0.0).grow(1.0).gap(8.0).center_y();
-    if let Some(leading) = leading {
-        left = left.child(leading);
+    if let Some((label, back)) = leading {
+        left = left.child(back_icon("header-back", label, p, move |s: &mut State| {
+            go(s, back)
+        }));
     } else if s.screen == Screen::Library {
         left = left.child(brand_mark(24.0, 7.0, p));
     }
@@ -84,16 +154,6 @@ fn mobile_header(s: &State, p: Paint) -> El {
             .color(p.t.text)
             .truncate(),
     );
-    let dot = el()
-        .key("sync-chip")
-        .role("button")
-        .label(format!("Sync: {}", s.sync_label()))
-        .size(24.0, 24.0)
-        .center()
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .on_press(|s: &mut State| s.request_sync())
-        .child(el().size(8.0, 8.0).radius(4.0).fill(status_color(s, p)));
     row()
         .w_full()
         .h(56.0)
@@ -107,9 +167,9 @@ fn mobile_header(s: &State, p: Paint) -> El {
             &SETTINGS,
             "header-settings",
             p,
-            |s: &mut State| s.screen = Screen::Settings,
+            |s: &mut State| go(s, Screen::Settings),
         ))
-        .child(dot)
+        .child(mobile_sync_status(s, p))
         .child(avatar_button(s, p))
 }
 
@@ -133,9 +193,12 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
         s.screen,
         Screen::Discover | Screen::SourceBrowse | Screen::SourceNovel
     ) && !from_library;
-    let account_active = s.screen == Screen::Account;
+    // Settings lives under the Account section, so its tab stays lit there.
+    let account_active = matches!(s.screen, Screen::Account | Screen::Settings);
     row()
         .key("mobile-tabs")
+        .role("tablist")
+        .label("Sections")
         .w_full()
         .h(64.0)
         .px(8.0)
@@ -149,7 +212,7 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
             "nav-library",
             library_active,
             p,
-            |s: &mut State| s.screen = Screen::Library,
+            |s: &mut State| go(s, Screen::Library),
         ))
         .child(mobile_tab(
             "Discover",
@@ -158,7 +221,7 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
             discover_active,
             p,
             |s: &mut State| {
-                s.screen = Screen::Discover;
+                go(s, Screen::Discover);
                 if s.profile.sources.view().catalog_count() == 0
                     && !s.profile.sources.repositories().is_empty()
                 {
@@ -172,7 +235,7 @@ fn mobile_tabs(s: &State, p: Paint) -> El {
             "nav-account",
             account_active,
             p,
-            |s: &mut State| s.screen = Screen::Account,
+            |s: &mut State| go(s, Screen::Account),
         ))
 }
 
@@ -244,7 +307,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
         "nav-library",
         s.screen == Screen::Library || from_library,
         p,
-        |s: &mut State| s.screen = Screen::Library,
+        |s: &mut State| go(s, Screen::Library),
     ));
     nav = nav.child(nav_row(
         "Discover sources",
@@ -255,7 +318,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
         ) && !from_library,
         p,
         |s: &mut State| {
-            s.screen = Screen::Discover;
+            go(s, Screen::Discover);
             if s.profile.sources.view().catalog_count() == 0
                 && !s.profile.sources.repositories().is_empty()
             {
@@ -268,14 +331,14 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
         "nav-account",
         s.screen == Screen::Account,
         p,
-        |s: &mut State| s.screen = Screen::Account,
+        |s: &mut State| go(s, Screen::Account),
     ));
     nav = nav.child(nav_row(
         "Settings",
         "nav-settings",
         s.screen == Screen::Settings,
         p,
-        |s: &mut State| s.screen = Screen::Settings,
+        |s: &mut State| go(s, Screen::Settings),
     ));
 
     let account = if signed_in {
@@ -290,7 +353,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
             .hover(p.t.hover)
             .press(p.t.press)
             .cursor(Cursor::Pointer)
-            .on_press(|s: &mut State| s.screen = Screen::Account)
+            .on_press(|s: &mut State| go(s, Screen::Account))
             .child(
                 el().size(30.0, 30.0)
                     .radius(15.0)
@@ -325,7 +388,7 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
             .fill(p.t.control_track)
             .hover(p.t.hover)
             .cursor(Cursor::Pointer)
-            .on_press(|s: &mut State| s.screen = Screen::Auth)
+            .on_press(|s: &mut State| go(s, Screen::Auth))
             .child(
                 col()
                     .gap(3.0)
@@ -417,51 +480,10 @@ pub(crate) fn nav_row(label: &str, key: &str, selected: bool, p: Paint, on: fn(&
 }
 
 pub(crate) fn main(s: &State, p: Paint) -> El {
-    let (title, leading) = match s.screen {
-        Screen::Library => ("My library".to_string(), None),
-        Screen::Account => (
-            "Account & sync".to_string(),
-            Some(back_button("Library", "header-back", p, |s: &mut State| {
-                s.screen = Screen::Library
-            })),
-        ),
-        Screen::Settings => ("Settings".to_string(), None),
-        Screen::Discover => ("Discover sources".to_string(), None),
-        Screen::SourceBrowse => (
-            s.source
-                .plugin
-                .as_ref()
-                .map_or("Source".to_string(), |p| p.name.clone()),
-            Some(back_button(
-                "Discover",
-                "header-back",
-                p,
-                |s: &mut State| s.screen = Screen::Discover,
-            )),
-        ),
-        Screen::SourceNovel => {
-            let back = s.source.origin.unwrap_or(Screen::SourceBrowse);
-            let label = if back == Screen::Library {
-                "Library"
-            } else {
-                "Source"
-            };
-            (
-                s.source
-                    .novel
-                    .as_ref()
-                    .map_or("Story".to_string(), |n| n.meta.name.clone()),
-                Some(back_button(
-                    label,
-                    "header-back",
-                    p,
-                    move |s: &mut State| s.screen = back,
-                )),
-            )
-        }
-        Screen::SourceReader => return source_reader(s, p),
-        Screen::Auth => ("Sign in".to_string(), None),
-    };
+    if s.screen == Screen::SourceReader {
+        return source_reader(s, p);
+    }
+    let (title, leading) = screen_chrome(s);
     let mut bar = row()
         .w_full()
         .h(64.0)
@@ -470,8 +492,13 @@ pub(crate) fn main(s: &State, p: Paint) -> El {
         .center_y()
         .justify_between();
     let mut left = row().gap(12.0).center_y();
-    if let Some(leading) = leading {
-        left = left.child(leading);
+    if let Some((label, back)) = leading {
+        left = left.child(back_button(
+            label,
+            "header-back",
+            p,
+            move |s: &mut State| go(s, back),
+        ));
     }
     left = left.child(
         text(title)
@@ -522,48 +549,75 @@ pub(crate) fn avatar_button(s: &State, p: Paint) -> El {
     el().key("header-avatar")
         .role("button")
         .label(if signed_in { "Account" } else { "Sign in" })
-        .size(32.0, 32.0)
-        .radius(16.0)
+        // The visible disc stays 32 pt; the hit target meets the 44 pt minimum.
+        .size(44.0, 44.0)
         .center()
-        .fill(if signed_in {
-            p.accent
-        } else {
-            p.t.control_track
-        })
+        .radius(22.0)
         .hover(p.t.hover)
+        .press(p.t.press)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .on_press(|s: &mut State| {
-            s.screen = if s.profile.signed_in() {
+            let screen = if s.profile.signed_in() {
                 Screen::Account
             } else {
                 Screen::Auth
-            }
+            };
+            go(s, screen)
         })
         .child(
-            text(text_value)
-                .font(TextStyle::new(12.5, 700.0))
-                .color(if signed_in { p.accent_text } else { p.t.text }),
+            el().size(32.0, 32.0)
+                .radius(16.0)
+                .center()
+                .fill(if signed_in {
+                    p.accent
+                } else {
+                    p.t.control_track
+                })
+                .child(
+                    text(text_value)
+                        .font(TextStyle::new(12.5, 700.0))
+                        .color(if signed_in { p.accent_text } else { p.t.text }),
+                ),
         )
 }
 
 pub(crate) fn sync_chip(s: &State, p: Paint) -> El {
+    if !s.profile.signed_in() {
+        // Signed out there is nothing to push; a button here would be a dead end.
+        return row()
+            .key("sync-chip")
+            .role("status")
+            .label("Local only")
+            .h(44.0)
+            .px(14.0)
+            .gap(7.0)
+            .center_y()
+            .radius(22.0)
+            .fill(p.t.control_track)
+            .child(el().size(7.0, 7.0).radius(3.5).fill(p.t.text_secondary))
+            .child(
+                text("Local only")
+                    .font(TextStyle::new(11.0, 500.0))
+                    .color(p.t.text_secondary),
+            );
+    }
     let label = s.sync_label();
-    let color = status_color(s, p);
     el().key("sync-chip")
         .role("button")
         .label(format!("Sync: {label}"))
-        .h(28.0)
-        .px(10.0)
+        .h(44.0)
+        .px(14.0)
         .gap(7.0)
         .center_y()
-        .radius(14.0)
+        .radius(22.0)
         .fill(p.t.control_track)
         .hover(p.t.hover)
+        .press(p.t.press)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .on_press(|s: &mut State| s.request_sync())
-        .child(el().size(7.0, 7.0).radius(3.5).fill(color))
+        .child(el().size(7.0, 7.0).radius(3.5).fill(status_color(s, p)))
         .child(
             text(label)
                 .font(TextStyle::new(11.0, 500.0))

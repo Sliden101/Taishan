@@ -17,10 +17,12 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
 ) -> El {
     let mut row = row()
         .w_full()
-        .h(38.0)
-        .padding(3.0)
+        .h(46.0)
+        .min_h(44.0)
+        .padding(1.0)
         .gap(2.0)
         .radius(radius::MD)
+        .role("radiogroup")
         .fill(p.t.control_track);
     for &(label, key, value) in options {
         let active = value == selected;
@@ -30,7 +32,9 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
                 .label(label)
                 .checked(active)
                 .grow(1.0)
+                .min_w(44.0)
                 .h_full()
+                .min_h(44.0)
                 .center()
                 .radius(radius::SM)
                 .fill(if active {

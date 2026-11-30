@@ -3,10 +3,11 @@ use crate::store::{LibraryFilter, LibrarySort, LibraryView, ThemeMode};
 use crate::ui::*;
 
 pub(crate) fn settings(s: &State, p: Paint) -> El {
-    let content = col()
-        .w_full()
-        .max_w(720.0)
-        .gap(18.0)
+    let mut content = col().w_full().max_w(720.0).gap(18.0);
+    if let Some(notice) = &s.notice {
+        content = content.child(notice_banner(notice, p));
+    }
+    let content = content
         .child(appearance_card(s, p))
         .child(reading_card(s, p))
         .child(library_card(s, p))
@@ -149,7 +150,11 @@ fn about_card(s: &State, p: Paint) -> El {
                         "Open",
                         "settings-account",
                         p,
-                        |s: &mut State| s.screen = Screen::Account,
+                        |s: &mut State| {
+                            s.delete_confirm = false;
+                            s.sign_out_confirm = false;
+                            s.screen = Screen::Account;
+                        },
                     )),
             ),
     )

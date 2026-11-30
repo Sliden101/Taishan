@@ -12,32 +12,20 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
         .key("source-query")
         .single_line()
         .grow(1.0)
-        .h(40.0)
+        .h(44.0)
         .padding(12.0)
         .radius(radius::MD)
         .fill(p.t.control_track)
         .color(p.t.text)
         .placeholder("Search this source", p.t.text_secondary)
         .on_edit(|s: &mut State| &mut s.source.query)
-        .on_submit(|s: &mut State, _| {
-            s.source.page = 1;
-            s.source.ask(Ask::Search);
-        });
+        .on_submit(|s: &mut State, _| submit_search(s));
     if p.mobile {
         content = content.child(search).child(
             row()
                 .w_full()
                 .gap(8.0)
-                .child(primary_button_sized(
-                    "Search",
-                    "source-search",
-                    p,
-                    92.0,
-                    |s: &mut State| {
-                        s.source.page = 1;
-                        s.source.ask(Ask::Search);
-                    },
-                ))
+                .child(search_button(s, p, 92.0))
                 .child(feed_button(s, p)),
         );
     } else {
@@ -46,16 +34,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                 .w_full()
                 .gap(8.0)
                 .child(search)
-                .child(primary_button_sized(
-                    "Search",
-                    "source-search",
-                    p,
-                    84.0,
-                    |s: &mut State| {
-                        s.source.page = 1;
-                        s.source.ask(Ask::Search);
-                    },
-                ))
+                .child(search_button(s, p, 84.0))
                 .child(feed_button(s, p)),
         );
     }
@@ -112,10 +91,24 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
             ),
     );
     if let Some(error) = &s.source.error {
-        content = content.child(error_banner(error, p));
+        content = content.child(col().w_full().gap(8.0).child(error_banner(error, p)).child(
+            row().w_full().justify_end().child(quiet_button(
+                "Retry",
+                "source-retry",
+                p,
+                retry_source,
+            )),
+        ));
     }
-    if s.source.loading && s.source.browse.is_empty() {
-        content = content.child(loading_row(p, "Loading source…"));
+    if s.source.loading {
+        let message = if s.source.page > 1 {
+            "Loading more novels…"
+        } else if s.source.query.text.trim().is_empty() {
+            "Loading source…"
+        } else {
+            "Searching this source…"
+        };
+        content = content.child(loading_row(p, message));
     }
     let mut indices = s
         .source
@@ -194,6 +187,7 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                     .h(if p.mobile { 76.0 } else { 82.0 })
                     .padding(12.0)
                     .gap(12.0)
+                    .center_y()
                     .radius(radius::MD)
                     .fill(p.t.card)
                     .border(1.0, p.t.card_border)
@@ -229,30 +223,15 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
                         let path = novel.path.clone();
                         let title = novel.name.clone();
                         let cover = novel.cover.clone();
-                        el().key(format!("source-library-toggle-{index}"))
-                            .role("switch")
-                            .label("In library")
-                            .checked(in_library)
-                            .size(28.0, 28.0)
-                            .center()
-                            .radius(8.0)
-                            .fill(if in_library {
-                                p.accent
-                            } else {
-                                p.t.control_track
-                            })
-                            .hover(p.t.hover)
-                            .press(p.t.press)
-                            .cursor(Cursor::Pointer)
-                            .focusable(true)
-                            .on_press(move |s: &mut State| {
+                        switch(
+                            &format!("source-library-toggle-{index}"),
+                            "In library",
+                            in_library,
+                            p,
+                            move |s: &mut State| {
                                 s.toggle_source_library(&plugin_id, &path, &title, cover.as_deref())
-                            })
-                            .child(if in_library {
-                                glyph(&CHECK, 15.0, p.accent_text)
-                            } else {
-                                glyph(&PLUS, 15.0, p.t.text_secondary)
-                            })
+                            },
+                        )
                     }),
             );
         }
@@ -261,47 +240,58 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
         }
         grid = grid.child(row_el);
     }
-    if !s.source.loading && s.source.browse.is_empty() {
+    if !s.source.loading && s.source.browse.is_empty() && s.source.error.is_none() {
+        let message = if s.source.page > 1 {
+            "No more novels on this page. Use Previous to go back or try another search."
+        } else {
+            "No novels returned. Try another search or switch to Latest."
+        };
         grid = grid.child(
-            text("No novels returned. Try another page or search.")
+            text(message)
                 .font(TextStyle::new(12.0, 400.0))
                 .color(p.t.text_secondary),
         );
     }
     content = content.child(grid);
+    let page = s.source.page.max(1);
+    let can_prev = !s.source.loading && page > 1;
+    let can_next = !s.source.loading && s.source.error.is_none() && !s.source.browse.is_empty();
     content = content.child(
         row()
             .w_full()
             .justify_between()
             .center_y()
-            .child(quiet_button(
+            .child(pager_button(
                 "Previous",
                 "source-prev",
                 p,
+                can_prev,
                 |s: &mut State| {
-                    if s.source.page > 1 {
-                        s.source.page -= 1;
-                        if s.source.query.text.trim().is_empty() {
-                            s.source.ask(Ask::Popular);
-                        } else {
-                            s.source.ask(Ask::Search);
-                        }
+                    if s.source.loading || s.source.page <= 1 {
+                        return;
                     }
+                    s.source.page -= 1;
+                    reload_current_page(s);
                 },
             ))
             .child(
-                text(format!("Page {}", s.source.page.max(1)))
+                text(format!("Page {page}"))
                     .font(TextStyle::new(11.0, 500.0))
                     .color(p.t.text_secondary),
             )
-            .child(quiet_button("Next", "source-next", p, |s: &mut State| {
-                s.source.page += 1;
-                if s.source.query.text.trim().is_empty() {
-                    s.source.ask(Ask::Popular);
-                } else {
-                    s.source.ask(Ask::Search);
-                }
-            })),
+            .child(pager_button(
+                "Next",
+                "source-next",
+                p,
+                can_next,
+                |s: &mut State| {
+                    if s.source.loading || s.source.error.is_some() || s.source.browse.is_empty() {
+                        return;
+                    }
+                    s.source.page = s.source.page.saturating_add(1);
+                    reload_current_page(s);
+                },
+            )),
     );
     scroll_page_pad(
         "source-browse-scroll",
@@ -311,17 +301,70 @@ pub(crate) fn source_browse(s: &State, p: Paint) -> El {
     )
 }
 
+fn submit_search(s: &mut State) {
+    if s.source.loading {
+        return;
+    }
+    s.source.page = 1;
+    s.source.ask(Ask::Search);
+}
+
+fn reload_current_page(s: &mut State) {
+    if s.source.query.text.trim().is_empty() {
+        s.source.ask(Ask::Popular);
+    } else {
+        s.source.ask(Ask::Search);
+    }
+}
+
+fn retry_source(s: &mut State) {
+    if !s.source.loading {
+        reload_current_page(s);
+    }
+}
+
+fn search_button(s: &State, p: Paint, width: f32) -> El {
+    let button = primary_button_sized("Search", "source-search", p, width, submit_search);
+    if s.source.loading {
+        button.disabled(true).opacity(0.55).cursor(Cursor::Default)
+    } else {
+        button
+    }
+}
+
+fn pager_button(
+    label: &str,
+    key: &str,
+    p: Paint,
+    enabled: bool,
+    on: impl Fn(&mut State) + 'static,
+) -> El {
+    let button = quiet_button(label, key, p, move |s: &mut State| {
+        if enabled {
+            on(s);
+        }
+    });
+    if enabled {
+        button
+    } else {
+        button.disabled(true).opacity(0.45).cursor(Cursor::Default)
+    }
+}
+
 fn feed_button(s: &State, p: Paint) -> El {
     let Some(plugin) = s.source.plugin.as_ref() else {
         return el().size(0.0, 0.0);
     };
     let id = plugin.id.clone();
     let latest = s.source_prefs(&id).latest;
-    quiet_button(
+    let button = quiet_button(
         if latest { "Latest" } else { "Popular" },
         "source-popular",
         p,
         move |s: &mut State| {
+            if s.source.loading {
+                return;
+            }
             let next = !s.source_prefs(&id).latest;
             s.update_source_prefs(&id, |prefs| prefs.latest = next);
             s.source.latest = next;
@@ -334,5 +377,10 @@ fn feed_button(s: &State, p: Paint) -> El {
         "Showing latest; press for popular"
     } else {
         "Showing popular; press for latest"
-    })
+    });
+    if s.source.loading {
+        button.disabled(true).opacity(0.55).cursor(Cursor::Default)
+    } else {
+        button
+    }
 }

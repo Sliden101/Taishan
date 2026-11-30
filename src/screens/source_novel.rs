@@ -95,7 +95,7 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                         .wrap()
                         .w_full(),
                 )
-                .child(if in_library {
+                .child(
                     col()
                         .w_full()
                         .gap(8.0)
@@ -106,7 +106,7 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                             true,
                             move |s: &mut State| s.open_source_chapter(start_chapter),
                         ))
-                        .child({
+                        .child(if in_library {
                             let key = key.clone();
                             quiet_button(
                                 "Remove from library",
@@ -114,28 +114,13 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                                 p,
                                 move |s: &mut State| s.set_source_novel_membership(&key, false),
                             )
-                        })
-                } else {
-                    col()
-                        .w_full()
-                        .gap(8.0)
-                        .child({
+                        } else {
                             let key = key.clone();
-                            primary_button(
-                                "Add to library",
-                                "source-add",
-                                p,
-                                true,
-                                move |s: &mut State| s.set_source_novel_membership(&key, true),
-                            )
-                        })
-                        .child(quiet_button(
-                            start_label,
-                            "source-start",
-                            p,
-                            move |s: &mut State| s.open_source_chapter(start_chapter),
-                        ))
-                })
+                            quiet_button("Add to library", "source-add", p, move |s: &mut State| {
+                                s.set_source_novel_membership(&key, true)
+                            })
+                        }),
+                )
                 .child(if s.source.loading {
                     text("Loading…")
                         .font(TextStyle::new(11.0, 500.0))
@@ -192,26 +177,13 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                             row()
                                 .gap(8.0)
                                 .center_y()
-                                .child(if in_library {
-                                    primary_button_sized(
-                                        start_label,
-                                        "source-start",
-                                        p,
-                                        150.0,
-                                        move |s: &mut State| s.open_source_chapter(start_chapter),
-                                    )
-                                } else {
-                                    let key = key.clone();
-                                    primary_button_sized(
-                                        "Add to library",
-                                        "source-add",
-                                        p,
-                                        150.0,
-                                        move |s: &mut State| {
-                                            s.set_source_novel_membership(&key, true)
-                                        },
-                                    )
-                                })
+                                .child(primary_button_sized(
+                                    start_label,
+                                    "source-start",
+                                    p,
+                                    150.0,
+                                    move |s: &mut State| s.open_source_chapter(start_chapter),
+                                ))
                                 .child(if in_library {
                                     let key = key.clone();
                                     quiet_button(
@@ -223,11 +195,14 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                                         },
                                     )
                                 } else {
+                                    let key = key.clone();
                                     quiet_button(
-                                        start_label,
-                                        "source-start",
+                                        "Add to library",
+                                        "source-add",
                                         p,
-                                        move |s: &mut State| s.open_source_chapter(start_chapter),
+                                        move |s: &mut State| {
+                                            s.set_source_novel_membership(&key, true)
+                                        },
                                     )
                                 })
                                 .child(if s.source.loading {
@@ -242,30 +217,40 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
         );
     }
     if novel.total_pages > 1 {
+        let page = s.source.page.max(1);
+        let can_prev = !s.source.loading && page > 1;
+        let can_next = !s.source.loading && page < novel.total_pages.max(1);
         content = content.child(
             row()
                 .w_full()
                 .justify_between()
                 .center_y()
-                .child(quiet_button(
+                .child(chapter_nav_button(
                     "Previous page",
+                    &CHEVRON_LEFT,
                     "novel-prev-page",
                     p,
-                    |s: &mut State| s.source_prev_page(),
+                    can_prev,
+                    |s: &mut State| {
+                        s.mark_all_confirm = false;
+                        s.source_prev_page();
+                    },
                 ))
                 .child(
-                    text(format!(
-                        "Chapter page {} of {}",
-                        s.source.page, novel.total_pages
-                    ))
-                    .font(TextStyle::new(11.0, 500.0))
-                    .color(p.t.text_secondary),
+                    text(format!("Page {page} of {}", novel.total_pages.max(1)))
+                        .font(TextStyle::new(11.0, 500.0))
+                        .color(p.t.text_secondary),
                 )
-                .child(quiet_button(
+                .child(chapter_nav_button(
                     "Next page",
+                    &CHEVRON_RIGHT,
                     "novel-next-page",
                     p,
-                    |s: &mut State| s.source_next_page(),
+                    can_next,
+                    |s: &mut State| {
+                        s.mark_all_confirm = false;
+                        s.source_next_page();
+                    },
                 )),
         );
     }
@@ -332,15 +317,39 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
                                 .color(p.t.text_secondary),
                         )
                 } else {
-                    el().size(7.0, 7.0).radius(3.5).fill(p.accent.alpha(0.85))
+                    row().key(format!("source-unread-{i}")).center_y().child(
+                        text("Unread")
+                            .font(TextStyle::new(10.0, 500.0))
+                            .color(p.accent),
+                    )
                 }),
+        );
+    }
+    if !query.is_empty() && matching_len == 0 {
+        chapters = chapters.child(
+            col()
+                .w_full()
+                .padding(20.0)
+                .gap(10.0)
+                .center()
+                .child(
+                    text("No chapters match that search")
+                        .font(TextStyle::new(12.0, 450.0))
+                        .color(p.t.text_secondary),
+                )
+                .child(quiet_button(
+                    "Clear search",
+                    "chapter-search-clear",
+                    p,
+                    |s: &mut State| s.source.chapter_query.clear(),
+                )),
         );
     }
     let chapter_search = text_input(&s.source.chapter_query, TextStyle::new(13.0, 400.0))
         .key("chapter-search")
         .single_line()
         .w_full()
-        .h(42.0)
+        .h(44.0)
         .padding(12.0)
         .radius(radius::MD)
         .fill(p.t.control_track)
@@ -351,6 +360,8 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
         .w_full()
         .justify_between()
         .center_y()
+        .flex_wrap()
+        .gap(8.0)
         .child(
             text("Chapters")
                 .font(TextStyle::new(if p.mobile { 16.0 } else { 15.0 }, 650.0))
@@ -366,12 +377,37 @@ pub(crate) fn source_novel(s: &State, p: Paint) -> El {
             .color(p.t.text_secondary),
         );
     if unread > 0 {
-        chapter_header = chapter_header.child(quiet_button(
-            "Mark all read",
-            "source-mark-all-read",
-            p,
-            |s: &mut State| s.mark_all_chapters_read(),
-        ));
+        chapter_header = chapter_header.child(if s.mark_all_confirm {
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(quiet_button(
+                    "Cancel",
+                    "source-mark-all-cancel",
+                    p,
+                    |s: &mut State| s.mark_all_confirm = false,
+                ))
+                .child(
+                    primary_button_sized(
+                        "Confirm",
+                        "source-mark-all-confirm",
+                        p,
+                        96.0,
+                        |s: &mut State| {
+                            s.mark_all_chapters_read();
+                            s.mark_all_confirm = false;
+                        },
+                    )
+                    .label("Confirm mark all read"),
+                )
+        } else {
+            row().child(quiet_button(
+                "Mark all read",
+                "source-mark-all-read",
+                p,
+                |s: &mut State| s.mark_all_confirm = true,
+            ))
+        });
     }
     content = content.child(chapter_search);
     content = content.child(chapter_header);

@@ -198,19 +198,25 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
         })
         .child(
             col()
+                .grow(1.0)
+                .min_w(0.0)
                 .gap(1.0)
                 .items_center()
                 .child(
                     text(reader.novel_title.clone())
                         .font(TextStyle::new(12.5, 600.0))
                         .color(p.t.text)
-                        .truncate(),
+                        .truncate()
+                        .w_full()
+                        .align(rune::Align::Center),
                 )
                 .child(
                     text(reader.chapter_title.clone())
                         .font(TextStyle::new(10.5, 400.0))
                         .color(p.t.text_secondary)
-                        .truncate(),
+                        .truncate()
+                        .w_full()
+                        .align(rune::Align::Center),
                 ),
         )
         .child({
@@ -264,7 +270,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                     .label("Typography settings")
                     .checked(s.typography_open)
                     .expanded(s.typography_open)
-                    .size(30.0, 30.0)
+                    .size(44.0, 44.0)
                     .center()
                     .radius(radius::SM)
                     .fill(p.t.control_track.alpha(0.0))
@@ -359,7 +365,7 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
                 p,
                 |s: &mut State, tx| s.toggle_focus_mode(tx),
             )
-            .absolute((p.width - 42.0).max(10.0), 10.0)
+            .absolute((p.width - 54.0).max(10.0), 10.0)
             .fill(p.t.card)
             .border(1.0, p.t.card_border)
             .shadow(0.0, 12.0, p.t.shadow_soft)
@@ -382,18 +388,26 @@ pub(crate) fn source_reader(s: &State, p: Paint) -> El {
             );
     }
     if s.typography_open {
-        root = root
-            .child(
-                el().key("reader-typography-scrim")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .fill(oklcha(0.0, 0.0, 0.0, if p.dark { 0.32 } else { 0.18 }))
-                    .a11y_hidden()
-                    .raise()
-                    .on_press(|s: &mut State| s.typography_open = false),
-            )
-            .child(reader_typography_panel(s, p, top_h));
+        let scrim = el()
+            .key("reader-typography-scrim")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(oklcha(0.0, 0.0, 0.0, if p.dark { 0.32 } else { 0.18 }))
+            .a11y_hidden()
+            .raise()
+            .on_press(|s: &mut State| s.typography_open = false);
+        // One modal root contains the scrim and the panel, so the dialog stays reachable while
+        // the background is inert, and a scrim press still dismisses it.
+        root = root.child(
+            col()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .modal(true, |s: &mut State| s.typography_open = false)
+                .child(scrim)
+                .child(reader_typography_panel(s, p, top_h)),
+        );
     }
     root
 }

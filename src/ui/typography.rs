@@ -7,10 +7,14 @@ use super::icons::*;
 use super::theme::*;
 use crate::prelude::*;
 use crate::reader_prefs::{Alignment, LineHeight, Measure, Typeface};
+use crate::store::ThemeMode;
 
 const PANEL_WIDTH: f32 = 316.0;
-const MAX_SHEET_HEIGHT: f32 = 500.0;
+/// Tall enough for the full control set at 44 pt touch targets, including the theme row.
+const MAX_SHEET_HEIGHT: f32 = 640.0;
 const MIN_PANEL_HEIGHT: f32 = 240.0;
+/// Minimum touch target height (Apple's 44 pt guideline), shared by the panel's controls.
+const CONTROL_H: f32 = 44.0;
 
 pub(crate) fn text_size_control(s: &State, p: Paint) -> El {
     col()
@@ -39,13 +43,16 @@ pub(crate) fn text_size_control(s: &State, p: Paint) -> El {
                 .justify_end()
                 .gap(6.0)
                 .center_y()
-                .child(size_step_button(
-                    "A-",
-                    "Smaller text",
-                    "reader-typography-font-down",
-                    p,
-                    |s: &mut State| s.font_step(-0.05),
-                ))
+                .child(
+                    size_step_button(
+                        "A-",
+                        "Smaller text",
+                        "reader-typography-font-down",
+                        p,
+                        |s: &mut State| s.font_step(-0.05),
+                    )
+                    .autofocus(),
+                )
                 .child(size_step_button(
                     "A+",
                     "Larger text",
@@ -72,6 +79,22 @@ fn choice_control<T: Copy + PartialEq + 'static>(
                 .color(p.t.text),
         )
         .child(segmented(options, selected, p, on))
+}
+
+/// Theme follows the same System/Light/Dark choice on the reader Aa sheet, Settings → Reading,
+/// and Account & sync, and persists through `State::set_theme_mode`.
+pub(crate) fn theme_control(s: &State, p: Paint) -> El {
+    choice_control(
+        "Theme",
+        &[
+            ("System", "reader-theme-system", ThemeMode::System),
+            ("Light", "reader-theme-light", ThemeMode::Light),
+            ("Dark", "reader-theme-dark", ThemeMode::Dark),
+        ],
+        s.profile.theme_mode(),
+        p,
+        |s, mode| s.set_theme_mode(mode),
+    )
 }
 
 pub(crate) fn leading_control(s: &State, p: Paint) -> El {
@@ -163,16 +186,20 @@ pub(crate) fn typography_controls(s: &State, p: Paint) -> El {
         .w_full()
         .gap(14.0)
         .child(text_size_control(s, p))
+        .child(theme_control(s, p))
         .child(leading_control(s, p))
         .child(typeface_control(s, p))
         .child(measure_control(s, p))
         .child(alignment_control(s, p))
-        .child(quiet_button(
-            "Reset to defaults",
-            "reader-typography-reset",
-            p,
-            |s: &mut State| s.reset_reader_typography(),
-        ))
+        .child(
+            quiet_button(
+                "Reset to defaults",
+                "reader-typography-reset",
+                p,
+                |s: &mut State| s.reset_reader_typography(),
+            )
+            .h(CONTROL_H),
+        )
 }
 
 /// The reader's dismissible Aa surface: an anchored panel on desktop and a bottom sheet on
@@ -225,13 +252,16 @@ pub(crate) fn reader_typography_panel(s: &State, p: Paint, top_h: f32) -> El {
                         .font(TextStyle::new(14.0, 650.0))
                         .color(p.t.text),
                 )
-                .child(reader_glyph_button(
-                    "Close typography",
-                    &CLOSE,
-                    "reader-typography-close",
-                    p,
-                    |s: &mut State| s.typography_open = false,
-                )),
+                .child(
+                    reader_glyph_button(
+                        "Close typography",
+                        &CLOSE,
+                        "reader-typography-close",
+                        p,
+                        |s: &mut State| s.typography_open = false,
+                    )
+                    .size(CONTROL_H, CONTROL_H),
+                ),
         )
         .child(controls)
 }
@@ -240,8 +270,8 @@ fn size_step_button(visible: &str, label: &str, key: &str, p: Paint, on: fn(&mut
     el().key(key)
         .role("button")
         .label(label)
-        .w(46.0)
-        .h(36.0)
+        .w(52.0)
+        .h(CONTROL_H)
         .center()
         .radius(radius::SM)
         .fill(p.t.control_track)

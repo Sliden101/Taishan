@@ -198,8 +198,12 @@ impl SourceReaderView {
 struct AuthForm {
     username: TextEdit,
     password: TextEdit,
+    /// Confirmation field for account creation. Sign-in ignores it.
+    pub confirm: TextEdit,
     server: TextEdit,
     error: Option<String>,
+    /// Whether the password fields display their text instead of masking it.
+    pub show_password: bool,
 }
 
 impl AuthForm {
@@ -207,8 +211,10 @@ impl AuthForm {
         Self {
             username: TextEdit::new(""),
             password: TextEdit::new("").secure(),
+            confirm: TextEdit::new("").secure(),
             server: TextEdit::new(server),
             error: None,
+            show_password: false,
         }
     }
 }
@@ -349,6 +355,10 @@ pub struct State {
     pub notice: Option<String>,
     /// Whether the account page is asking for a second press before deleting the account.
     pub delete_confirm: bool,
+    /// Whether the account page is asking for a second press before signing out.
+    pub sign_out_confirm: bool,
+    /// Whether the source page is asking for a second press before marking every chapter read.
+    pub mark_all_confirm: bool,
     scroll: Rc<RefCell<ScrollKinetics>>,
     reader: ReaderSession,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -422,6 +432,8 @@ impl State {
             sync_state,
             notice: warning,
             delete_confirm: false,
+            sign_out_confirm: false,
+            mark_all_confirm: false,
             scroll: scroll.clone(),
             reader: ReaderSession::new(scroll),
             memory_shed_bytes: 0,
@@ -1062,7 +1074,14 @@ impl State {
     }
 
     fn open_source(&mut self, plugin: InstalledPlugin) {
+        self.open_source_from(Screen::SourceBrowse, plugin);
+    }
+
+    /// Open a source's browse page and remember where the reader came from, so the story's
+    /// back control and the shell's mobile tabs return to the right surface.
+    pub(crate) fn open_source_from(&mut self, origin: Screen, plugin: InstalledPlugin) {
         self.source.cancel();
+        self.mark_all_confirm = false;
         let latest = self.source_prefs(&plugin.id).latest;
         self.source.plugin = Some(plugin);
         self.source.browse.clear();
@@ -1073,17 +1092,22 @@ impl State {
         self.source.chapter_query = TextEdit::new("");
         self.source.latest = latest;
         self.source.error = None;
-        self.source.origin = Some(Screen::SourceBrowse);
+        self.source.origin = Some(origin);
         self.screen = Screen::SourceBrowse;
         self.source.ask(Ask::Popular);
     }
 
     fn open_source_novel(&mut self, plugin_id: String, path: String) {
-        self.source.origin = Some(Screen::SourceBrowse);
+        // Keep the origin chosen by the browse entry point; only a direct novel open defaults to
+        // the source browser.
+        if self.source.origin.is_none() {
+            self.source.origin = Some(Screen::SourceBrowse);
+        }
         self.source.ask(Ask::Novel { plugin_id, path });
     }
 
     fn open_source_chapter(&mut self, index: usize) {
+        self.mark_all_confirm = false;
         self.source.ask(Ask::Chapter(index));
     }
 
@@ -1162,6 +1186,7 @@ impl State {
 
     fn open_source_ref(&mut self, key: &str) {
         self.source.cancel();
+        self.mark_all_confirm = false;
         let Some(reference) = self.profile.source_refs.get(key).cloned() else {
             return;
         };
@@ -1279,6 +1304,10 @@ impl State {
             self.auth.error = Some("Passwords are at least 8 characters.".into());
             return;
         }
+        if self.auth_mode == AuthMode::Create && password != self.auth.confirm.text {
+            self.auth.error = Some("Passwords do not match.".into());
+            return;
+        }
         let base = normalize_base(&self.auth.server.text);
         self.profile.server = base.clone();
         let mode = self.auth_mode;
@@ -1329,6 +1358,10 @@ impl State {
                     self.profile.last_sync_device = Some(self.profile.device_name.clone());
                 }
                 self.auth.password.clear();
+                self.auth.confirm.clear();
+                self.auth.show_password = false;
+                self.sign_out_confirm = false;
+                self.mark_all_confirm = false;
                 self.auth.error = None;
                 self.sync_state = SyncState::Synced { at: now_ms() };
                 self.screen = Screen::Library;
@@ -1435,6 +1468,8 @@ impl State {
     /// Revoke the server session best-effort, but always forget the local account even when the
     /// server is unreachable.
     fn sign_out(&mut self) {
+        self.sign_out_confirm = false;
+        self.mark_all_confirm = false;
         let token = self.profile.token.clone();
         let base = normalize_base(&self.profile.server);
         self.forget_account(None);
@@ -1461,12 +1496,16 @@ impl State {
         // answer must not clear a session created afterwards.
         self.delete_job.cancel();
         self.delete_confirm = false;
+        self.sign_out_confirm = false;
+        self.mark_all_confirm = false;
         self.persist();
         self.screen = Screen::Auth;
         self.auth_mode = AuthMode::SignIn;
         self.auth.error = None;
         self.auth.server.replace_text(&self.profile.server);
         self.auth.password.clear();
+        self.auth.confirm.clear();
+        self.auth.show_password = false;
         if let Some(notice) = notice {
             self.notice = Some(notice);
         }
@@ -1675,9 +1714,17 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
 pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
         return match s.screen {
-            Screen::Account | Screen::Discover => {
+            Screen::Account | Screen::Discover | Screen::Settings => {
                 s.screen = Screen::Library;
                 s.delete_confirm = false;
+                s.sign_out_confirm = false;
+                s.mark_all_confirm = false;
+                true
+            }
+            // Signing in is optional, so Escape always returns to the local shelf.
+            Screen::Auth => {
+                s.screen = Screen::Library;
+                s.auth.show_password = false;
                 true
             }
             Screen::SourceReader if s.typography_open => {
@@ -1693,11 +1740,15 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 true
             }
             Screen::SourceNovel => {
+                s.sign_out_confirm = false;
+                s.mark_all_confirm = false;
                 s.screen = s.source.origin.unwrap_or(Screen::SourceBrowse);
                 true
             }
             Screen::SourceBrowse => {
-                s.screen = Screen::Discover;
+                s.sign_out_confirm = false;
+                s.mark_all_confirm = false;
+                s.screen = s.source.origin.unwrap_or(Screen::Discover);
                 true
             }
             _ => false,
@@ -1764,7 +1815,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.profile.theme_mode().resolve(cx.system_dark());
     let p = paint(dark, width, height, cx.env().scale);
     s.mobile.set(p.mobile);
-    cx.reduced_motion(false);
     let body = match s.screen {
         Screen::Auth => auth_screen(s, p),
         Screen::SourceReader => source_reader(s, p),
