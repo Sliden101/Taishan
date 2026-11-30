@@ -22,6 +22,11 @@ export const libraryRowSchema = z.object({
   library_updated_at: z.number().int().min(0).optional(),
 });
 
+/// Request payload rows, inferred so validation and handler types cannot drift.
+export type IncomingProgressRow = z.infer<typeof progressRowSchema>;
+
+export type IncomingLibraryRow = z.infer<typeof libraryRowSchema>;
+
 export const authSchema = z.object({
   username: z.string(),
   verifier: z.string(),
@@ -36,6 +41,12 @@ export const syncSchema = z.object({
   progress: z.array(progressRowSchema).max(1_000).optional(),
   library: z.array(libraryRowSchema).max(1_000).optional(),
 });
+
+export const bearerHeadersSchema = z.object({
+  authorization: z.string().optional(),
+});
+
+export const okSchema = z.object({ ok: z.literal(true) });
 
 export const saltSchema = z.object({ username: z.string() });
 

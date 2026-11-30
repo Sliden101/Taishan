@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::net::DEFAULT_SYNC_URL;
+use crate::reader_prefs::ReaderPrefs;
 use crate::reading::{Progress, ReadChapters};
 use crate::shelf::Shelf;
 use crate::source_catalog::SourceCatalog;
@@ -157,8 +158,12 @@ pub struct Profile {
     /// Missing on profiles written before theme modes existed; `theme_set`/`dark` migrate it.
     #[serde(default)]
     pub theme_mode: Option<ThemeMode>,
-    #[serde(default = "default_font_scale")]
+    #[serde(default = "default_font_scale", deserialize_with = "load_font_scale")]
     pub font_scale: f32,
+    /// Device-local reading preferences. Missing on profiles written before typography controls
+    /// existed, so it loads as the standard page.
+    #[serde(default)]
+    pub reader_prefs: ReaderPrefs,
     #[serde(default)]
     pub progress: BTreeMap<String, Progress>,
     #[serde(default)]
@@ -183,6 +188,20 @@ fn default_font_scale() -> f32 {
     1.0
 }
 
+/// Text size is persisted as a percentage but clamped to the reader's usable range. A wrong JSON
+/// type falls back to the default rather than making the whole profile unreadable.
+fn load_font_scale<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_f64()
+        .filter(|value| value.is_finite())
+        .map_or_else(default_font_scale, |value| value as f32)
+        .clamp(0.85, 1.45))
+}
+
 fn default_dark() -> bool {
     true
 }
@@ -199,6 +218,7 @@ impl Default for Profile {
             theme_set: false,
             theme_mode: None,
             font_scale: 1.0,
+            reader_prefs: ReaderPrefs::default(),
             progress: BTreeMap::new(),
             last_sync_at: None,
             last_sync_device: None,
@@ -221,8 +241,13 @@ impl Profile {
             self.device_name = device_name();
             changed = true;
         }
-        if self.font_scale <= 0.5 || self.font_scale > 2.5 {
-            self.font_scale = 1.0;
+        let font_scale = if self.font_scale.is_finite() {
+            self.font_scale.clamp(0.85, 1.45)
+        } else {
+            default_font_scale()
+        };
+        if !self.font_scale.is_finite() || (font_scale - self.font_scale).abs() > 0.000_1 {
+            self.font_scale = font_scale;
             changed = true;
         }
         if self.server.trim().is_empty() {
@@ -274,7 +299,8 @@ impl Profile {
         self.username.is_some() && self.token.is_some()
     }
 
-    /// Drops the old bundled catalogue, demo source and screenshot-session data. Returns whether
+    /// Idempotent legacy cleanup: removes the old bundled catalogue, demo source and
+    /// screenshot-session data left by earlier builds. Safe to run on every load; returns whether
     /// anything changed so the caller can persist immediately.
     pub fn remove_seeded_data(&mut self) -> bool {
         let mut changed = false;
@@ -451,8 +477,19 @@ impl Store {
                 ),
             };
         }
-        if profile.repair() {
-            let _ = self.save(&profile);
+        if profile.repair()
+            && let Err(e) = self.save(&profile)
+        {
+            // A failed migration save would otherwise be invisible: the profile is usable for
+            // this run but the next launch would repair it again from the old file.
+            let notice = match notice {
+                Some(existing) => format!("{existing} Could not save upgraded settings: {e}"),
+                None => format!("Could not save upgraded settings: {e}"),
+            };
+            return Loaded {
+                profile,
+                notice: Some(notice),
+            };
         }
         Loaded { profile, notice }
     }
@@ -509,12 +546,22 @@ pub fn now_ms() -> u64 {
     }
 }
 
-pub fn random_hex(bytes: usize) -> String {
+/// Cryptographic randomness, or an error explaining why it is unavailable.
+///
+/// Auth material (salts, bearer tokens) must use this: [`random_hex`]'s fallback is only safe for
+/// non-secret local identifiers such as a device id.
+pub fn try_random_hex(bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes];
-    if getrandom::fill(&mut buf).is_ok() {
-        return hex(&buf);
+    getrandom::fill(&mut buf).map_err(|e| format!("System entropy is unavailable: {e}"))?;
+    Ok(hex(&buf))
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    if let Ok(value) = try_random_hex(bytes) {
+        return value;
     }
     // A machine without an entropy source can still get a stable-enough id for local files.
+    // Never use this fallback for secrets: use [`try_random_hex`] instead.
     let mut seed = format!(
         "{}-{}-{}",
         now_ms(),
@@ -528,7 +575,7 @@ pub fn random_hex(bytes: usize) -> String {
 }
 
 pub fn unhex(value: &str) -> Option<Vec<u8>> {
-    if value.len() % 2 != 0 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !value.len().is_multiple_of(2) || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = Vec::with_capacity(value.len() / 2);

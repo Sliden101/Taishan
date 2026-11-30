@@ -4,6 +4,7 @@ use crate::ui::*;
 
 pub(crate) fn library(s: &State, p: Paint) -> El {
     let query_active = !s.library_query.text.trim().is_empty();
+    let all_filter = s.profile.library_filter == LibraryFilter::All;
     let members = s.profile.shelf_members(&s.library_query.text);
     let mut content = col()
         .w_full()
@@ -13,12 +14,15 @@ pub(crate) fn library(s: &State, p: Paint) -> El {
     if let Some(notice) = &s.notice {
         content = content.child(notice_banner(notice, p));
     }
-    if let Some(rail) = continue_reading(s, p) {
-        if !query_active && s.profile.library_filter == LibraryFilter::All {
+    let rail = continue_reading(s, p);
+    if let Some(rail) = rail {
+        if !query_active && all_filter {
             content = content.child(rail);
+        } else {
+            content = content.child(continue_hidden(p));
         }
     }
-    if members.is_empty() && !query_active {
+    if members.is_empty() && !query_active && all_filter {
         content = content.child(empty_library(p));
     } else {
         content = content.child(shelf(s, p, &members));
@@ -115,9 +119,10 @@ fn library_view_button(
 ) -> El {
     row()
         .key(key)
-        .role("button")
-        .label(label)
-        .h(34.0)
+        .role("radio")
+        .label(format!("{label} view"))
+        .checked(selected)
+        .h(38.0)
         .px(10.0)
         .gap(6.0)
         .center_y()
@@ -218,6 +223,22 @@ fn continue_reading(s: &State, p: Paint) -> Option<El> {
     Some(card)
 }
 
+fn continue_hidden(p: Paint) -> El {
+    row()
+        .key("library-continue-hidden")
+        .w_full()
+        .padding(10.0)
+        .radius(radius::SM)
+        .fill(p.t.control_track)
+        .child(
+            text("Continue reading is hidden while you search or filter your shelf.")
+                .font(TextStyle::new(11.0, 400.0))
+                .color(p.t.text_secondary)
+                .wrap()
+                .w_full(),
+        )
+}
+
 fn empty_library(p: Paint) -> El {
     col()
         .key("library-empty")
@@ -233,21 +254,11 @@ fn empty_library(p: Paint) -> El {
                 .color(p.t.text),
         )
         .child(
-            text("Browse sources, open a story, then add it to your shelf.")
+            text("Find a source below, open a story, then add it to your shelf.")
                 .font(TextStyle::new(12.0, 400.0))
                 .color(p.t.text_secondary)
                 .wrap()
                 .w_full(),
-        )
-        .child(
-            primary_button(
-                "Browse sources",
-                "library-empty-browse",
-                p,
-                true,
-                |s: &mut State| s.screen = Screen::Discover,
-            )
-            .w(178.0),
         )
 }
 
@@ -275,15 +286,13 @@ fn library_search(s: &State, p: Paint) -> El {
                 .on_edit(|s: &mut State| &mut s.library_query),
         )
         .child(if clear {
-            el().key("library-search-clear")
-                .role("button")
-                .label("Clear search")
-                .size(24.0, 24.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .on_press(|s: &mut State| s.library_query.clear())
-                .child(glyph(&CLOSE, 15.0, p.t.text_secondary))
+            reader_glyph_button(
+                "Clear search",
+                &CLOSE,
+                "library-search-clear",
+                p,
+                |s: &mut State| s.library_query.clear(),
+            )
         } else {
             el().size(0.0, 0.0)
         })
@@ -324,9 +333,7 @@ fn sync_strip(s: &State, p: Paint) -> El {
         .child(if s.profile.signed_in() {
             quiet_button("Sync", "library-sync", p, |s: &mut State| s.request_sync())
         } else {
-            quiet_button("Sign in", "library-signin", p, |s: &mut State| {
-                s.screen = Screen::Auth
-            })
+            pill("Local only", p)
         })
 }
 
@@ -364,12 +371,54 @@ fn shelf(s: &State, p: Paint, refs: &[&SourceRef]) -> El {
         grid
     };
     if refs.is_empty() {
-        body = body.child(empty_state(
-            p,
-            "No stories match that search",
-            "Try a title or author on your shelf.",
-        ));
+        let query_active = !s.library_query.text.trim().is_empty();
+        let title = if query_active {
+            "No stories match that search"
+        } else {
+            "Nothing in this view"
+        };
+        let description = if query_active {
+            "Try a different title or author, or clear the search."
+        } else {
+            match s.profile.library_filter {
+                LibraryFilter::Unread => "You have no unread stories on your shelf.",
+                LibraryFilter::Reading => "You have not started a story yet.",
+                LibraryFilter::Finished => "You have not finished a story yet.",
+                LibraryFilter::All => "Add a story from a source to start reading.",
+            }
+        };
+        let action = if query_active {
+            Some(quiet_button(
+                "Clear search",
+                "library-clear-search",
+                p,
+                |s: &mut State| s.library_query.clear(),
+            ))
+        } else if s.profile.library_filter != LibraryFilter::All {
+            Some(quiet_button(
+                "Show all stories",
+                "library-clear-filter",
+                p,
+                |s: &mut State| {
+                    s.profile.set_library_filter(LibraryFilter::All);
+                    s.persist();
+                },
+            ))
+        } else {
+            None
+        };
+        body = body.child(empty_state(p, title, description, action));
     }
+    let heading = if s.library_query.text.trim().is_empty() {
+        match s.profile.library_filter {
+            LibraryFilter::All => "On your shelf",
+            LibraryFilter::Unread => "Unread",
+            LibraryFilter::Reading => "Reading",
+            LibraryFilter::Finished => "Finished",
+        }
+    } else {
+        "Search results"
+    };
     col()
         .w_full()
         .gap(if p.mobile { 10.0 } else { 12.0 })
@@ -379,13 +428,9 @@ fn shelf(s: &State, p: Paint, refs: &[&SourceRef]) -> El {
                 .justify_between()
                 .center_y()
                 .child(
-                    text(if s.library_query.text.trim().is_empty() {
-                        "On your shelf"
-                    } else {
-                        "Search results"
-                    })
-                    .font(TextStyle::new(if p.mobile { 16.0 } else { 17.0 }, 650.0))
-                    .color(p.t.text),
+                    text(heading)
+                        .font(TextStyle::new(if p.mobile { 16.0 } else { 17.0 }, 650.0))
+                        .color(p.t.text),
                 )
                 .child(
                     text(format!(
@@ -567,12 +612,12 @@ fn source_book_row(s: &State, p: Paint, reference: &SourceRef) -> El {
         )
 }
 
-fn empty_state(p: Paint, title: &str, body: &str) -> El {
-    col()
+fn empty_state(p: Paint, title: &str, body: &str, action: Option<El>) -> El {
+    let mut card = col()
         .key("library-no-results")
         .w_full()
         .padding(24.0)
-        .gap(5.0)
+        .gap(8.0)
         .radius(radius::LG)
         .fill(p.t.card)
         .border(1.0, p.t.card_border)
@@ -585,7 +630,11 @@ fn empty_state(p: Paint, title: &str, body: &str) -> El {
             text(body)
                 .font(TextStyle::new(11.5, 400.0))
                 .color(p.t.text_secondary),
-        )
+        );
+    if let Some(action) = action {
+        card = card.child(action);
+    }
+    card
 }
 
 pub(crate) fn library_sources(s: &State, p: Paint) -> El {
@@ -616,7 +665,7 @@ pub(crate) fn library_sources(s: &State, p: Paint) -> El {
                 .press(p.t.press)
                 .cursor(Cursor::Pointer)
                 .focusable(true)
-                .on_press(move |s: &mut State| s.open_source(open.clone()))
+                .on_press(move |s: &mut State| s.open_source_from(Screen::Library, open.clone()))
                 .child(
                     row()
                         .w_full()

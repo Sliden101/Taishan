@@ -2,7 +2,9 @@
 //!
 //! The page sets `window.TAISHAN_CONFIG = { syncUrl, indexUrl }`. No secret belongs here.
 
-use wasm_bindgen::{JsCast, JsValue};
+#[cfg(any(test, debug_assertions))]
+use wasm_bindgen::JsCast;
+use wasm_bindgen::JsValue;
 
 fn value(key: &str) -> Option<String> {
     let window = web_sys::window()?;
@@ -39,6 +41,7 @@ pub fn cover_proxy_url(source: &str, url: &str) -> Option<String> {
 }
 
 /// Dev-only harness hook: record the main wasm heap around a sign-in attempt.
+#[cfg(any(test, debug_assertions))]
 pub fn mark_auth(phase: &str) {
     let Some(window) = web_sys::window() else {
         return;

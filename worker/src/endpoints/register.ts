@@ -2,10 +2,9 @@ import { contentJson, OpenAPIRoute } from "chanfana";
 import { authSchema, errorSchema, replySchema } from "../schemas";
 import {
   hashVerifier,
-  hashToken,
+  issueSession,
   KDF_ID,
   normalizeUsername,
-  randomHex,
   validHex,
   validUsername,
 } from "../auth";
@@ -40,27 +39,17 @@ export class Register extends OpenAPIRoute {
       return fail(c, 400, "Invalid password proof");
     }
 
-    const token = randomHex(32);
-    const tokenHash = await hashToken(token);
+    const verifierHash = await hashVerifier(body.verifier);
     const now = Date.now();
+    let token: string;
 
     try {
-      await c.env.DB.batch([
+      token = await issueSession(c.env.DB, username, [
         c.env.DB.prepare(
           `INSERT INTO users
              (username, salt, kdf, verifier_hash, created_at)
            VALUES (?, ?, ?, ?, ?)`,
-        ).bind(
-          username,
-          body.salt,
-          KDF_ID,
-          await hashVerifier(body.verifier),
-          now,
-        ),
-        c.env.DB.prepare(
-          `INSERT INTO sessions (token_hash, username, created_at)
-           VALUES (?, ?, ?)`,
-        ).bind(tokenHash, username, now),
+        ).bind(username, body.salt, KDF_ID, verifierHash, now),
       ]);
     } catch (error) {
       if (String(error).includes("UNIQUE")) {

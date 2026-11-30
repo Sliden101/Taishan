@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::plugins::{
-    ABI_VERSION, PluginMeta, fetch_bytes, fetch_text, parse_manifest, parse_source_link,
-    validate_hosts, validate_id,
+    ABI_VERSION, PluginMeta, arch_alias, fetch_bytes, fetch_text, parse_manifest,
+    parse_source_link, validate_hosts, validate_id,
 };
 use crate::source_index::{DEFAULT_INDEX_URL, SCHEMA, SourceIndex};
 
@@ -272,15 +272,12 @@ fn validate_meta(id: &str, meta: &PluginMeta) -> Result<Vec<String>, String> {
 }
 
 fn binary_for<'a>(meta: &'a PluginMeta, platform: &str) -> Option<&'a str> {
-    let alias = match platform {
-        "linux-x86_64" => Some("linux-x64"),
-        "macos-aarch64" => Some("macos-arm64"),
-        "windows-x86_64" => Some("windows-x64"),
-        _ => None,
-    };
+    let alias = platform
+        .split_once('-')
+        .map(|(os, arch)| format!("{os}-{}", arch_alias(arch)));
     meta.binaries
         .get(platform)
-        .or_else(|| alias.and_then(|alias| meta.binaries.get(alias)))
+        .or_else(|| alias.as_ref().and_then(|alias| meta.binaries.get(alias)))
         .map(String::as_str)
         .filter(|url| !url.trim().is_empty())
 }

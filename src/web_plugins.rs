@@ -163,21 +163,14 @@ impl PluginHost {
 
     pub fn restore_previous(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
-        // Version bytes stay in IndexedDB; the profile switch is the rollback.
+        // Version bytes stay in the Cache API; the profile switch is the rollback.
         let _ = id;
         Ok(())
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
-        let version = WEB_STATE.with(|state| {
-            state
-                .borrow()
-                .installed
-                .get(id)
-                .map(|plugin| plugin.version.clone())
-        });
-        remove_bytes(id, version.as_deref());
+        remove_bytes(id);
         WEB_STATE.with(|state| {
             state.borrow_mut().installed.remove(id);
         });
@@ -249,21 +242,32 @@ fn plugin_key(id: &str, version: &str) -> String {
     format!("{PLUGIN_KEY_PREFIX}{id}.{version}")
 }
 
-fn remove_bytes(id: &str, version: Option<&str>) {
-    if let Some(version) = version
-        && let Ok(cache) = plugin_cache()
+/// Web builds keep every downloaded version in the Cache API for rollback, so removal deletes
+/// every cached version URL for the ID, plus any pre-migration base64 entries in localStorage.
+fn remove_bytes(id: &str) {
+    let prefix = format!("https://taishan.invalid/plugins/{id}/");
+    if let Ok(cache) = plugin_cache()
+        && let Ok(keys) = crate::task_wait(&cache.keys())
+        && let Ok(keys) = keys.dyn_into::<js_sys::Array>()
     {
-        let promise = cache.delete_with_str(&plugin_url(id, version));
-        let _ = crate::task_wait(&promise);
+        let urls: Vec<String> = keys
+            .iter()
+            .filter_map(|value| value.dyn_into::<web_sys::Request>().ok())
+            .map(|request| request.url())
+            .filter(|url| url.starts_with(&prefix) && url.ends_with(".wasm"))
+            .collect();
+        for url in urls {
+            let _ = crate::task_wait(&cache.delete_with_str(&url));
+        }
     }
     let Some(storage) = browser_storage() else {
         return;
     };
-    let prefix = format!("{PLUGIN_KEY_PREFIX}{id}.");
+    let storage_prefix = format!("{PLUGIN_KEY_PREFIX}{id}.");
     let mut keys = Vec::new();
     for index in 0..storage.length().unwrap_or(0) {
         if let Ok(Some(key)) = storage.key(index) {
-            if key.starts_with(&prefix) {
+            if key.starts_with(&storage_prefix) {
                 keys.push(key);
             }
         }

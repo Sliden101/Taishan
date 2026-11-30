@@ -8,11 +8,13 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod catalog;
 mod covers;
+mod fonts;
 pub mod net;
 pub mod plugins;
 mod prelude;
 mod progress;
 mod reader;
+pub mod reader_prefs;
 pub mod reading;
 mod screens;
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,23 +40,29 @@ use std::time::Duration;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, Latest, ScrollPos, TextEdit, Tx, WheelEvent, col};
 
 use serde_json::Value;
-use taishan_plugin_api::{ChapterItem, NovelItem, SourceNovel};
+#[cfg(not(target_arch = "wasm32"))]
+use taishan_plugin_api::NovelItem;
+use taishan_plugin_api::{ChapterItem, SourceNovel};
 
 use crate::covers::{CoverCache, CoverRequest, CoverScope};
 use crate::net::{Api, LibraryRow, ProgressRow, SyncReply, normalize_base};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugins::PluginTarget;
 use crate::plugins::{
-    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, PluginTarget, SourceLink,
-    parse_source_link,
+    InstalledPlugin, ManifestResult, PluginHost, PluginMeta, SourceLink, parse_source_link,
 };
 use crate::progress::ago;
 use crate::reader::ReaderSession;
+use crate::reader_prefs::{Alignment, LineHeight, Measure, ReaderPrefs, Typeface};
 use crate::reading::{ChapterTotal, Place, Progress, ReadingState};
 use crate::screens::{auth_screen, shell, source_reader};
 use crate::shelf::{ShelfEntry, ShelfRow};
 use crate::source_catalog::{CatalogChange, CatalogEffect};
 use crate::source_index::SourceIndex;
 use crate::source_session::{Ask, Landed, SourceSession};
-use crate::store::{Profile, SourceChapterRef, SourceRef, Store, ThemeMode, now_ms};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::store::SourceChapterRef;
+use crate::store::{Profile, SourceRef, Store, ThemeMode, now_ms};
 use crate::ui::paint;
 
 /// A wasm heap above this is under pressure: shed caches before the hard ceiling fails the tab.
@@ -175,6 +183,7 @@ impl SourceReaderView {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn set_paragraphs(&mut self, paragraphs: Vec<String>) {
         let text = paragraphs.join("\n\n");
         self.set_text(&text);
@@ -195,8 +204,12 @@ impl SourceReaderView {
 struct AuthForm {
     username: TextEdit,
     password: TextEdit,
+    /// Confirmation field for account creation. Sign-in ignores it.
+    pub confirm: TextEdit,
     server: TextEdit,
     error: Option<String>,
+    /// Whether the password fields display their text instead of masking it.
+    pub show_password: bool,
 }
 
 impl AuthForm {
@@ -204,8 +217,10 @@ impl AuthForm {
         Self {
             username: TextEdit::new(""),
             password: TextEdit::new("").secure(),
+            confirm: TextEdit::new("").secure(),
             server: TextEdit::new(server),
             error: None,
+            show_password: false,
         }
     }
 }
@@ -335,10 +350,21 @@ pub struct State {
     auth: AuthForm,
     auth_advanced: bool,
     store: Store,
-    sync: Latest<Result<SyncReply, String>>,
+    sync: Latest<(u64, Result<SyncReply, String>)>,
+    logout_job: Latest<Result<(), String>>,
+    delete_job: Latest<Result<(), String>>,
+    /// Invalidates in-flight auth and sync answers on sign-out, account deletion, or a fresh
+    /// submit. `State` owns this; views never persist it.
+    request_stamp: u64,
     pending: Option<Pending>,
     pub sync_state: SyncState,
     pub notice: Option<String>,
+    /// Whether the account page is asking for a second press before deleting the account.
+    pub delete_confirm: bool,
+    /// Whether the account page is asking for a second press before signing out.
+    pub sign_out_confirm: bool,
+    /// Whether the source page is asking for a second press before marking every chapter read.
+    pub mark_all_confirm: bool,
     scroll: Rc<RefCell<ScrollKinetics>>,
     reader: ReaderSession,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -363,6 +389,10 @@ pub struct State {
     library_query: TextEdit,
     covers: RefCell<CoverCache>,
     mobile: Cell<bool>,
+    /// Whether the reader's typography surface is open. Transient reader UI state.
+    pub(crate) typography_open: bool,
+    /// Whether the reader is in transient focus mode. Not persisted.
+    pub(crate) focus_mode: bool,
     source: SourceSession,
 }
 
@@ -401,9 +431,15 @@ impl State {
             auth_advanced: false,
             store,
             sync: Latest::default(),
+            logout_job: Latest::default(),
+            delete_job: Latest::default(),
+            request_stamp: 0,
             pending: None,
             sync_state,
             notice: warning,
+            delete_confirm: false,
+            sign_out_confirm: false,
+            mark_all_confirm: false,
             scroll: scroll.clone(),
             reader: ReaderSession::new(scroll),
             memory_shed_bytes: 0,
@@ -427,6 +463,8 @@ impl State {
             library_query: TextEdit::new(""),
             covers: RefCell::new(CoverCache::default()),
             mobile: Cell::new(false),
+            typography_open: false,
+            focus_mode: false,
             source: SourceSession::new(plugins_dir),
         };
         state
@@ -538,6 +576,7 @@ impl State {
         chapter: usize,
         count: usize,
     ) -> crate::reader::Save {
+        self.typography_open = false;
         let paragraphs = self
             .source
             .reader
@@ -619,6 +658,7 @@ impl State {
 
     /// Prepare the reader for a saved place: prefer the local paragraph anchor, fall back to
     /// the sync-safe fractional offset. Returns the fractional offset.
+    #[cfg(not(target_arch = "wasm32"))]
     fn restore_reader_place(&mut self, key: &str, chapter: usize) -> f32 {
         let count = self.chapter_total(key).get();
         self.open_reader_session(key, chapter, count).offset
@@ -641,6 +681,8 @@ impl State {
             self.record_save(save);
             self.persist();
         }
+        self.typography_open = false;
+        self.focus_mode = false;
         self.source.reader = None;
         self.screen = Screen::SourceNovel;
         self.request_sync();
@@ -656,12 +698,16 @@ impl State {
         let rows = self.outgoing_rows();
         let library = self.outgoing_library();
         let device = self.profile.device_name.clone();
+        let stamp = self.request_stamp;
         self.pending = Some(Pending::Sync);
         self.sync_state = SyncState::Syncing;
         self.sync.request(
-            (base, token, device, rows, library),
-            |(base, token, device, rows, library)| {
-                Api::new(base, Some(token)).sync(&device, rows, library)
+            (stamp, base, token, device, rows, library),
+            |(stamp, base, token, device, rows, library)| {
+                (
+                    stamp,
+                    Api::new(base, Some(token)).sync(&device, rows, library),
+                )
             },
         );
     }
@@ -946,6 +992,7 @@ impl State {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn set_source_membership(
         &mut self,
         key: &str,
@@ -1034,8 +1081,11 @@ impl State {
         self.persist();
     }
 
-    fn open_source(&mut self, plugin: InstalledPlugin) {
+    /// Open a source's browse page and remember where the reader came from, so the story's
+    /// back control and the shell's mobile tabs return to the right surface.
+    pub(crate) fn open_source_from(&mut self, origin: Screen, plugin: InstalledPlugin) {
         self.source.cancel();
+        self.mark_all_confirm = false;
         let latest = self.source_prefs(&plugin.id).latest;
         self.source.plugin = Some(plugin);
         self.source.browse.clear();
@@ -1046,17 +1096,22 @@ impl State {
         self.source.chapter_query = TextEdit::new("");
         self.source.latest = latest;
         self.source.error = None;
-        self.source.origin = Some(Screen::SourceBrowse);
+        self.source.origin = Some(origin);
         self.screen = Screen::SourceBrowse;
         self.source.ask(Ask::Popular);
     }
 
     fn open_source_novel(&mut self, plugin_id: String, path: String) {
-        self.source.origin = Some(Screen::SourceBrowse);
+        // Keep the origin chosen by the browse entry point; only a direct novel open defaults to
+        // the source browser.
+        if self.source.origin.is_none() {
+            self.source.origin = Some(Screen::SourceBrowse);
+        }
         self.source.ask(Ask::Novel { plugin_id, path });
     }
 
     fn open_source_chapter(&mut self, index: usize) {
+        self.mark_all_confirm = false;
         self.source.ask(Ask::Chapter(index));
     }
 
@@ -1123,18 +1178,17 @@ impl State {
         self.apply_catalog(CatalogChange::InstallFromCatalog(id.to_string()));
     }
 
-    fn install_catalog_plugin(&mut self, id: &str) {
-        self.apply_catalog(CatalogChange::InstallFromCatalog(id.to_string()));
-    }
-
+    /// Test entry point: open an installed source's browse page from the shelf.
+    #[cfg(test)]
     fn open_source_by_id(&mut self, id: &str) {
         if let Some(plugin) = self.profile.sources.view().installed_source(id).cloned() {
-            self.open_source(plugin);
+            self.open_source_from(Screen::SourceBrowse, plugin);
         }
     }
 
     fn open_source_ref(&mut self, key: &str) {
         self.source.cancel();
+        self.mark_all_confirm = false;
         let Some(reference) = self.profile.source_refs.get(key).cloned() else {
             return;
         };
@@ -1238,6 +1292,10 @@ impl State {
     }
 
     fn submit_auth(&mut self) {
+        // Enter in either field must not replace a request that already owns the wire.
+        if matches!(self.sync_state, SyncState::SigningIn) {
+            return;
+        }
         let username = self.auth.username.text.trim().to_string();
         let password = self.auth.password.text.clone();
         if username.is_empty() {
@@ -1248,30 +1306,43 @@ impl State {
             self.auth.error = Some("Passwords are at least 8 characters.".into());
             return;
         }
+        if self.auth_mode == AuthMode::Create && password != self.auth.confirm.text {
+            self.auth.error = Some("Passwords do not match.".into());
+            return;
+        }
         let base = normalize_base(&self.auth.server.text);
         self.profile.server = base.clone();
         let mode = self.auth_mode;
         let device = self.profile.device_name.clone();
         let rows = self.outgoing_rows();
         let library = self.outgoing_library();
+        self.request_stamp = self.request_stamp.wrapping_add(1);
+        let stamp = self.request_stamp;
         self.auth.error = None;
         self.pending = Some(Pending::Auth);
         self.sync_state = SyncState::SigningIn;
+        #[cfg(any(test, debug_assertions))]
         mark_auth("start");
         self.sync.request(
-            (mode, base, username, password, device, rows, library),
-            |(mode, base, username, password, device, rows, library)| {
+            (stamp, mode, base, username, password, device, rows, library),
+            |(stamp, mode, base, username, password, device, rows, library)| {
                 let api = Api::new(base, None);
-                match mode {
+                let reply = match mode {
                     AuthMode::SignIn => api.login(&username, &password, &device, rows, library),
                     AuthMode::Create => api.register(&username, &password, &device, rows, library),
-                }
+                };
+                (stamp, reply)
             },
         );
     }
 
-    fn finish_request(&mut self, result: Result<SyncReply, String>) -> bool {
+    fn finish_request(&mut self, stamp: u64, result: Result<SyncReply, String>) -> bool {
+        // A reply from before sign-out, account deletion, or a newer submit has nothing to say.
+        if stamp != self.request_stamp {
+            return false;
+        }
         let pending = self.pending.take();
+        #[cfg(any(test, debug_assertions))]
         if matches!(&pending, Some(Pending::Auth)) {
             mark_auth("end");
         }
@@ -1291,6 +1362,10 @@ impl State {
                     self.profile.last_sync_device = Some(self.profile.device_name.clone());
                 }
                 self.auth.password.clear();
+                self.auth.confirm.clear();
+                self.auth.show_password = false;
+                self.sign_out_confirm = false;
+                self.mark_all_confirm = false;
                 self.auth.error = None;
                 self.sync_state = SyncState::Synced { at: now_ms() };
                 self.screen = Screen::Library;
@@ -1321,9 +1396,70 @@ impl State {
     fn font_step(&mut self, delta: f32) {
         let next = (self.profile.font_scale + delta).clamp(0.85, 1.45);
         if (next - self.profile.font_scale).abs() > f32::EPSILON {
+            self.reader.preserve_place();
             self.profile.font_scale = (next * 100.0).round() / 100.0;
             self.persist();
         }
+    }
+
+    fn change_reader_prefs(&mut self, change: impl FnOnce(&mut ReaderPrefs)) {
+        let mut prefs = self.profile.reader_prefs;
+        change(&mut prefs);
+        if self.profile.reader_prefs != prefs {
+            self.reader.preserve_place();
+            self.profile.reader_prefs = prefs;
+            self.persist();
+        }
+    }
+
+    fn set_line_height(&mut self, line_height: LineHeight) {
+        self.change_reader_prefs(|prefs| prefs.line_height = line_height);
+    }
+
+    fn set_typeface(&mut self, typeface: Typeface) {
+        self.change_reader_prefs(|prefs| prefs.typeface = typeface);
+    }
+
+    fn set_measure(&mut self, measure: Measure) {
+        self.change_reader_prefs(|prefs| prefs.measure = measure);
+    }
+
+    fn set_alignment(&mut self, alignment: Alignment) {
+        self.change_reader_prefs(|prefs| prefs.alignment = alignment);
+    }
+
+    /// Return text size, leading, typeface, measure, and alignment to the page a fresh profile
+    /// gets. Theme, progress, shelf membership, and sync state are untouched.
+    fn reset_reader_typography(&mut self) {
+        if self.profile.reader_prefs != ReaderPrefs::default()
+            || (self.profile.font_scale - 1.0).abs() > f32::EPSILON
+        {
+            self.reader.preserve_place();
+            self.profile.reader_prefs = ReaderPrefs::default();
+            self.profile.font_scale = 1.0;
+            self.persist();
+        }
+    }
+
+    fn toggle_focus_mode(&mut self, tx: &mut Tx) {
+        if self.screen != Screen::SourceReader {
+            return;
+        }
+        self.reader.preserve_place();
+        self.typography_open = false;
+        self.focus_mode = !self.focus_mode;
+        if !self.focus_mode {
+            self.reader.reveal_chrome();
+        }
+        tx.toggle_full_screen();
+    }
+
+    /// Leave the reader, returning the native window from focus full screen first when needed.
+    fn leave_reader_request(&mut self, tx: &mut Tx) {
+        if self.focus_mode {
+            tx.toggle_full_screen();
+        }
+        self.leave_reader();
     }
 
     fn set_theme_mode(&mut self, mode: ThemeMode) {
@@ -1333,18 +1469,97 @@ impl State {
         }
     }
 
+    /// Revoke the server session best-effort, but always forget the local account even when the
+    /// server is unreachable.
     fn sign_out(&mut self) {
+        self.sign_out_confirm = false;
+        self.mark_all_confirm = false;
+        let token = self.profile.token.clone();
+        let base = normalize_base(&self.profile.server);
+        self.forget_account(None);
+        if let Some(token) = token {
+            self.logout_job.request((base, token), |(base, token)| {
+                Api::new(base, None).logout(&token)
+            });
+        }
+    }
+
+    /// Drop the local account and every piece of remote-derived state. In-flight answers are
+    /// invalidated before they can reinstall the profile or shelf.
+    fn forget_account(&mut self, notice: Option<String>) {
         self.profile.username = None;
         self.profile.token = None;
         self.profile.last_sync_at = None;
         self.profile.last_sync_device = None;
         self.sync_state = SyncState::Local;
+        self.pending = None;
+        self.request_stamp = self.request_stamp.wrapping_add(1);
+        // A landed-but-untaken answer must not survive the stamp bump either.
+        self.sync.cancel();
+        // A deletion confirmed before this sign-out may still finish on the server, but its
+        // answer must not clear a session created afterwards.
+        self.delete_job.cancel();
+        self.delete_confirm = false;
+        self.sign_out_confirm = false;
+        self.mark_all_confirm = false;
         self.persist();
         self.screen = Screen::Auth;
         self.auth_mode = AuthMode::SignIn;
         self.auth.error = None;
         self.auth.server.replace_text(&self.profile.server);
         self.auth.password.clear();
+        self.auth.confirm.clear();
+        self.auth.show_password = false;
+        if let Some(notice) = notice {
+            self.notice = Some(notice);
+        }
+    }
+
+    /// Delete the remote account. The view asks for a second press before calling this.
+    fn delete_account(&mut self) {
+        self.delete_confirm = false;
+        // A second confirmation while the first answer is on the wire would race a 401 from the
+        // already-deleted account, so only one deletion owns the slot.
+        if self.deleting() {
+            return;
+        }
+        let Some(token) = self.profile.token.clone() else {
+            self.auth.error = Some("Sign in to delete an account.".into());
+            return;
+        };
+        let base = normalize_base(&self.profile.server);
+        // Deletion now owns the wire, and the canceled request cannot settle. Fall back to the
+        // last known sync so a failed deletion does not leave a permanent "Syncing…" label.
+        if matches!(self.sync_state, SyncState::Syncing | SyncState::SigningIn) {
+            self.sync_state = match self.profile.last_sync_at {
+                Some(at) => SyncState::Synced { at },
+                None => SyncState::Local,
+            };
+        }
+        self.pending = None;
+        self.request_stamp = self.request_stamp.wrapping_add(1);
+        self.sync.cancel();
+        self.delete_job.request((base, token), |(base, token)| {
+            Api::new(base, None).delete_account(&token)
+        });
+    }
+
+    fn deleting(&self) -> bool {
+        self.delete_job.is_pending()
+    }
+
+    fn finish_delete(&mut self, result: Result<(), String>) -> bool {
+        match result {
+            Ok(()) => {
+                self.forget_account(Some("Your account and synced data were deleted.".into()));
+                true
+            }
+            Err(e) => {
+                self.notice = Some(e.clone());
+                self.auth.error = Some(e);
+                true
+            }
+        }
     }
 
     fn sync_label(&self) -> String {
@@ -1366,6 +1581,7 @@ pub(crate) fn task_wait(promise: &js_sys::Promise) -> Result<wasm_bindgen::JsVal
 }
 
 /// Dev-only performance instrumentation sees the wasm heap before and after the KDF worker.
+#[cfg(any(test, debug_assertions))]
 fn mark_auth(phase: &str) {
     #[cfg(target_arch = "wasm32")]
     crate::web_config::mark_auth(phase);
@@ -1415,6 +1631,8 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
     s.covers.borrow_mut().install(waker.clone());
     s.source.set_waker(waker.clone());
     s.sync.set_waker(waker.clone());
+    s.logout_job.set_waker(waker.clone());
+    s.delete_job.set_waker(waker.clone());
     s.plugin_job.set_waker(waker.clone());
     s.manifest_job.set_waker(waker.clone());
     s.update_job.set_waker(waker.clone());
@@ -1459,8 +1677,15 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    if let Some(result) = s.sync.take() {
-        changed |= s.finish_request(result);
+    if let Some((stamp, result)) = s.sync.take() {
+        changed |= s.finish_request(stamp, result);
+    }
+    // Revocation is best-effort: a failure never blocks the local sign-out that already ran.
+    if let Some(result) = s.logout_job.take() {
+        drop(result);
+    }
+    if let Some(result) = s.delete_job.take() {
+        changed |= s.finish_delete(result);
     }
     if let Some(event) = s.plugin_job.take() {
         changed |= s.finish_plugin(event);
@@ -1494,20 +1719,41 @@ pub fn poll(s: &mut State, _clock: f64, tx: &mut Tx) -> bool {
 pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
         return match s.screen {
-            Screen::Account | Screen::Discover => {
+            Screen::Account | Screen::Discover | Screen::Settings => {
                 s.screen = Screen::Library;
+                s.delete_confirm = false;
+                s.sign_out_confirm = false;
+                s.mark_all_confirm = false;
+                true
+            }
+            // Signing in is optional, so Escape always returns to the local shelf.
+            Screen::Auth => {
+                s.screen = Screen::Library;
+                s.auth.show_password = false;
+                true
+            }
+            Screen::SourceReader if s.typography_open => {
+                s.typography_open = false;
+                true
+            }
+            Screen::SourceReader if s.focus_mode => {
+                s.toggle_focus_mode(tx);
                 true
             }
             Screen::SourceReader => {
-                s.leave_reader();
+                s.leave_reader_request(tx);
                 true
             }
             Screen::SourceNovel => {
+                s.sign_out_confirm = false;
+                s.mark_all_confirm = false;
                 s.screen = s.source.origin.unwrap_or(Screen::SourceBrowse);
                 true
             }
             Screen::SourceBrowse => {
-                s.screen = Screen::Discover;
+                s.sign_out_confirm = false;
+                s.mark_all_confirm = false;
+                s.screen = s.source.origin.unwrap_or(Screen::Discover);
                 true
             }
             _ => false,
@@ -1574,7 +1820,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.profile.theme_mode().resolve(cx.system_dark());
     let p = paint(dark, width, height, cx.env().scale);
     s.mobile.set(p.mobile);
-    cx.reduced_motion(false);
     let body = match s.screen {
         Screen::Auth => auth_screen(s, p),
         Screen::SourceReader => source_reader(s, p),
@@ -1584,7 +1829,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 // ---------------------------------------------------------------- scenes
+// Headless scene fixtures for `--scene`/`--list-scenes`. Native-only: the web bundle has no
+// demo data and no scene tooling.
 
+#[cfg(not(target_arch = "wasm32"))]
 fn signed_in(s: &mut State) {
     s.profile.username = Some("wren".into());
     s.profile.token = Some("demo-token".into());
@@ -1598,10 +1846,12 @@ fn signed_in(s: &mut State) {
     s.screen = Screen::Library;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_library(s: &mut State) {
     signed_in(s);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_library_sources(s: &mut State) {
     scene_library(s);
     s.profile.source_refs.clear();
@@ -1638,16 +1888,19 @@ fn scene_library_sources(s: &mut State) {
     ]);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_account(s: &mut State) {
     scene_library(s);
     s.screen = Screen::Account;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_settings(s: &mut State) {
     scene_library(s);
     s.screen = Screen::Settings;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_settings_light(s: &mut State) {
     scene_settings(s);
     s.profile.theme_mode = Some(ThemeMode::Light);
@@ -1655,11 +1908,13 @@ fn scene_settings_light(s: &mut State) {
     s.profile.dark = false;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_discover(s: &mut State) {
     signed_in(s);
     s.screen = Screen::Discover;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_auth(s: &mut State) {
     s.screen = Screen::Auth;
     s.auth_mode = AuthMode::SignIn;
@@ -1671,26 +1926,31 @@ fn scene_auth(s: &mut State) {
     s.notice = None;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_create(s: &mut State) {
     scene_auth(s);
     s.auth_mode = AuthMode::Create;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_auth_server(s: &mut State) {
     scene_auth(s);
     s.auth_advanced = true;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_auth_error(s: &mut State) {
     scene_auth(s);
     s.auth.error = Some("Incorrect username or password.".into());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_auth_dark(s: &mut State) {
     scene_auth(s);
     s.profile.dark = true;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fixture_plugin() -> InstalledPlugin {
     InstalledPlugin {
         id: "fixture".into(),
@@ -1708,6 +1968,7 @@ fn fixture_plugin() -> InstalledPlugin {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fixture_chapters() -> Vec<ChapterItem> {
     (1..=12)
         .map(|i| ChapterItem {
@@ -1718,6 +1979,7 @@ fn fixture_chapters() -> Vec<ChapterItem> {
         .collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fixture_novel(chapters: Vec<ChapterItem>) -> SourceNovelView {
     let key = source_key("fixture", "/one");
     SourceNovelView {
@@ -1739,6 +2001,7 @@ fn fixture_novel(chapters: Vec<ChapterItem>) -> SourceNovelView {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_library_added(s: &mut State) {
     scene_library(s);
     s.profile.source_refs.clear();
@@ -1781,6 +2044,7 @@ fn scene_library_added(s: &mut State) {
     s.screen = Screen::Library;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_browse(s: &mut State) {
     scene_library(s);
     let plugin = fixture_plugin();
@@ -1824,6 +2088,7 @@ fn scene_source_browse(s: &mut State) {
     s.screen = Screen::SourceBrowse;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_novel(s: &mut State) {
     scene_source_browse(s);
     let chapters = fixture_chapters();
@@ -1855,12 +2120,14 @@ fn scene_source_novel(s: &mut State) {
     s.screen = Screen::SourceNovel;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_library_list(s: &mut State) {
     scene_library_added(s);
     s.profile.set_library_view(crate::store::LibraryView::List);
     s.profile.set_library_sort(crate::store::LibrarySort::Title);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_reader(s: &mut State) {
     scene_source_novel(s);
     let Some(novel) = s.source.novel.as_ref() else {
@@ -1888,6 +2155,7 @@ fn scene_source_reader(s: &mut State) {
 
 /// The repeatable long-chapter fixture: 3,000 paragraphs, used by reader virtualization and
 /// progress tests so their cost is a property of the fixture, not of a real source.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_reader_long(s: &mut State) {
     scene_source_novel(s);
     let Some(novel) = s.source.novel.as_ref() else {
@@ -1923,6 +2191,7 @@ fn scene_source_reader_long(s: &mut State) {
     s.screen = Screen::SourceReader;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_source_novel_added(s: &mut State) {
     scene_source_novel(s);
     if let Some(novel) = s.source.novel.as_ref() {
@@ -1934,12 +2203,17 @@ fn scene_source_novel_added(s: &mut State) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_offline(s: &mut State) {
     scene_library(s);
     s.sync_state = SyncState::Error(format!("Could not reach {}", crate::net::DEFAULT_SYNC_URL));
 }
 
-pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
+#[cfg(not(target_arch = "wasm32"))]
+type Scene = (&'static str, fn(&mut State));
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scenes() -> &'static [Scene] {
     &[
         ("auth", scene_auth),
         ("create", scene_create),
@@ -1963,19 +2237,27 @@ pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
     ]
 }
 
+/// The web bundle carries no demo scenes; `--scene`/`--list-scenes` are native tooling.
+#[cfg(target_arch = "wasm32")]
+pub fn scenes() -> &'static [(&'static str, fn(&mut State))] {
+    &[]
+}
+
 #[cfg(target_arch = "wasm32")]
 #[allow(deprecated)]
 #[wasm_bindgen::prelude::wasm_bindgen(jspi)]
 pub fn start_web() {
     console_error_panic_hook::set_once();
     rune::task::start_runners();
-    rune::run(spec());
+    rune::App::new(spec()).font_url_later("Literata.ttf").run();
 }
 
 pub fn spec() -> AppSpec<State> {
     AppSpec {
         min_size: Some((360.0, 560.0)),
         scenes: scenes(),
+        fonts: fonts::FONTS,
+        families: fonts::FAMILIES,
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

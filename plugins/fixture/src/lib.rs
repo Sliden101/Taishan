@@ -2,6 +2,7 @@
 
 use taishan_plugin_api::{ChapterItem, NovelItem, Source, SourceNovel, SourcePage};
 
+#[allow(dead_code)]
 struct Fixture;
 
 impl Source for Fixture {

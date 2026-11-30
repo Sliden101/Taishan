@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{Live, ScrollPos, Tx, WheelEvent};
+use rune::{Live, LiveText, ScrollPos, Tx, WheelEvent};
 
 use crate::ScrollKinetics;
 use crate::reading::{Anchor, RestorePlan};
@@ -40,6 +40,8 @@ struct Inner {
     top_h: Cell<f32>,
     bottom_h: Cell<f32>,
     progress: Live<f32>,
+    percent: LiveText,
+    percent_value: Cell<u8>,
     chrome_top: Live<[f32; 2]>,
     chrome_bottom: Live<[f32; 2]>,
     scroll: Rc<RefCell<ScrollKinetics>>,
@@ -80,6 +82,8 @@ impl ReaderSession {
                 top_h: Cell::new(0.0),
                 bottom_h: Cell::new(0.0),
                 progress: Live::new(0.0),
+                percent: LiveText::new("0%"),
+                percent_value: Cell::new(0),
                 chrome_top: Live::new([0.0, 0.0]),
                 chrome_bottom: Live::new([0.0, 0.0]),
                 scroll,
@@ -88,6 +92,7 @@ impl ReaderSession {
     }
 
     /// A chapter landed. Resets the session and returns the place to record immediately.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
         &self,
         key: String,
@@ -106,6 +111,7 @@ impl ReaderSession {
         self.inner.chapter.set(chapter);
         self.inner.chapters.set(chapters);
         self.inner.fraction.set(offset);
+        self.set_percent(offset);
         self.inner
             .visible
             .set(anchor.map_or(0, |anchor| anchor.paragraph));
@@ -172,6 +178,7 @@ impl ReaderSession {
         let max = at.max[1].max(1.0);
         let fraction = (at.offset[1] / max).clamp(0.0, 1.0);
         self.inner.fraction.set(fraction);
+        self.set_percent(fraction);
         self.inner.progress.set(overall_progress(
             self.inner.chapter.get(),
             self.inner.chapters.get(),
@@ -207,6 +214,18 @@ impl ReaderSession {
 
     pub(crate) fn visible_rows(&self, start: usize) {
         self.inner.visible.set(start);
+    }
+
+    /// Keep the same fraction of the chapter after a typography change reflows its content.
+    /// The next scroll report has the new extent, and `poll_motion` lands the target.
+    pub(crate) fn preserve_place(&self) {
+        if self.inner.key.borrow().is_empty() {
+            return;
+        }
+        self.inner
+            .pending_fraction
+            .set(Some(self.inner.fraction.get()));
+        self.inner.restoring.set(true);
     }
 
     pub(crate) fn layout_moved(&self, tx: &mut Tx) {
@@ -298,6 +317,24 @@ impl ReaderSession {
         self.inner.progress.clone()
     }
 
+    pub(crate) fn percent(&self) -> LiveText {
+        self.inner.percent.clone()
+    }
+
+    fn set_percent(&self, fraction: f32) {
+        let percent = (fraction.clamp(0.0, 1.0) * 100.0).round() as u8;
+        if self.inner.percent_value.replace(percent) != percent {
+            self.inner.percent.set(format!("{percent}%"));
+        }
+    }
+
+    /// Reveal the reader chrome after a transient mode hid or scroll-suppressed it.
+    pub(crate) fn reveal_chrome(&self) {
+        if self.inner.chrome_hidden.replace(false) {
+            self.place_chrome();
+        }
+    }
+
     pub(crate) fn chrome_top(&self) -> Live<[f32; 2]> {
         self.inner.chrome_top.clone()
     }
@@ -310,6 +347,7 @@ impl ReaderSession {
     pub(crate) fn set_place(&self, fraction: f32) {
         let fraction = fraction.clamp(0.0, 1.0);
         self.inner.fraction.set(fraction);
+        self.set_percent(fraction);
         self.inner.progress.set(overall_progress(
             self.inner.chapter.get(),
             self.inner.chapters.get(),
@@ -366,6 +404,8 @@ impl ReaderSession {
         self.inner.save_requested.set(false);
         self.inner.last_saved.set(0.0);
         self.inner.progress.set(0.0);
+        self.inner.percent.set("0%");
+        self.inner.percent_value.set(0);
         self.inner.chrome_top.set([0.0, 0.0]);
         self.inner.chrome_bottom.set([0.0, 0.0]);
         self.inner.scroll.borrow_mut().stop();

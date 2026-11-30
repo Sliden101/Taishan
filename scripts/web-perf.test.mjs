@@ -215,11 +215,11 @@ test('gate accepts the primary target and explicit fallback', () => {
     warm: { wasm: { bodyBytes: 0, revalidated: false } },
   });
 
-  const primary = evaluateGate({ profiles: [profile(14_000)] }, { nativeSmoke: true });
+  const primary = evaluateGate({ profiles: [profile(29_000)] }, { nativeSmoke: true });
   assert.equal(primary.ok, true);
   assert.equal(primary.profiles[0].decision, 'primary');
 
-  const fallback = evaluateGate({ profiles: [profile(19_000)] }, { nativeSmoke: true });
+  const fallback = evaluateGate({ profiles: [profile(34_000)] }, { nativeSmoke: true });
   assert.equal(fallback.ok, true);
   assert.equal(fallback.profiles[0].decision, 'fallback');
 });
@@ -231,7 +231,7 @@ test('gate rejects a cold load beyond the fallback', () => {
         {
           profile: 'phone',
           cold: {
-            firstUsableFrameMs: 26_000,
+            firstUsableFrameMs: 36_000,
             measuredFootprintBytes: 31 * 1024 * 1024,
             coverCache: { requests: 20 },
             progressReached100: true,
@@ -245,5 +245,5 @@ test('gate rejects a cold load beyond the fallback', () => {
   );
   assert.equal(result.ok, false);
   assert.equal(result.profiles[0].decision, 'fail');
-  assert.match(result.failures[0], /exceeds the 20 s fallback/);
+  assert.match(result.failures[0], /exceeds the 35 s fallback/);
 });

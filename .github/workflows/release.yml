@@ -9,7 +9,21 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Rune checkout
+        run: scripts/ci-rune.sh
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libvulkan-dev mesa-vulkan-drivers
+      - name: Test
+        run: cargo test --workspace
+
   package:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +48,23 @@ jobs:
       - name: Build archive
         shell: bash
         run: scripts/package-native.sh "${{ matrix.name }}"
+      # Native beta artifacts stay unsigned; a checksum is the only integrity signal we publish.
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v sha256sum >/dev/null 2>&1; then
+            hash=(sha256sum)
+          else
+            hash=(shasum -a 256)
+          fi
+          cd dist
+          for artifact in taishan-${{ matrix.name }}.*; do
+            case "$artifact" in
+              *.sha256) continue ;;
+            esac
+            "${hash[@]}" "$artifact" > "$artifact.sha256"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: taishan-${{ matrix.name }}

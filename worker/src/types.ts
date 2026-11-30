@@ -7,13 +7,8 @@ export interface Bindings {
 
 export type AppContext = Context<{ Bindings: Bindings }>;
 
-export interface IncomingProgressRow {
-  novel_id: string;
-  chapter: number;
-  offset: number;
-  updated_at?: number;
-  device?: string;
-}
+/// Request payload rows, derived from the Zod schemas so validation and types cannot drift.
+export type { IncomingLibraryRow, IncomingProgressRow } from "./schemas";
 
 export interface ProgressRow {
   novel_id: string;
@@ -21,20 +16,6 @@ export interface ProgressRow {
   offset: number;
   updated_at: number;
   device: string;
-}
-
-export interface IncomingLibraryRow {
-  key: string;
-  plugin_id: string;
-  path: string;
-  title: string;
-  author?: string | null;
-  cover?: string | null;
-  chapter_count?: number;
-  added_at?: number;
-  updated_at?: number;
-  in_library?: boolean;
-  library_updated_at?: number;
 }
 
 export interface LibraryRow {
@@ -49,12 +30,4 @@ export interface LibraryRow {
   updated_at: number;
   in_library: boolean;
   library_updated_at: number;
-}
-
-export interface SyncReply {
-  username: string;
-  token?: string;
-  progress: ProgressRow[];
-  library: LibraryRow[];
-  synced_at: number;
 }

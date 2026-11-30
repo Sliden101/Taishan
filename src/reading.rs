@@ -17,7 +17,7 @@ pub struct ChapterTotal(usize);
 
 impl ChapterTotal {
     pub fn of(cached_chapters: usize, reported: usize) -> Self {
-        Self(cached_chapters.max(reported).min(MAX_CHAPTER).max(1))
+        Self(cached_chapters.max(reported).clamp(1, MAX_CHAPTER))
     }
 
     pub fn get(self) -> usize {

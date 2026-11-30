@@ -177,7 +177,7 @@ pub fn dispatch(source: &dyn Source, request: Request) -> Response {
         Request::Page { path, page_id } => source
             .page(&path, &page_id)
             .and_then(|page| serde_json::to_value(page).map_err(|e| e.to_string())),
-        Request::Chapter { path } => source.chapter(&path).map(|text| Value::String(text)),
+        Request::Chapter { path } => source.chapter(&path).map(Value::String),
     };
     match result {
         Ok(data) => Response {

@@ -3,20 +3,24 @@
 A self-hosted web-serial reader with accounts, cross-device library and progress sync, and native
 Rust source plugins. Built with [Rune](https://github.com/anomalyco/rune).
 
-> **Early software.** Rune is pre-release. Run the sync server over TLS before exposing it beyond a
-> trusted network.
+> **Public beta.** Rune is pre-release and the hosted web reader is a small beta. Run the
+> self-hosted sync server over TLS before exposing it; Cloudflare terminates TLS for the hosted
+> Worker.
 
 ## Features
 
 - **Local-first library and reader.** The library starts empty; browse a source, add the stories
   you want, and continue where you stopped. Sort and filter the shelf, switch between cover grid
-  and compact list, search chapters, mark chapters read, change type size, and switch between
-  paper and dark themes. Arrow keys scroll the chapter; reading chrome slides away as you scroll,
-  returns when you scroll up, and is always visible at the start or end of a chapter.
+  and compact list, search chapters, mark chapters read, change type size, typeface, leading,
+  measure, and paragraph alignment, and switch between paper and dark themes. Enter a chrome-free
+  focus mode from the reader. Arrow keys scroll the chapter; reading chrome slides away as you
+  scroll, returns when you scroll up, and is always visible at the start or end of a chapter. The
+  footer shows a live chapter percentage.
 - **Accounts and sync.** `taishan-sync` stores one last-write-wins progress row per story per
   account, plus shelf membership and lightweight story metadata. Signing in elsewhere restores the
-  chapter, scroll offset, and shelf. Chapter lists and plugin binaries stay local and are fetched
-  from the source again.
+  chapter, scroll offset, and shelf. Sessions expire after 30 days; signing out revokes the server
+  session, and deleting the account removes its synced rows. Chapter lists and plugin binaries stay
+  local and are fetched from the source again.
 - **Self-hosted.** The app talks only to the sync server and source repositories you choose.
 - **Native source plugins.** Each source is a Rust executable speaking one JSON request over
   stdin/stdout. Add a repository, install a source, browse or search it, and read its chapters
@@ -68,6 +72,10 @@ https://taishan.barei.cc
 It uses the Cloudflare Worker for accounts and sync, and the authenticated fetch proxy for
 browser sources. A WebGPU-capable browser is required.
 
+The Pages deployment sends a Content-Security-Policy with HSTS, nosniff, Referrer-Policy, and
+frame-ancestors headers. The boot stylesheet, boot module, and runtime config are same-origin
+external files; the shell no longer carries inline script or style.
+
 Discover → **Browse curated sources** lists all bundled web sources. The same manifest also
 installs individual sources:
 
@@ -109,7 +117,10 @@ node scripts/web-perf.mjs
 
 It writes `target/web-perf/baseline.json` and `baseline.md`. Pass `--url` to measure a local
 build, `--profile` to seed a browser profile (for example, a 20-cover library), or `--out` to
-choose another directory. It adds no production telemetry.
+choose another directory. It adds no production telemetry. The committed acceptance gate is
+re-baselined to a 30 s primary / 35 s fallback cold boot; the last historical run measured 26.6 s
+desktop and 26.1 s phone. `scripts/check-web-dist.sh` verifies that the committed `web-dist/`
+references every asset the gate expects.
 
 The web build precompresses the app wasm with Brotli and keeps a plain fallback, versions plugin
 wasm by content hash, and declares a wasm memory ceiling. Sign-in derives its Argon2id verifier in
@@ -120,7 +131,10 @@ See [`web/README.md`](web/README.md) for runtime configuration and deployment.
 
 ### Deploy from GitHub
 
-`.github/workflows/ci.yml` runs the Rust and Worker checks on every push and pull request.
+`.github/workflows/ci.yml` runs formatting, clippy, the wasm check, Rust tests, a dev web build,
+the committed `web-dist` integrity check, and the Worker typecheck/tests on every push and pull
+request. The native release workflow runs the Rust tests before packaging and publishes SHA-256
+checksums for every artifact.
 
 The reader is deployed by the Git-connected Cloudflare Pages project `taishan-reader`. It serves
 the committed `web-dist/` directory at `taishan.barei.cc`; run `scripts/update-web-dist.sh` before
@@ -208,6 +222,7 @@ to the plugin's stdin and reads one JSON response from stdout. The SDK and wire 
 | `TAISHAN_DEVICE_NAME` | `$HOSTNAME` or `This device` | device name recorded with progress |
 | `TAISHAN_SYNC_ADDR` | `127.0.0.1:8787` | `taishan-sync` listen address |
 | `TAISHAN_SYNC_DATA` | `taishan-sync.json` | `taishan-sync` account database |
+| `TAISHAN_SYNC_ORIGINS` | unset | comma-separated browser origins allowed to call the self-hosted server; unset means same-origin only |
 | `TAISHAN_INDEX_URL` | `https://taishan-sources.pages.dev/sources.min.json` | curated source index override |
 
 `taishan-sync` also accepts `--addr` and `--data`. To sync across machines, bind beyond loopback
@@ -252,7 +267,10 @@ nix-shell shell.nix --run 'cargo test'
 The client fetches a per-account salt from `POST /api/salt`, derives an Argon2id verifier
 (64 MiB, 3 passes) locally, and sends only that verifier to `POST /api/register` or
 `POST /api/login`. Servers store a SHA-256 hash of the verifier, never the password or verifier.
-Bearer tokens are random 256-bit values and are also stored only as SHA-256 hashes.
+Bearer tokens are random 256-bit values and are also stored only as SHA-256 hashes. Sessions
+expire 30 days after issue. `POST /api/logout` revokes the presented session and
+`DELETE /api/account` removes the account with its sessions and synced rows. The Worker's fetch
+proxy uses the same session check, so revocation and expiry apply there too.
 
 Deriving on the client keeps the Cloudflare Worker inside the free-plan CPU budget while still
 using a memory-hard KDF. The verifier is password-equivalent on the wire, so TLS is required.
@@ -280,8 +298,11 @@ Chapter lists are not uploaded; a device refreshes them from the source when it 
 - `plugins/asurascans/` — native Asura Scans source plugin
 - `plugin-repo/` — local manifest and serving instructions
 - `worker/` — Cloudflare Workers + D1 sync server and fetch proxy
+- `worker/src/proxy.ts` — shared authenticated fetch/cover proxy
+- `docs/adr/0002-immediate-mode-layers.md` — view, action, and effect boundaries
 - `catalog/` — curated source input and generated Pages artifact
 - `web/` — browser shell, runtime config, and deployed wasm source assets
+- `scripts/check-web-dist.sh` — committed bundle integrity gate
 - `plugins/fixture/` — browser fixture source used by the web harness
 - `src/tests.rs`, `tests/plugins.rs` — headless UI, sync, and plugin tests
 

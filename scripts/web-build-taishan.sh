@@ -35,13 +35,14 @@ mkdir -p "$out"
 PATH="$HOME/.cargo/bin:$PATH" cargo build -p taishan-kdf --target wasm32-unknown-unknown --release
 cp target/wasm32-unknown-unknown/release/taishan_kdf.wasm "$out/kdf.wasm"
 cp web/index.html "$out"/
+cp web/boot.css web/boot.js web/config.js "$out"/
 if [[ -f web/_headers ]]; then
   cp web/_headers "$out"/
 fi
-# Version the wasm by content, inline the runtime config, and preload the exact pair the page
-# will use. Old hashed wasm files stay beside the new one so a page with a stale app.js can still
-# load its matching module.
-python3 - "$out/index.html" "$out/app.js" "$out/app_bg.wasm" web/config.js <<'PY'
+# Version the wasm by content, rewrite the app version in boot.js, and preload the exact pair the
+# page will use. Old hashed wasm files stay beside the new one so a page with a stale app.js can
+# still load its matching module.
+python3 - "$out/index.html" "$out/app.js" "$out/app_bg.wasm" web/config.js "$out/boot.js" <<'PY'
 import hashlib
 import pathlib
 import re
@@ -53,6 +54,7 @@ index = pathlib.Path(sys.argv[1])
 app = pathlib.Path(sys.argv[2])
 wasm = pathlib.Path(sys.argv[3])
 config_path = pathlib.Path(sys.argv[4])
+boot = pathlib.Path(sys.argv[5])
 
 wasm_digest = hashlib.sha256(wasm.read_bytes()).hexdigest()[:16]
 hashed_wasm = wasm.with_name(f"app_bg.{wasm_digest}.wasm")
@@ -79,19 +81,26 @@ preload = [
 if sync:
     preload.append(f'<link rel="preconnect" href="{sync.group(1)}" crossorigin>')
 
+boot_text = boot.read_text()
+boot.write_text(
+    boot_text.replace("import('./app.js')", f"import('./app.js?v={app_digest}')")
+)
+
 html = index.read_text()
 html = html.replace("  <!-- TAISHAN_PRELOAD -->", "\n".join(f"  {line}" for line in preload))
-html = html.replace("  <!-- TAISHAN_CONFIG -->", f"  <script>\n{config}</script>")
-html = html.replace("import('./app.js')", f"import('./app.js?v={app_digest}')")
 index.write_text(html)
 print(f"wasm {hashed_wasm.name} ({wasm_digest}), app.js?v={app_digest}")
 PY
-rm -f "$out/config.js"
 if [[ -d web/sources ]]; then
   rm -rf "$out/sources"
   cp -R web/sources "$out/sources"
 fi
+if [[ -f assets/fonts/Literata.ttf ]]; then
+  cp assets/fonts/Literata.ttf "$out"/
+fi
 if [[ -d ../rune/crates/rune/assets/web ]]; then
   cp ../rune/crates/rune/assets/web/Inter-*.ttf "$out"/
+fi
+if compgen -G "$out/Inter-*.ttf" >/dev/null || compgen -G "$out/Literata*.ttf" >/dev/null; then
   python3 scripts/subset-web-fonts.py "$out"
 fi

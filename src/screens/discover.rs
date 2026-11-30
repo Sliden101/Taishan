@@ -62,24 +62,29 @@ fn installed_details(plugin: &InstalledPlugin, update: Option<&PluginMeta>, p: P
 }
 
 fn installed_actions(
-    id: &str,
-    name: &str,
+    plugin: &InstalledPlugin,
     update_version: Option<&str>,
     previous_version: Option<&str>,
     p: Paint,
     browse_width: f32,
 ) -> El {
-    let browse_id = id.to_string();
+    let id = plugin.id.as_str();
+    let name = plugin.name.as_str();
+    let browse_plugin = plugin.clone();
     let update_id = id.to_string();
     let remove_id = id.to_string();
     let rollback_id = id.to_string();
-    let mut actions = row().w_full().gap(8.0).child(primary_button_sized(
-        "Browse",
-        &format!("source-browse-{id}"),
-        p,
-        browse_width,
-        move |s: &mut State| s.open_source_by_id(&browse_id),
-    ));
+    let mut actions = row()
+        .w_full()
+        .flex_wrap()
+        .gap(8.0)
+        .child(primary_button_sized(
+            "Browse",
+            &format!("source-browse-{id}"),
+            p,
+            browse_width,
+            move |s: &mut State| s.open_source_from(Screen::Discover, browse_plugin.clone()),
+        ));
     if let Some(version) = update_version {
         actions = actions.child(
             primary_button_sized(
@@ -273,11 +278,12 @@ fn curated_sources(s: &State, p: Paint) -> El {
                     .truncate(),
                 ),
         );
-        heading = heading.child(quiet_button(
+        heading = heading.child(refresh_button(
             "Refresh",
             "curated-refresh",
             p,
-            |s: &mut State| s.request_source_index(),
+            s.source_index_loading,
+            refresh_curated,
         ));
         body = body.child(heading);
         if s.source_index_loading {
@@ -330,22 +336,154 @@ fn curated_sources(s: &State, p: Paint) -> El {
                 "curated-browse",
                 p,
                 190.0,
-                |s: &mut State| s.request_source_index(),
+                refresh_curated,
             ));
         }
         if let Some(error) = &s.source_index_error {
             body = body.child(error_banner(error, p).key("curated-error"));
             if !s.source_index_loading {
-                body = body.child(quiet_button(
-                    "Retry",
-                    "curated-retry",
-                    p,
-                    |s: &mut State| s.request_source_index(),
-                ));
+                body = body.child(quiet_button("Retry", "curated-retry", p, refresh_curated));
             }
         }
     }
     card_section(p, "Curated sources", body)
+}
+
+fn source_summary() -> &'static str {
+    if cfg!(target_arch = "wasm32") {
+        "Sources run in a sandboxed browser Worker. Taishan installs a source package that talks to the reader over a small JSON protocol, so a broken scraper cannot take the reader down."
+    } else {
+        "Sources are native Rust programs. Taishan installs one executable per source and talks to it over a small JSON protocol, so a broken scraper cannot take the reader down."
+    }
+}
+
+fn refresh_curated(s: &mut State) {
+    if !s.source_index_loading {
+        s.request_source_index();
+    }
+}
+
+fn refresh_repositories(s: &mut State) {
+    if !s.manifest_job.is_pending() {
+        s.request_manifest();
+    }
+}
+
+fn refresh_button(label: &str, key: &str, p: Paint, loading: bool, on: fn(&mut State)) -> El {
+    if loading {
+        el().key(key)
+            .role("button")
+            .label(format!("{label}, in progress"))
+            .disabled(true)
+            .h(34.0)
+            .px(14.0)
+            .center()
+            .radius(radius::SM)
+            .fill(p.t.control_track.alpha(0.5))
+            .child(
+                text("Refreshing…")
+                    .font(TextStyle::new(12.0, 550.0))
+                    .color(p.t.text_secondary),
+            )
+    } else {
+        quiet_button(label, key, p, on)
+    }
+}
+
+/// One primary path before any source exists: curated install or a repository, without the four
+/// separate empty sections the full management screen needs.
+fn first_run_sources(s: &State, p: Paint) -> El {
+    let mut body = col().w_full().gap(10.0).child(
+        text("No sources are installed yet. Browse curated sources, paste a source link, or add a repository you trust.")
+            .font(TextStyle::new(12.0, 400.0).lh(18.0))
+            .color(p.t.text_secondary)
+            .wrap()
+            .w_full(),
+    );
+    if s.source_index_loading {
+        body = body.child(loading_row(p, "Loading curated sources…"));
+    } else {
+        body = body.child(primary_button(
+            "Browse curated sources",
+            "curated-browse",
+            p,
+            true,
+            refresh_curated,
+        ));
+    }
+    if let Some(error) = &s.source_index_error {
+        body = body.child(error_banner(error, p).key("curated-error"));
+        if !s.source_index_loading {
+            body = body.child(quiet_button("Retry", "curated-retry", p, refresh_curated));
+        }
+    }
+    let link_input = text_input(&s.discover_link, TextStyle::new(13.0, 400.0))
+        .key("source-link")
+        .single_line()
+        .grow(1.0)
+        .h(40.0)
+        .padding(12.0)
+        .radius(radius::MD)
+        .fill(p.t.control_track)
+        .color(p.t.text)
+        .placeholder(
+            "https://example.com/plugins.min.json#source-id",
+            p.t.text_secondary,
+        )
+        .on_edit(|s: &mut State| &mut s.discover_link)
+        .on_submit(|s: &mut State, _| s.install_source_link());
+    body = body.child(field_label("Or paste a source link", p)).child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(link_input)
+            .child(primary_button_sized(
+                "Install source",
+                "source-link-install",
+                p,
+                132.0,
+                |s: &mut State| s.install_source_link(),
+            )),
+    );
+    let repo_input = text_input(&s.discover_repo, TextStyle::new(13.0, 400.0))
+        .key("repo-url")
+        .single_line()
+        .grow(1.0)
+        .h(40.0)
+        .padding(12.0)
+        .radius(radius::MD)
+        .fill(p.t.control_track)
+        .color(p.t.text)
+        .placeholder("https://example.com/plugins.min.json", p.t.text_secondary)
+        .on_edit(|s: &mut State| &mut s.discover_repo)
+        .on_submit(|s: &mut State, _| s.add_repository());
+    body = body.child(field_label("Or add a repository", p));
+    if p.mobile {
+        body = body
+            .child(repo_input)
+            .child(row().w_full().gap(8.0).child(primary_button_sized(
+                "Add repository",
+                "repo-add",
+                p,
+                130.0,
+                |s: &mut State| s.add_repository(),
+            )));
+    } else {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(repo_input)
+                .child(primary_button_sized(
+                    "Add",
+                    "repo-add",
+                    p,
+                    74.0,
+                    |s: &mut State| s.add_repository(),
+                )),
+        );
+    }
+    card_section(p, "Add your first source", body)
 }
 
 pub(crate) fn discover(s: &State, p: Paint) -> El {
@@ -359,14 +497,16 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
     let mut content = col().w_full().gap(18.0);
 
     content = content.child(
-        col().w_full().gap(6.0)
+        col()
+            .w_full()
+            .gap(6.0)
             .child(
                 text("Source plugins")
                     .font(title_font(if p.mobile { 21.0 } else { 24.0 }))
                     .color(p.t.text),
             )
             .child(
-                text("Sources are native Rust programs. Taishan installs one executable per source and talks to it over a small JSON protocol, so a broken scraper cannot take the reader down.")
+                text(source_summary())
                     .font(TextStyle::new(13.0, 400.0).lh(20.0))
                     .color(p.t.text_secondary)
                     .wrap()
@@ -375,27 +515,20 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
     );
 
     if let Some(notice) = &s.notice {
-        content = content.child(
-            row()
-                .w_full()
-                .padding(10.0)
-                .radius(radius::SM)
-                .gap(8.0)
-                .fill(p.t.control_track)
-                .child(
-                    text(notice.clone())
-                        .font(TextStyle::new(11.5, 450.0))
-                        .color(p.t.text_secondary)
-                        .wrap()
-                        .grow(1.0),
-                )
-                .child(
-                    el().size(18.0, 18.0)
-                        .center()
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut State| s.notice = None)
-                        .child(glyph(&CLOSE, 14.0, p.t.text_secondary)),
-                ),
+        content = content.child(notice_banner(notice, p));
+    }
+
+    let first_run = s.profile.sources.repositories().is_empty()
+        && s.profile.sources.installed().is_empty()
+        && s.profile.sources.view().available().next().is_none()
+        && s.source_index.is_none();
+    if first_run {
+        content = content.child(first_run_sources(s, p));
+        return scroll_page_pad(
+            "discover-scroll",
+            content,
+            &s.scroll,
+            if p.mobile { 16.0 } else { 28.0 },
         );
     }
 
@@ -427,22 +560,17 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                         .truncate()
                         .grow(1.0),
                 )
-                .child(
-                    el().key(format!("repo-remove-{i}"))
-                        .role("button")
-                        .label("Remove repository")
-                        .size(22.0, 22.0)
-                        .center()
-                        .radius(radius::SM)
-                        .cursor(Cursor::Pointer)
-                        .focusable(true)
-                        .on_press(move |s: &mut State| {
-                            if let Some(url) = s.profile.sources.repositories().get(i).cloned() {
-                                s.remove_repository(&url);
-                            }
-                        })
-                        .child(glyph(&CLOSE, 14.0, p.t.text_secondary)),
-                ),
+                .child(reader_glyph_button(
+                    "Remove repository",
+                    &CLOSE,
+                    &format!("repo-remove-{i}"),
+                    p,
+                    move |s: &mut State| {
+                        if let Some(url) = s.profile.sources.repositories().get(i).cloned() {
+                            s.remove_repository(&url);
+                        }
+                    },
+                )),
         );
     }
     let repo_input = text_input(&s.discover_repo, TextStyle::new(13.0, 400.0))
@@ -469,11 +597,12 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                     130.0,
                     |s: &mut State| s.add_repository(),
                 ))
-                .child(quiet_button(
+                .child(refresh_button(
                     "Refresh",
                     "repo-refresh",
                     p,
-                    |s: &mut State| s.request_manifest(),
+                    s.manifest_job.is_pending(),
+                    refresh_repositories,
                 )),
         );
     } else {
@@ -489,11 +618,12 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                     74.0,
                     |s: &mut State| s.add_repository(),
                 ))
-                .child(quiet_button(
+                .child(refresh_button(
                     "Refresh",
                     "repo-refresh",
                     p,
-                    |s: &mut State| s.request_manifest(),
+                    s.manifest_job.is_pending(),
+                    refresh_repositories,
                 )),
         );
     }
@@ -563,7 +693,6 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
         );
     }
     for (i, plugin) in s.profile.sources.installed().iter().enumerate() {
-        let id = plugin.id.clone();
         let initial = plugin
             .name
             .chars()
@@ -604,8 +733,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                         .child(installed_details(plugin, update.as_ref(), p)),
                 )
                 .child(installed_actions(
-                    &id,
-                    &plugin.name,
+                    plugin,
                     update_version,
                     previous_version,
                     p,
@@ -634,8 +762,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                 )
                 .child(installed_details(plugin, update.as_ref(), p))
                 .child(installed_actions(
-                    &id,
-                    &plugin.name,
+                    plugin,
                     update_version,
                     previous_version,
                     p,
@@ -703,7 +830,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                             "Install",
                             &format!("source-install-{id}"),
                             p,
-                            move |s: &mut State| s.install_catalog_plugin(&id),
+                            move |s: &mut State| s.update_catalog_plugin(&id),
                         )
                     } else {
                         text("Desktop only")
@@ -716,7 +843,7 @@ pub(crate) fn discover(s: &State, p: Paint) -> El {
                         "Install",
                         &format!("source-install-{id}"),
                         p,
-                        move |s: &mut State| s.install_catalog_plugin(&id),
+                        move |s: &mut State| s.update_catalog_plugin(&id),
                     )
                 } else {
                     text("Web only")

@@ -18,6 +18,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libvulkan-dev mesa-vulkan-drivers
+      # `--no-deps` compiles Rune and the other path dependencies without linting them. The app
+      # crate is held to `-D warnings`; plugin crates are still covered by cargo test.
+      - name: Clippy
+        run: cargo clippy -p taishan --all-targets --no-deps -- -D warnings
       - name: Wasm target
         run: rustup target add wasm32-unknown-unknown
       - name: Wasm check
@@ -27,6 +31,28 @@ jobs:
 
       - name: Script tests
         run: node --test scripts/web-perf.test.mjs scripts/kdf.test.mjs
+
+      - name: Check committed web-dist
+        run: scripts/check-web-dist.sh
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Rune checkout
+        run: scripts/ci-rune.sh
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libvulkan-dev mesa-vulkan-drivers binaryen brotli
+      - name: Wasm target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Install wasm-bindgen-cli
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      # A dev build proves the wasm-bindgen glue, the KDF module, and the boot assets assemble.
+      # The optimized LTO build is a release-time concern, not a per-push gate.
+      - name: Build web reader
+        run: scripts/web-build-taishan.sh --dev --out target/web-check
 
   worker:
     runs-on: ubuntu-latest

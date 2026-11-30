@@ -15,6 +15,7 @@ pub(crate) fn primary_button(
         .label(label)
         .w_full()
         .h(46.0)
+        .min_w(44.0)
         .center()
         .radius(radius::MD)
         .fill(fill)
@@ -49,7 +50,9 @@ pub(crate) fn primary_button_sized(
         .role("button")
         .label(label)
         .w(width)
-        .h(34.0)
+        .h(44.0)
+        .min_w(44.0)
+        .min_h(44.0)
         .center()
         .radius(radius::SM)
         .fill(p.accent)
@@ -74,7 +77,8 @@ pub(crate) fn quiet_button(
     el().key(key)
         .role("button")
         .label(label)
-        .h(34.0)
+        .h(44.0)
+        .min_w(44.0)
         .px(14.0)
         .center()
         .radius(radius::SM)
@@ -97,11 +101,21 @@ pub(crate) fn back_button(
     p: Paint,
     on: impl Fn(&mut State) + 'static,
 ) -> El {
+    back_button_tx(label, key, p, move |s, _| on(s))
+}
+
+pub(crate) fn back_button_tx(
+    label: &str,
+    key: &str,
+    p: Paint,
+    on: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     row()
         .key(key)
         .role("button")
         .label(label)
-        .h(32.0)
+        .h(44.0)
+        .min_w(44.0)
         .px(10.0)
         .gap(6.0)
         .center_y()
@@ -110,7 +124,7 @@ pub(crate) fn back_button(
         .press(p.t.press)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press(on)
+        .on_press_tx(on)
         .child(glyph(&BACK, 14.0, p.t.text_secondary))
         .child(
             text(label)
@@ -120,31 +134,46 @@ pub(crate) fn back_button(
 }
 
 pub(crate) fn back_icon(key: &str, label: &str, p: Paint, on: impl Fn(&mut State) + 'static) -> El {
+    back_icon_tx(key, label, p, move |s, _| on(s))
+}
+
+pub(crate) fn back_icon_tx(
+    key: &str,
+    label: &str,
+    p: Paint,
+    on: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     el().key(key)
         .role("button")
         .label(label)
-        .size(34.0, 34.0)
+        .size(44.0, 44.0)
+        .min_w(44.0)
+        .min_h(44.0)
         .center()
         .radius(radius::SM)
         .hover(p.t.hover)
         .press(p.t.press)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press(on)
+        .on_press_tx(on)
         .child(glyph(&BACK, 16.0, p.t.text))
 }
 
-pub(crate) fn reader_icon_button(label: &str, key: &str, p: Paint, on: fn(&mut State)) -> El {
+/// A reader toolbar button with visible text and an explicit accessible name.
+/// The touch target stays at least 44 pt even though the glyph is visually small.
+pub(crate) fn reader_text_button(
+    visible: &str,
+    label: &str,
+    key: &str,
+    p: Paint,
+    on: fn(&mut State),
+) -> El {
     el().key(key)
         .role("button")
-        .label(if key.ends_with("font-down") {
-            "Smaller text"
-        } else if key.ends_with("font-up") {
-            "Larger text"
-        } else {
-            "Toggle theme"
-        })
-        .size(30.0, 30.0)
+        .label(label)
+        .size(44.0, 44.0)
+        .min_w(44.0)
+        .min_h(44.0)
         .center()
         .radius(radius::SM)
         .fill(p.t.control_track.alpha(0.0))
@@ -154,7 +183,7 @@ pub(crate) fn reader_icon_button(label: &str, key: &str, p: Paint, on: fn(&mut S
         .focusable(true)
         .on_press(on)
         .child(
-            text(label)
+            text(visible)
                 .font(TextStyle::new(12.0, 600.0))
                 .color(p.t.text),
         )
@@ -167,10 +196,22 @@ pub(crate) fn reader_glyph_button(
     p: Paint,
     on: impl Fn(&mut State) + 'static,
 ) -> El {
+    reader_glyph_button_tx(label, icon, key, p, move |s, _| on(s))
+}
+
+pub(crate) fn reader_glyph_button_tx(
+    label: &str,
+    icon: &'static rune::Icon,
+    key: &str,
+    p: Paint,
+    on: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     el().key(key)
         .role("button")
         .label(label)
-        .size(30.0, 30.0)
+        .size(44.0, 44.0)
+        .min_w(44.0)
+        .min_h(44.0)
         .center()
         .radius(radius::SM)
         .fill(p.t.control_track.alpha(0.0))
@@ -178,7 +219,7 @@ pub(crate) fn reader_glyph_button(
         .press(p.t.press)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press(on)
+        .on_press_tx(on)
         .child(glyph(icon, 16.0, p.t.text))
 }
 
@@ -195,6 +236,8 @@ pub(crate) fn chapter_nav_button(
         .label(label)
         .w(50.0)
         .h(44.0)
+        .min_w(44.0)
+        .min_h(44.0)
         .center()
         .radius(radius::MD)
         .fill(p.t.control_track.alpha(if enabled { 0.12 } else { 0.05 }))

@@ -121,6 +121,7 @@ impl SourceCatalog {
         &mut self.installed
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn replace_installed(&mut self, plugins: Vec<InstalledPlugin>) {
         self.installed = plugins;
     }
@@ -242,7 +243,9 @@ impl SourceCatalog {
                         flow.save = true;
                     }
                 } else {
-                    let pending = self.pending.as_mut().expect("pending link");
+                    let Some(pending) = self.pending.as_mut() else {
+                        return flow;
+                    };
                     pending.staged = Some(result);
                     flow.effects.push(CatalogEffect::Install(meta));
                 }
@@ -266,10 +269,10 @@ impl SourceCatalog {
                 }
             }
             CatalogChange::Installed(plugin) => {
-                if let Some(mut pending) = self.pending.take() {
-                    if let Some(result) = pending.staged.take() {
-                        self.commit_repository(&pending.link.manifest, &result);
-                    }
+                if let Some(mut pending) = self.pending.take()
+                    && let Some(result) = pending.staged.take()
+                {
+                    self.commit_repository(&pending.link.manifest, &result);
                 }
                 let name = plugin.name.clone();
                 let version = plugin.version.clone();

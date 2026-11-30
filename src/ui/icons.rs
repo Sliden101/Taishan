@@ -97,6 +97,18 @@ pub(crate) static MOON: Icon = Icon {
     body: r#"<path d="M13 9.4A5.4 5.4 0 0 1 6.6 3a5.5 5.5 0 1 0 6.4 6.4z" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linejoin="round"/>"#,
 };
 
+pub(crate) static FOCUS: Icon = Icon {
+    name: "taishan-focus",
+    view: 16.0,
+    body: r#"<path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub(crate) static EXIT_FOCUS: Icon = Icon {
+    name: "taishan-exit-focus",
+    view: 16.0,
+    body: r#"<path d="M6 3v3H3M10 3v3h3M13 10h-3v3M6 13v-3H3" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 pub(crate) static PLUS: Icon = Icon {
     name: "taishan-plus",
     view: 16.0,
