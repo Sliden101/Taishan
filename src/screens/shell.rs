@@ -446,7 +446,8 @@ pub(crate) fn sidebar(s: &State, p: Paint) -> El {
                 .child(el().h(1.0).w_full().fill(p.line))
                 .child(account)
                 .child(
-                    text("Taishan 0.1 · local first")
+                    text(crate::version_label())
+                        .key("shell-version")
                         .font(TextStyle::new(10.5, 400.0))
                         .color(p.t.text_secondary)
                         .ml(4.0),

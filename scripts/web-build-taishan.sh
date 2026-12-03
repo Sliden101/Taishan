@@ -35,9 +35,18 @@ mkdir -p "$out"
 PATH="$HOME/.cargo/bin:$PATH" cargo build -p taishan-kdf --target wasm32-unknown-unknown --release
 cp target/wasm32-unknown-unknown/release/taishan_kdf.wasm "$out/kdf.wasm"
 cp web/index.html "$out"/
+cp web/manifest.webmanifest "$out"/
 cp web/boot.css web/boot.js web/config.js "$out"/
+if [[ -d web/icons ]]; then
+  rm -rf "$out/icons"
+  cp -R web/icons "$out/icons"
+fi
 if [[ -f web/_headers ]]; then
   cp web/_headers "$out"/
+fi
+if [[ -d web/.well-known ]]; then
+  rm -rf "$out/.well-known"
+  cp -R web/.well-known "$out/.well-known"
 fi
 # Version the wasm by content, rewrite the app version in boot.js, and preload the exact pair the
 # page will use. Old hashed wasm files stay beside the new one so a page with a stale app.js can

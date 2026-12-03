@@ -94,7 +94,7 @@ if (!(await hasAdapter())) {
 } else {
   document.addEventListener('runepresent', () => { boot.hidden = true; }, { once: true });
   try {
-    const modulePromise = import('./app.js?v=7577c26579d8');
+    const modulePromise = import('./app.js?v=42d1dd9d86de');
     const wasmLink = document.querySelector(
       'link[rel="preload"][as="fetch"][type="application/wasm"]',
     );

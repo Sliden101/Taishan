@@ -1,0 +1,47 @@
+{
+  "plugins": [
+    "asurascans",
+    "royalroad",
+    "scribblehub",
+    "novelbin",
+    "novelbuddy",
+    "novelhall",
+    "novelhi",
+    "wanderinginn",
+    "skythewood",
+    "tensurafan",
+    "asianhobbyist"
+  ],
+  "native_scenes": [
+    "auth",
+    "create",
+    "auth-server",
+    "auth-error",
+    "auth-dark",
+    "library",
+    "library-added",
+    "library-list",
+    "library-sources",
+    "account",
+    "settings",
+    "settings-light",
+    "discover",
+    "source-browse",
+    "source-novel",
+    "source-novel-added",
+    "source-reader",
+    "source-reader-long",
+    "offline"
+  ],
+  "android": {
+    "package": "cc.barei.taishan",
+    "label": "Taishan",
+    "launch_activity": "cc.barei.taishan.TwaActivity",
+    "host": "https://taishan.barei.cc/",
+    "scope": "/",
+    "manifest": "web/manifest.webmanifest",
+    "min_sdk": 26,
+    "target_sdk": 36,
+    "assetlinks": "web/.well-known/assetlinks.json"
+  }
+}

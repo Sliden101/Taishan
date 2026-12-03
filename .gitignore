@@ -8,3 +8,12 @@ worker/.wrangler/
 /.scratch/
 /AGENTS.md
 /web-dist/.wrangler/
+/android/.gradle/
+/android/app/build/
+/android/local.properties
+/*.keystore
+/*.jks
+
+/dist/
+__pycache__/
+/android/build/

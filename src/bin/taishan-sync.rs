@@ -32,6 +32,10 @@ fn main() {
                 println!("usage: taishan-sync [--addr HOST:PORT] [--data FILE]");
                 return;
             }
+            "--version" => {
+                println!("taishan-sync {}", taishan::VERSION);
+                return;
+            }
             other => {
                 eprintln!("taishan-sync: unknown argument {other}");
                 std::process::exit(2);

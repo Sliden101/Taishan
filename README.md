@@ -40,9 +40,27 @@ Rust source plugins. Built with [Rune](https://github.com/anomalyco/rune).
 - A sibling Rune checkout at `../rune`; `scripts/ci-rune.sh` creates it from the pinned commit and
   applies `patches/rune-touch-fling.patch`, `patches/rune-touch-pan-clears-selection.patch`, and
   `patches/rune-touch-selection-on-tap.patch`
-- Linux: `libxkbcommon` and `libwayland-client` development packages
+- Linux: `libxkbcommon`, `libwayland-client`, and Vulkan loader development packages
 - NixOS: use the included `shell.nix`
 - A Vulkan-capable GPU or a software Vulkan driver
+- Android release builds: JDK 17, Android SDK platform 36, build tools, and the release keystore
+  supplied through secrets
+
+## Install a release
+
+Published releases contain Windows, Linux, macOS, and Android together. Every asset has a
+SHA-256 sidecar; [docs/INSTALL.md](docs/INSTALL.md) has the platform requirements, checksum
+commands, and Android sideload steps.
+
+- **Windows:** portable `taishan-<version>-windows-x86_64.zip`; keep `taishan.exe`,
+  `taishan-sync.exe`, and `sources/` together.
+- **Linux:** `taishan-<version>-linux-x86_64.tar.gz`, built on an Ubuntu 22.04/glibc 2.35 baseline.
+- **macOS:** `taishan-<version>-macos-aarch64.tar.gz`; unsigned and not notarized.
+- **Android:** signed universal APK; a Trusted Web Activity around the hosted reader for Android 8+
+  with a WebGPU-capable Chrome.
+
+Desktop binaries are unsigned. Android is the only signed artifact; its signing key is not in this
+repository.
 
 ## Build
 
@@ -133,12 +151,41 @@ See [`web/README.md`](web/README.md) for runtime configuration and deployment.
 
 `.github/workflows/ci.yml` runs formatting, clippy, the wasm check, Rust tests, a dev web build,
 the committed `web-dist` integrity check, and the Worker typecheck/tests on every push and pull
-request. The native release workflow runs the Rust tests before packaging and publishes SHA-256
-checksums for every artifact.
+request. The native release workflow runs the Rust tests before packaging, verifies every artifact, and
+publishes the complete platform set with SHA-256 checksums.
 
 The reader is deployed by the Git-connected Cloudflare Pages project `taishan-reader`. It serves
 the committed `web-dist/` directory at `taishan.barei.cc`; run `scripts/update-web-dist.sh` before
 committing app changes. The project only builds `web-dist/` and has preview deployments disabled.
+
+### Release contract
+
+`release.json` is the shared release contract: bundled source plugins, native scene names, and the
+Android package, launch host, scope, SDK levels, and Digital Asset Links path. A release is one tag
+`v<package version>`; the version comes only from `Cargo.toml` and is shown by
+`taishan --version`, `taishan-sync --version`, and in Settings.
+
+The release workflow runs tests, builds the native archives and signed APK, verifies the exact
+artifacts with `scripts/release-verify.py`, and only then publishes one GitHub release. A manual
+workflow dispatch builds and verifies without publishing. The verifier checks the asset set and
+checksums, archive contents and executable modes, the Linux reader's version/scene smoke, and the
+APK manifest, signing certificate, zip alignment, and Digital Asset Links identity.
+
+Android signing is a maintainer prerequisite. Create the release keystore, back it up, and add the
+keystore bytes, store password, key alias, and key password as `TAISHAN_ANDROID_KEYSTORE_BASE64`,
+`TAISHAN_ANDROID_KEYSTORE_PASSWORD`, `TAISHAN_ANDROID_KEY_ALIAS`, and
+`TAISHAN_ANDROID_KEY_PASSWORD` repository secrets. Then record its public fingerprint and deploy the
+Digital Asset Links document before tagging:
+
+```sh
+TAISHAN_ANDROID_KEYSTORE_PASSWORD=... \
+  scripts/android-identity.sh /path/to/release.keystore --alias taishan
+scripts/update-web-dist.sh
+```
+
+The Android APK is a Trusted Web Activity shell, not a native Rune Android renderer. If the deployed
+asset-links document does not yet match the APK certificate, Android may show the address bar; the
+app still opens. Losing the keystore means installed APKs cannot be updated under the same identity.
 
 The sync Worker and curated source index are separate Cloudflare projects:
 

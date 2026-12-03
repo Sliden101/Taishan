@@ -21,7 +21,7 @@ fi
 # Everything the boot shell imports and the reader fetches at startup must be committed beside
 # index.html. The app module loads kdf.wasm from a Worker, so it is required even though
 # index.html does not name it directly.
-for asset in app.js boot.js boot.css config.js kdf.wasm; do
+for asset in app.js boot.js boot.css config.js kdf.wasm manifest.webmanifest; do
     [[ -f "$dist/$asset" ]] || fail "$dist/$asset is missing"
 done
 
@@ -37,9 +37,31 @@ if [[ -z "$wasm_refs" ]]; then
     fail "$dist/index.html does not reference app_bg.<hash>.wasm"
 fi
 
-for asset in boot.js boot.css config.js; do
+for asset in boot.js boot.css config.js manifest.webmanifest; do
     grep -qF "$asset" "$dist/index.html" || fail "$dist/index.html does not reference $asset"
 done
+
+if [[ -f "$dist/manifest.webmanifest" ]]; then
+    python3 - "$dist/manifest.webmanifest" "$dist" <<'PY' || fail "$dist/manifest.webmanifest is not a deployable TWA manifest"
+import json
+import pathlib
+import sys
+
+manifest_path, dist = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+manifest = json.loads(manifest_path.read_text())
+if manifest.get("scope") != "/" or manifest.get("start_url") != "/":
+    raise SystemExit("scope and start_url must be /")
+if manifest.get("display") != "standalone":
+    raise SystemExit("display must be standalone")
+icons = manifest.get("icons")
+if not isinstance(icons, list) or not icons:
+    raise SystemExit("icons must be a non-empty list")
+for icon in icons:
+    src = icon.get("src", "")
+    if not src.startswith("/icons/") or not (dist / src.lstrip("/")).is_file():
+        raise SystemExit(f"missing icon {src}")
+PY
+fi
 
 for ref in $app_refs $wasm_refs; do
     asset=${ref%%\?*}
@@ -66,6 +88,17 @@ else
         fail "$dist/_headers lacks a Referrer-Policy header"
     grep -qiE 'frame-ancestors' "$headers" ||
         fail "$dist/_headers CSP lacks the frame-ancestors directive"
+fi
+
+# Once the Android identity exists it must be deployed with the bundle, not left only in web/.
+if [[ -f web/.well-known/assetlinks.json ]]; then
+    if [[ ! -f "$dist/.well-known/assetlinks.json" ]]; then
+        fail "$dist/.well-known/assetlinks.json is stale; run scripts/update-web-dist.sh"
+    elif ! cmp -s web/.well-known/assetlinks.json "$dist/.well-known/assetlinks.json"; then
+        fail "$dist/.well-known/assetlinks.json is stale; run scripts/update-web-dist.sh"
+    elif ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$dist/.well-known/assetlinks.json" 2>/dev/null; then
+        fail "$dist/.well-known/assetlinks.json is not valid JSON"
+    fi
 fi
 
 if ((failures > 0)); then
