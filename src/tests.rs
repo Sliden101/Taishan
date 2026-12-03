@@ -4077,6 +4077,46 @@ fn settings_typography_controls_fit_phone_and_desktop_widths() {
 }
 
 #[test]
+fn release_contract_lists_every_native_scene() {
+    let contract: serde_json::Value =
+        serde_json::from_str(include_str!("../release.json")).expect("release contract");
+    let expected: Vec<&str> = scenes().iter().map(|(name, _)| *name).collect();
+    let listed: Vec<&str> = contract["native_scenes"]
+        .as_array()
+        .expect("native_scenes")
+        .iter()
+        .map(|value| value.as_str().expect("scene name"))
+        .collect();
+    assert_eq!(listed, expected);
+}
+
+#[test]
+fn settings_and_shell_show_the_package_version() {
+    let dir = TempDir::new("settings-version");
+    let mut rt = runtime(State::new(Store::at(dir.path()), None));
+
+    rt.state.screen = Screen::Settings;
+    rt.set_viewport((1180.0, 1600.0), 2.0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let tree = rt.accessibility_json();
+    let settings =
+        a11y_node(&tree, "settings-version").expect("Settings shows the version")["name"]
+            .as_str()
+            .expect("version name")
+            .to_string();
+    assert!(settings.contains(env!("CARGO_PKG_VERSION")));
+
+    rt.state.screen = Screen::Library;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(
+        keyed_text(&rt, "shell-version").as_deref(),
+        settings.strip_prefix("Version: ")
+    );
+}
+
+#[test]
 fn settings_is_reachable_from_the_phone_header() {
     let dir = TempDir::new("settings-phone");
     let mut rt = runtime(State::new(Store::at(dir.path()), None));

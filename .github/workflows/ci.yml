@@ -30,7 +30,9 @@ jobs:
         run: cargo test --workspace
 
       - name: Script tests
-        run: node --test scripts/web-perf.test.mjs scripts/kdf.test.mjs
+        run: |
+          node --test scripts/web-perf.test.mjs scripts/kdf.test.mjs
+          python3 -m unittest scripts/test_release_verify.py -v
 
       - name: Check committed web-dist
         run: scripts/check-web-dist.sh

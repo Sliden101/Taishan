@@ -65,6 +65,15 @@ use crate::store::SourceChapterRef;
 use crate::store::{Profile, SourceRef, Store, ThemeMode, now_ms};
 use crate::ui::paint;
 
+/// The package version is the one release source of truth. The UI and the release scripts read
+/// it from here; never hardcode a separate display version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The footer and About row share one label so a release cannot show two different versions.
+pub fn version_label() -> String {
+    format!("Taishan {VERSION} · local first")
+}
+
 /// A wasm heap above this is under pressure: shed caches before the hard ceiling fails the tab.
 #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 const WASM_SOFT_LIMIT_BYTES: usize = 128 * 1024 * 1024;

@@ -124,7 +124,12 @@ fn about_card(s: &State, p: Paint) -> El {
         col()
             .w_full()
             .gap(12.0)
-            .child(detail_row("Version", "Taishan 0.1 · local first", p))
+            .child(
+                detail_row("Version", crate::version_label(), p)
+                    .key("settings-version")
+                    .role("text")
+                    .label(format!("Version: {}", crate::version_label())),
+            )
             .child(detail_row("Device", s.profile.device_name.clone(), p))
             .child(detail_row("Sync server", s.profile.server.clone(), p))
             .child(
