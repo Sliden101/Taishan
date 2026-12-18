@@ -46,11 +46,11 @@ use taishan_plugin_api::{ChapterItem, SourceNovel};
 
 use crate::covers::{CoverCache, CoverRequest, CoverScope};
 use crate::net::{Api, LibraryRow, ProgressRow, SyncReply, normalize_base};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::plugins::PluginTarget;
 use crate::plugins::{
     InstalledPlugin, ManifestResult, PluginHost, PluginMeta, SourceLink, parse_source_link,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugins::{PluginTarget, seed_bundled_sources_for_profile};
 use crate::progress::ago;
 use crate::reader::ReaderSession;
 use crate::reader_prefs::{Alignment, LineHeight, Measure, ReaderPrefs, Typeface};
@@ -423,6 +423,25 @@ impl State {
         let screen = Screen::Library;
         let plugin_host = PluginHost::new(store_plugins_dir(&store));
         let _ = plugin_host.remove("demo");
+        #[cfg(not(target_arch = "wasm32"))]
+        let warning = {
+            let mut warning = warning;
+            let (changed, notice) = seed_bundled_sources_for_profile(&mut profile, &plugin_host);
+            if let Some(notice) = notice {
+                warning = Some(match warning {
+                    Some(existing) => format!("{existing} {notice}"),
+                    None => notice,
+                });
+            }
+            if changed && let Err(error) = store.save(&profile) {
+                let notice = format!("Could not save bundled sources: {error}");
+                warning = Some(match warning {
+                    Some(existing) => format!("{existing} {notice}"),
+                    None => notice,
+                });
+            }
+            warning
+        };
         let source_index_path = store.dir().join(source_index::INDEX_FILE);
         let (source_index, source_index_fetched_at, source_index_fetched_url) =
             source_index::load_cache(&source_index_path).map_or_else(

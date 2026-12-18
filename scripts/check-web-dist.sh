@@ -72,6 +72,66 @@ for ref in $app_refs $wasm_refs; do
     fi
 done
 
+# app.js carries the matching wasm URL; the hash it requests must be the one index.html
+# preloads (either the .wasm or its .br sidecar), and the referenced wasm must ship beside it.
+app_wasm_refs=$(grep -oE 'app_bg\.[0-9a-f]+\.wasm' "$dist/app.js" | sort -u || true)
+if [[ -z "$app_wasm_refs" ]]; then
+    fail "$dist/app.js does not reference app_bg.<hash>.wasm"
+else
+    for ref in $app_wasm_refs; do
+        [[ -f "$dist/$ref" ]] || fail "$dist/app.js references missing $ref"
+    done
+    index_wasm_refs=$(sed -E 's/\.br$//' <<<"$wasm_refs" | sort -u)
+    if [[ "$index_wasm_refs" != "$app_wasm_refs" ]]; then
+        fail "$dist/app.js wasm refs ($app_wasm_refs) do not match $dist/index.html preloads ($index_wasm_refs)"
+    fi
+fi
+
+# Only the current app wasm pair may ship. Stale content hashes are dead weight the shell never
+# requests, so fail if the output directory accumulated one.
+current_app_wasm=$(grep -ohE 'app_bg\.[0-9a-f]+\.wasm(\.br)?' \
+    "$dist/index.html" "$dist/app.js" | sort -u || true)
+for wasm in "$dist"/app_bg.*.wasm "$dist"/app_bg.*.wasm.br; do
+    [[ -e "$wasm" ]] || continue
+    name=${wasm##*/}
+    if grep -qxF "$name" <<<"$current_app_wasm"; then
+        continue
+    fi
+    # The uncompressed wasm ships beside a preloaded .br sidecar.
+    if [[ $name != *.br && $(grep -qxF "$name.br" <<<"$current_app_wasm" && echo yes) ]]; then
+        continue
+    fi
+    fail "$dist/$name is not referenced by index.html or app.js"
+done
+
+# web-dist/sources is part of the deployed bundle and may hold only the wasm artifacts the
+# committed manifest names.
+if [[ ! -d "$dist/sources" ]]; then
+    fail "$dist/sources is missing"
+else
+    manifest=$dist/sources/plugins.min.json
+    index=$dist/sources/index.json
+    [[ -f "$manifest" ]] || fail "$manifest is missing"
+    if [[ ! -f "$index" ]]; then
+        fail "$index is missing"
+    elif ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$index" 2>/dev/null; then
+        fail "$index is not valid JSON"
+    fi
+    if [[ -f "$manifest" ]]; then
+        source_refs=$(grep -oE '[^"/]+\.wasm' "$manifest" | sort -u || true)
+        for ref in $source_refs; do
+            [[ -f "$dist/sources/$ref" ]] ||
+                fail "$dist/sources/$ref is referenced by plugins.min.json but missing"
+        done
+        for wasm in "$dist"/sources/*.wasm; do
+            [[ -e "$wasm" ]] || continue
+            name=${wasm##*/}
+            grep -qxF "$name" <<<"$source_refs" ||
+                fail "$dist/sources/$name is not referenced by plugins.min.json"
+        done
+    fi
+fi
+
 # Cloudflare Pages/Workers apply _headers verbatim. A bundle without the CSP and transport
 # headers must never ship.
 if [[ ! -f "$dist/_headers" ]]; then

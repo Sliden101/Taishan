@@ -21,7 +21,7 @@
   synthetic coast.
 - Content-hashed web wasm, a Brotli boot path, static cache rules, warm plugin runtimes, and a
   worker-backed sign-in KDF. The committed cold-boot gate is re-baselined to a 30 s primary /
-  35 s fallback and the last historical run passes it.
+  35 s fallback and the last historical run passes it; see [PERFORMANCE.md](PERFORMANCE.md).
 - CSP and security headers, 30-day sessions with logout revocation and account deletion, open
   registration behind Cloudflare rate limits, and account-deletion/sign-out confirmations.
 - A native release workflow and packaging script for Linux, macOS, and Windows, with test-gated
@@ -40,7 +40,7 @@
 - Landed most of the web performance follow-up: paragraph virtualization, memoized chapter bodies,
   paragraph-anchored progress, a worker-backed sign-in KDF, warm plugin runtimes, binary plugin
   storage, static cache rules, and a precompressed wasm boot path.
-- Rebuilt and shipped the committed `web-dist` bundle against the current Rune touch patches.
+- Rebuilt and shipped the committed web bundle against the current Rune touch patches.
 - Fixed the browser sign-in KDF reply contract, added a worker-message regression test, and added
   session expiry, logout revocation, account deletion, and fetch-proxy revocation.
 - Fixed the UI P1 set: 800 pt auth layout, source-origin back navigation, mobile reader theme,
@@ -48,17 +48,15 @@
   sync/pagination controls, empty/loading states, and sign-out/delete confirmations.
 - Removed dead code and dev-only scenes from wasm, deduplicated the Worker fetch/cover proxy and
   host validation, and surfaced profile-repair and entropy failures instead of swallowing them.
-- Added CI clippy, a dev web build, committed `web-dist` integrity checking, and re-baselined the
+- Added CI clippy, a dev web build, committed bundle integrity checking, and a re-baselined
   cold-boot gate; native releases now depend on tests and publish checksums.
 - Added ADR-0002 for the immediate-mode view/action/effect boundaries.
-- Added agent guardrails: ticket status checks, formatting and wasm-target CI, and test-seam
-  standards.
 
 ## Now
 
 ### Web performance remainder
 
-Spec: `.scratch/web-performance-remainder/spec.md`.
+See [PERFORMANCE.md](PERFORMANCE.md) for the current boot gate and metrics.
 
 - Compact profile writes and no chapter-list serialization on progress saves.
 - A measured LTO/`panic=abort` decision instead of an unconditional build-profile override.
@@ -71,43 +69,41 @@ improvements, not release blockers.
 
 ## Next
 
-### 1. Native curated catalog publication (needs spec)
+### 1. Native curated catalog publication
 
 Publish native entries through the default catalog URL that Discover uses. The deployed web index
-already lists all eleven sources; the native default index currently returns an empty list. The
-spec must settle cross-platform binary requirements and whether the web index remains a separate
-URL. Do not implement from the roadmap alone; grill and write the spec first.
+already lists all eleven sources; the native default index currently returns an empty list. This
+work must settle cross-platform binary requirements and whether the web index remains a separate
+URL.
 
-### 2. Cover cache transport seam (spec ready)
+### 2. Cover cache transport seam
 
-Spec: `.scratch/cover-cache-seam/spec.md`. One transport interface for native, browser, and test
-adapters; typed internal failures; late-completion guard after a cache clear; LRU tests through the
-cache interface.
+One transport interface for native, browser, and test adapters; typed internal failures;
+late-completion guard after a cache clear; LRU tests through the cache interface.
 
-### 3. Web verification debt (spec ready)
-
-Spec: `.scratch/web-verification-debt/spec.md`.
+### 3. Web verification
 
 - A browser end-to-end harness for sign-in, sync, wasm install, chapter read, curated discovery,
   and proxied fetch.
-- A refreshed performance gate against the current committed `web-dist`.
+- A refreshed performance gate against the current committed web bundle; see
+  [PERFORMANCE.md](PERFORMANCE.md).
 - A scheduled read-only check for curated index, manifest, and binary links.
 
 ## Later
 
-- **Rune web performance** — active spec at `.scratch/rune-web-performance/spec.md`, deferred
-  behind the Taishan queue because it changes the sibling Rune checkout. Complex-script
-  segmentation data, GPU-direct covers, GPU scroll hygiene, and WOFF2/glyph-miss loading.
-- **Local backup, export, and import** — needs a spec. Export the profile and plugin inventory
-  without an account; import validates and merges without overwriting unrelated reading state.
+- **Rune web performance** — deferred behind the Taishan queue because it changes the sibling
+  Rune checkout. Complex-script segmentation data, GPU-direct covers, GPU scroll hygiene, and
+  WOFF2/glyph-miss loading.
+- **Local backup, export, and import** — export the profile and plugin inventory without an
+  account; import validates and merges without overwriting unrelated reading state.
 - **Appearance and library depth** — date format and relative timestamps, library density and badge
   controls, then optional palette/accent work.
 - **Plugin artifact integrity** — signed or hashed artifacts with an authenticated
   version-to-artifact binding.
 - **WebGPU fallback or an explicit hard requirement** — either support browsers without an adapter
   or make the requirement prominent.
-- **Profile-repair test-only item** — the archived deepen spec left one legacy migration test
-  booting the full Runtime instead of exercising the store interface.
+- **Profile-repair test-only item** — the legacy migration test for profile repair still boots the
+  full Runtime instead of exercising the store interface.
 - **Offline chapter downloads and a download queue.**
 - **Reading statistics, history, and broader export formats.**
 - **Notifications for new chapters.**
@@ -116,8 +112,8 @@ Spec: `.scratch/web-verification-debt/spec.md`.
 
 ## Research
 
-Reader typography and chrome is complete. Native catalog publication and local backup/export need
-grilling before they get specs. Rune web performance work still needs fresh measurements from the
-current committed bundle before choosing the next payload or GPU cut. Tracking services,
+Reader typography and chrome is complete. Native catalog publication and local backup/export still
+need design work before implementation. Rune web performance work still needs fresh measurements
+from the current committed bundle before choosing the next payload or GPU cut. Tracking services,
 notifications, and downloads remain research targets. The layered view/action/effect migration is
 recorded in ADR-0002; the next slice is central navigation and per-screen actions.

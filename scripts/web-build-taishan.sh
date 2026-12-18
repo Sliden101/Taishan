@@ -49,8 +49,8 @@ if [[ -d web/.well-known ]]; then
   cp -R web/.well-known "$out/.well-known"
 fi
 # Version the wasm by content, rewrite the app version in boot.js, and preload the exact pair the
-# page will use. Old hashed wasm files stay beside the new one so a page with a stale app.js can
-# still load its matching module.
+# page will use. Only the current hashed wasm and its brotli sidecar are kept; stale hashes are
+# pruned so the output directory holds just what the committed shell references.
 python3 - "$out/index.html" "$out/app.js" "$out/app_bg.wasm" web/config.js "$out/boot.js" <<'PY'
 import hashlib
 import pathlib
@@ -98,6 +98,13 @@ boot.write_text(
 html = index.read_text()
 html = html.replace("  <!-- TAISHAN_PRELOAD -->", "\n".join(f"  {line}" for line in preload))
 index.write_text(html)
+keep_wasm = {hashed_wasm.name, hashed_wasm.name + ".br"}
+for stale in wasm.parent.glob("app_bg.*.wasm*"):
+    if (
+        re.fullmatch(r"app_bg\.[0-9a-f]+\.wasm(\.br)?", stale.name)
+        and stale.name not in keep_wasm
+    ):
+        stale.unlink()
 print(f"wasm {hashed_wasm.name} ({wasm_digest}), app.js?v={app_digest}")
 PY
 if [[ -d web/sources ]]; then

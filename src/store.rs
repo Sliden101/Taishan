@@ -176,6 +176,10 @@ pub struct Profile {
     pub(crate) shelf: Shelf,
     #[serde(default)]
     pub source_prefs: BTreeMap<String, SourcePrefs>,
+    /// Whether the release-archive `sources/` directory has been offered to this profile.
+    /// Seeding runs once so a source the user later removes is not reinstalled.
+    #[serde(default)]
+    pub bundled_sources_seeded: bool,
     #[serde(default)]
     schema: u32,
 }
@@ -225,6 +229,7 @@ impl Default for Profile {
             sources: SourceCatalog::default(),
             shelf: Shelf::default(),
             source_prefs: BTreeMap::new(),
+            bundled_sources_seeded: false,
             schema: 0,
         }
     }
