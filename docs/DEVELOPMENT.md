@@ -232,7 +232,9 @@ installed source when the manifest has a newer version. Install only repositorie
 plugins are arbitrary native code, and the process boundary isolates crashes, not malicious code.
 
 Bundled plugins live under `plugins/`; `release.json` lists the plugins included in native
-releases and web source builds. Browser sources compile the same plugin crates to wasm and require a
+releases and web source builds. Native release archives carry those executables in `sources/`;
+on first run the reader installs them from beside the binary using the metadata in
+`plugin-repo/plugins.min.json`. Browser sources compile the same plugin crates to wasm and require a
 host allowlist entry in `source-policy.json` (imported by the Worker via
 `worker/src/source-policy.ts`) and the bundled source list in `scripts/build-web-sources.py`; see
 [`web/README.md`](../web/README.md) and [`catalog/README.md`](../catalog/README.md).

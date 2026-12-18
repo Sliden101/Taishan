@@ -47,8 +47,9 @@ commands, and Android sideload steps, or download from
 - **macOS:** `taishan-<version>-macos-aarch64.tar.gz`; unsigned and not notarized.
 - **Android:** signed universal APK for Android 8+ with a WebGPU-capable Chrome.
 
-Bundled plugin executables are not auto-installed. Install sources from Discover or from a trusted
-manifest.
+On first run, Taishan installs the bundled plugin executables from `sources/` beside the reader
+into the local profile, so the bundled native sources are available out of the box. Additional
+sources can be installed from Discover or from a trusted manifest.
 
 Desktop binaries are unsigned. Android is the only signed artifact; its signing key is not in this
 repository.

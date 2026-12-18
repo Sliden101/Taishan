@@ -75,5 +75,6 @@ progress from sync. Updating the app keeps the local profile.
 version in the app. To sync, run `taishan-sync` over TLS and point the reader at it; see the main
 README for the environment variables and server setup.
 
-Bundled plugin executables under `sources/` are not auto-installed or loaded. Install sources from
-Discover or from a trusted manifest.
+On first run, Taishan installs the bundled plugin executables under `sources/` into the local
+profile, so the bundled native sources are available without a separate install. Additional
+sources can be installed from Discover or from a trusted manifest.

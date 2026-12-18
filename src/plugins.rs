@@ -18,6 +18,8 @@ use std::process::{Command, Stdio};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::store::Profile;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
@@ -516,6 +518,91 @@ impl PluginHost {
         }
         Ok(response.data)
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const BUNDLED_MANIFEST: &str = include_str!("../plugin-repo/plugins.min.json");
+
+/// Offer the release archive's sibling `sources/` executables to a fresh profile. The archive
+/// carries the native plugin binaries; the embedded manifest supplies their display metadata.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn seed_bundled_sources_for_profile(
+    profile: &mut Profile,
+    host: &PluginHost,
+) -> (bool, Option<String>) {
+    let Some(sources_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|parent| parent.join("sources")))
+    else {
+        return (false, None);
+    };
+    seed_bundled_sources(profile, host, &sources_dir)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn seed_bundled_sources(
+    profile: &mut Profile,
+    host: &PluginHost,
+    sources_dir: &Path,
+) -> (bool, Option<String>) {
+    if profile.bundled_sources_seeded || !sources_dir.is_dir() {
+        return (false, None);
+    }
+    let manifest = match parse_manifest(BUNDLED_MANIFEST) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            return (
+                false,
+                Some(format!("Bundled source manifest is invalid: {error}")),
+            );
+        }
+    };
+    let mut installed = profile.sources.installed().to_vec();
+    let mut changed = false;
+    let mut errors = Vec::new();
+    for meta in manifest {
+        let existing = installed.iter().position(|plugin| plugin.id == meta.id);
+        if existing.is_some_and(|_| host.plugin_path(&meta.id).is_file()) {
+            continue;
+        }
+        let Some(url) = meta.binary_url() else {
+            continue;
+        };
+        let Some(file_name) = url.rsplit('/').next().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        let path = sources_dir.join(format!("{file_name}{}", std::env::consts::EXE_SUFFIX));
+        let bytes = match fs::read(&path) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            _ => continue,
+        };
+        match host.install_bytes(&meta, &bytes) {
+            Ok(plugin) => {
+                if let Some(index) = existing {
+                    installed.remove(index);
+                }
+                installed.push(plugin);
+                changed = true;
+            }
+            Err(error) => errors.push(format!("{}: {error}", meta.name)),
+        }
+    }
+    if changed {
+        profile.sources.replace_installed(installed);
+    }
+    let seeded = errors.is_empty();
+    if seeded {
+        profile.bundled_sources_seeded = true;
+    }
+    let notice = if seeded {
+        None
+    } else {
+        Some(format!(
+            "Could not install bundled sources: {}",
+            errors.join(" · ")
+        ))
+    };
+    (changed || seeded, notice)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

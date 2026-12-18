@@ -5814,3 +5814,34 @@ fn legacy_and_malformed_typography_load_safe_values() {
         crate::reader_prefs::ReaderPrefs::default()
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn bundled_sources_install_from_sibling_directory_once() {
+    let dir = TempDir::new("bundled-sources");
+    let sources = dir.path().join("sources");
+    std::fs::create_dir_all(&sources).expect("sources directory");
+    let binary = format!("taishan-source-asurascans{}", std::env::consts::EXE_SUFFIX);
+    std::fs::write(sources.join(binary), b"plugin-bytes").expect("bundled plugin");
+    let mut profile = crate::store::Profile::default();
+    let host = crate::plugins::PluginHost::new(dir.path().join("plugins"));
+
+    let (changed, notice) = crate::plugins::seed_bundled_sources(&mut profile, &host, &sources);
+    assert!(changed);
+    assert!(notice.is_none());
+    assert!(profile.bundled_sources_seeded);
+
+    let installed = profile.sources.installed();
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].id, "asurascans");
+    assert_eq!(installed[0].name, "Asura Scans");
+    assert_eq!(
+        std::fs::read(host.plugin_path("asurascans")).expect("installed plugin"),
+        b"plugin-bytes"
+    );
+
+    let (changed, notice) = crate::plugins::seed_bundled_sources(&mut profile, &host, &sources);
+    assert!(!changed);
+    assert!(notice.is_none());
+    assert_eq!(profile.sources.installed().len(), 1);
+}

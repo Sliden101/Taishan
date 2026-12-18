@@ -21,10 +21,11 @@ self-host should track the latest release.
 
 ## Trust model
 
-- **Native source plugins are arbitrary native code.** Taishan downloads and executes plugin
-  binaries you install. The stdin/stdout process boundary isolates crashes and malformed answers,
-  not malicious code. Install only repositories you trust. The curated catalog and web index are
-  discovery lists and validation signals, not security audits.
+- **Native source plugins are arbitrary native code.** Taishan installs the bundled plugin
+  executables shipped beside a release binary on first run, and executes plugin binaries you
+  install. The stdin/stdout process boundary isolates crashes and malformed answers, not malicious
+  code. Install only repositories you trust. The curated catalog and web index are discovery lists
+  and validation signals, not security audits.
 - **Browser sources** run as WebAssembly in a Worker and fetch through the configured fetch proxy.
   The Worker allowlist limits which hosts a bundled browser source can reach; treat installed
   source manifests and the deployed proxy as part of your trust boundary.
