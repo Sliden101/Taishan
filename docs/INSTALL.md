@@ -21,12 +21,11 @@ Android:              sha256sum -c taishan-<version>-android-universal.apk.sha25
 
 ## Windows x86_64
 
-1. Verify and extract `taishan-<version>-windows-x86_64.zip`.
-2. Keep `taishan.exe`, `taishan-sync.exe`, and the `sources/` directory together. Source plugins
-   are separate executables that the reader launches from beside itself.
-3. Run `taishan.exe`. `taishan-sync.exe` is optional unless you want cross-device shelf and
+1. Verify and extract `taishan-<version>-windows-x86_64.zip`. The archive contains `taishan.exe`,
+   `taishan-sync.exe`, bundled plugin executables under `sources/`, `README.md`, and `INSTALL.md`.
+2. Run `taishan.exe`. `taishan-sync.exe` is optional unless you want cross-device shelf and
    progress sync.
-4. The binaries are unsigned, so Windows SmartScreen may warn about an unknown publisher. That is
+3. The binaries are unsigned, so Windows SmartScreen may warn about an unknown publisher. That is
    expected for this beta; the SHA-256 sidecar is the integrity check.
 
 The archive is portable and needs no installer or administrator rights. The binaries link the C
@@ -35,10 +34,10 @@ or 11 installation.
 
 ## Linux x86_64
 
-1. Verify and extract `taishan-<version>-linux-x86_64.tar.gz`.
-2. Keep `taishan`, `taishan-sync`, and `sources/` together.
-3. Run `./taishan`. The archive preserves executable permissions.
-4. If the reader cannot open a window, install the runtime libraries named in the release notes:
+1. Verify and extract `taishan-<version>-linux-x86_64.tar.gz`. The archive contains `taishan`,
+   `taishan-sync`, bundled plugin executables under `sources/`, `README.md`, and `INSTALL.md`.
+2. Run `./taishan`. The archive preserves executable permissions.
+3. If the reader cannot open a window, install the runtime libraries named in the release notes:
    `libxkbcommon`, `libwayland-client`, the Vulkan loader, and a working Vulkan driver (software
    Vulkan is supported).
 
@@ -47,11 +46,11 @@ ones do not. Wayland and X11 are both supported.
 
 ## macOS aarch64
 
-1. Verify and extract `taishan-<version>-macos-aarch64.tar.gz`.
-2. Keep `taishan`, `taishan-sync`, and `sources/` together.
-3. Run `./taishan`. It is unsigned and not notarized; Gatekeeper may require
+1. Verify and extract `taishan-<version>-macos-aarch64.tar.gz`. The archive contains `taishan`,
+   `taishan-sync`, bundled plugin executables under `sources/`, `README.md`, and `INSTALL.md`.
+2. Run `./taishan`. It is unsigned and not notarized; Gatekeeper may require
    **Open** from the context menu or System Settings → Privacy & Security.
-4. Intel Macs are not published.
+3. Intel Macs are not published.
 
 ## Android
 
@@ -75,3 +74,6 @@ progress from sync. Updating the app keeps the local profile.
 `taishan --version` and `taishan-sync --version` print the build version. Settings shows the same
 version in the app. To sync, run `taishan-sync` over TLS and point the reader at it; see the main
 README for the environment variables and server setup.
+
+Bundled plugin executables under `sources/` are not auto-installed or loaded. Install sources from
+Discover or from a trusted manifest.

@@ -165,6 +165,10 @@ def build(source: tuple[str, str, str, str, str, list[str], list[str]]) -> dict:
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     built = [build(source) for source in SOURCES]
+    current = {Path(entry["wasm"]).name for entry in built}
+    for wasm in OUT.glob("*.wasm"):
+        if wasm.name not in current:
+            wasm.unlink()
     manifest = [
         {key: value for key, value in entry.items() if not key.startswith("_")}
         for entry in built

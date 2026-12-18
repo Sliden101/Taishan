@@ -77,14 +77,17 @@ window.TAISHAN_CONFIG = {
 `syncUrl` is both the sync backend and the fetch-proxy origin. `indexUrl` is the curated index
 shown by Discover. Because the file is unhashed, `_headers` serves it with `Cache-Control:
 no-store`; change it in `web/config.js` and rebuild to deploy. The build also content-hashes the
-wasm and emits an immutable cache rule for the hashed file; old hashed wasm files remain
-deployable for pages still holding an older app.js.
+wasm and emits an immutable cache rule for the hashed file. It prunes every other
+`app_bg.*.wasm` and `.wasm.br` artifact, so the committed bundle contains only the pair the
+current `index.html` and `app.js` reference; a page still holding an older cached module should
+reload.
 
 ## Deployed sources
 
 `web/sources/plugins.min.json` lists every bundled source with its content-hashed wasm artifact
-and proxy hosts. Old hashed artifacts stay in `web/sources/` so a page holding an older manifest
-can still load its source.
+and proxy hosts. The build prunes stale `*.wasm` files in `web/sources/` so only each source's
+current content-hashed artifact remains; a page still holding an older cached manifest should
+reload to pick up the current artifact.
 `web/sources/index.json` is the curated web index Discover reads. Rebuild both, and every wasm
 artifact, with:
 
@@ -92,8 +95,10 @@ artifact, with:
 python3 scripts/build-web-sources.py
 ```
 
-The Worker allowlist and source-specific headers are configured in `worker/wrangler.jsonc`.
-Adding a new web source requires a matching `SOURCE_HOSTS` entry and any required headers.
+The Worker allowlist and source-specific headers are configured in `source-policy.json`, which
+`worker/src/source-policy.ts` imports. Adding a new web source requires a matching host entry in
+`source-policy.json` and the bundled source list in `scripts/build-web-sources.py`, plus any
+required headers.
 
 The official `catalog/` index remains native-first and is currently empty because cross-platform
 native binaries are an external prerequisite. The deployed site uses the web-target index in

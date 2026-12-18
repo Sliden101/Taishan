@@ -1,0 +1,175 @@
+# Deployment guide
+
+Taishan has five deployable pieces: the static web reader, the Cloudflare Worker + D1 sync server,
+the curated source index, the Android Trusted Web Activity shell, and the tagged native release.
+Component details live in their READMEs; this guide ties them together and covers the release
+contract.
+
+## Web reader (Cloudflare Pages)
+
+The production reader is the committed `web-dist/` directory. The Git-connected Cloudflare Pages
+project `taishan-reader` serves it at `https://taishan.barei.cc`; the project builds only
+`web-dist/` and has preview deployments disabled. Manual fallback from the repository root:
+
+```sh
+cd web-dist
+../../worker/node_modules/.bin/wrangler pages deploy . --project-name taishan-reader --branch main --commit-dirty=true
+```
+
+The custom domain is one-time Cloudflare configuration, not part of the build. The Worker must
+allow the Pages origin in `WEB_ORIGINS`; `worker/wrangler.jsonc` lists the production and local
+origins.
+
+Rebuild the bundle after changing the app:
+
+```sh
+scripts/update-web-dist.sh
+```
+
+That command rebuilds every bundled wasm source with `scripts/build-web-sources.py`, regenerates
+`web/sources/plugins.min.json` and `web/sources/index.json`, then runs the optimized web build into
+`web-dist/`. Commit the result. Build prerequisites and the development loop are in
+[DEVELOPMENT.md](DEVELOPMENT.md#web-development).
+
+`web/_headers` must accompany the bundle: it sets the Content-Security-Policy (including
+`frame-ancestors`), HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and
+`Permissions-Policy`, with immutable rules for content-hashed assets and revalidation/no-store rules
+for the shell. `web/config.js` is the deployment configuration source (`syncUrl` and `indexUrl`);
+it is served `no-store`. See [`web/README.md`](../web/README.md) for page shell and caching details.
+
+CI verifies the committed bundle without building:
+
+```sh
+scripts/check-web-dist.sh
+```
+
+It fails if the boot assets, hashed app, wasm preloads, security headers, deployable manifest, or
+matching Android `assetlinks.json` are missing or stale.
+
+## Sync Worker (Cloudflare Workers + D1)
+
+`worker/` is a protocol-compatible implementation of `taishan-sync` for a free Cloudflare Workers
++ D1 deployment. It serves `/api/salt`, `/api/register`, `/api/login`, `/api/sync`, `/api/logout`,
+`/api/account`, and the authenticated fetch/cover proxy. The Rust client accepts either backend;
+accounts are not migrated between them. Full setup, API behavior, and tests are in
+[`worker/README.md`](../worker/README.md).
+
+Deploy:
+
+```sh
+cd worker
+pnpm install
+pnpm exec wrangler login
+pnpm exec wrangler d1 create taishan-sync
+# copy the printed database_id into wrangler.jsonc
+pnpm db:migrate:remote
+pnpm deploy
+```
+
+Production notes:
+
+- D1 and its migrations are required; the Worker has no local fallback in production.
+- Point the client at the deployed HTTPS URL (for example `https://taishan-sync.barei.cc`). The
+  custom domain `taishan-sync.barei.cc` is one-time Cloudflare configuration; the Worker only
+  accepts HTTPS in production.
+- Set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the environment or repository secrets
+  when deploying from CI; GitHub Actions only typechecks and tests the Worker, it does not deploy or
+  migrate remote D1.
+- Configure Cloudflare edge rate-limiting rules for the auth and sync endpoints as listed in
+  [`worker/README.md`](../worker/README.md); the Worker does not count requests itself.
+- CORS is restricted by `WEB_ORIGINS` in `worker/wrangler.jsonc`.
+- Auth and sync JSON request bodies are capped at 256 KiB; the verifier is password-equivalent on
+  the wire, so TLS is mandatory.
+
+## Curated source index (Cloudflare Pages)
+
+The official curated catalog is a static JSON artifact deployed to the separate
+`taishan-sources` Cloudflare Pages project at `https://taishan-sources.pages.dev/sources.min.json`.
+`catalog/curated.json` is the reviewed input; `taishan-catalog` builds and validates
+`catalog/public/sources.min.json`. See [`catalog/README.md`](../catalog/README.md) for the schema and
+validator rules.
+
+From the repository root (inside the Nix shell on NixOS when building Rust with the Nix toolchain):
+
+```sh
+nix-shell --run 'cd worker && pnpm run catalog:deploy'
+```
+
+The script builds, validates, deploys, and runs the production smoke check. Preview deployments use
+`pnpm run catalog:deploy:preview` from `worker/`. Create the Pages project once in the Cloudflare
+dashboard before the first deployment; `catalog/wrangler.jsonc` must stay in `catalog/`, and
+GitHub Actions does not deploy it.
+
+The checked-in native catalog is currently empty: a non-empty official index needs publicly
+reachable manifests with Linux, macOS, and Windows binaries. It is not the same thing as the web
+index at `https://taishan.barei.cc/sources/index.json`, which lists wasm builds for the deployed
+reader and is generated by `scripts/build-web-sources.py`. The app defaults to the catalog URL and
+accepts `TAISHAN_INDEX_URL` as an override.
+
+## Android Trusted Web Activity
+
+The Android APK is a TWA shell around `https://taishan.barei.cc/`; it contains no copy of the web
+reader. Package ID, label, launch URL, scope, SDK levels, and the asset-links path live in
+`release.json`. Toolchain and build steps are in [`android/README.md`](../android/README.md).
+
+Requirements:
+
+- JDK 17, Android SDK platform 36, build tools, and `ANDROID_HOME`.
+- A maintainer-provided release keystore and passwords. The keystore is never committed.
+- On NixOS, a Nix-compatible `aapt2` copy supplied through `TAISHAN_AAPT2_OVERRIDE`.
+
+Record the public certificate fingerprint and deploy Digital Asset Links before tagging:
+
+```sh
+TAISHAN_ANDROID_KEYSTORE_PASSWORD=... \
+  scripts/android-identity.sh /path/to/release.keystore --alias taishan
+scripts/update-web-dist.sh
+```
+
+`scripts/android-identity.sh` writes only the public SHA-256 fingerprint to
+`web/.well-known/assetlinks.json`; `--add` preserves an old fingerprint during key rotation.
+`scripts/update-web-dist.sh` copies it into `web-dist/.well-known/` for the Pages deployment.
+Without a matching deployed document, Android may show the address bar; the app still opens. Losing
+the keystore means installed APKs cannot be updated under the same identity.
+
+Signing secrets accepted by the release workflow:
+
+- `TAISHAN_ANDROID_KEYSTORE_BASE64`
+- `TAISHAN_ANDROID_KEYSTORE_PASSWORD`
+- `TAISHAN_ANDROID_KEY_ALIAS`
+- `TAISHAN_ANDROID_KEY_PASSWORD`
+
+## Release workflow
+
+`release.json` is the shared release contract: bundled source plugins, native scene names, and the
+Android package, launch host, scope, SDK levels, and Digital Asset Links path. The release version
+comes only from `Cargo.toml` (currently `0.1.0`) and is shown by `taishan --version`,
+`taishan-sync --version`, and in Settings. A release is one tag `v<package version>`;
+`scripts/check-release-tag.sh` fails if the tag and package version disagree.
+
+`.github/workflows/release.yml` runs on `v*` tags and on manual `workflow_dispatch`:
+
+1. **test** — prepares Rune, runs workspace tests, script tests, the committed `web-dist` check,
+   and (for tags) the tag/version check.
+2. **package** — builds release archives on `ubuntu-22.04`, `macos-14`, and `windows-latest` via
+   `scripts/package-native.sh`, producing `linux-x86_64`, `macos-aarch64`, and `windows-x86_64`
+   archives with SHA-256 sidecars. The script keeps `taishan`, `taishan-sync`, `sources/`, README,
+   LICENSE, and INSTALL together and smoke-tests `--version` and `--list-scenes`.
+3. **android** — builds the signed universal APK via `scripts/package-android.sh`. The job fails
+   closed if `TAISHAN_ANDROID_KEYSTORE_BASE64` is unset; the script also refuses to build without
+   the keystore path, passwords, and alias, and verifies a v2-or-newer signature and zip alignment.
+4. **verify** — downloads every artifact and runs `scripts/release-verify.py --artifacts dist
+   --version "$(scripts/package-version.sh)"`. It checks the complete asset set and checksums,
+   archive contents and executable modes, the Linux reader version/scene smoke, and the APK
+   manifest, signing certificate, zip alignment, and Digital Asset Links identity.
+5. **publish** — only on tagged runs. Generates release notes with `scripts/release-notes.py`,
+   uploads every asset to a draft GitHub release, and marks it published only after every upload
+   succeeds.
+
+A manual dispatch builds, verifies, and leaves artifacts available without publishing. Any failed
+step, missing signing secret, tag mismatch, or verification failure stops the release; nothing is
+published partially. The workflow does not deploy the web reader, Worker, or catalog.
+
+Desktop releases are unsigned; Android is the only signed artifact. Published releases include
+Linux, Windows, macOS, and Android together, and every asset has a `.sha256` sidecar. Installation
+and verification for users are in [INSTALL.md](INSTALL.md).
